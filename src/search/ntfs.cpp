@@ -25,9 +25,10 @@ bool visitRecords(const BYTE* data,DWORD bytes,Visitor visit) {
 }
 }
 
-bool beginJournal(HANDLE volume,Catalog& index) {
+bool beginJournal(HANDLE volume,Catalog& index,LONGLONG* first) {
     USN_JOURNAL_DATA_V0 state{};
     if (!journalState(volume,state)) return false;
+    if (first) *first=state.FirstUsn;
     index.journal=state.UsnJournalID;
     index.cursor=state.NextUsn;
     return true;
@@ -107,7 +108,7 @@ bool readJournal(HANDLE volume,Catalog& index,const JournalVisitor& visit,const 
         memcpy(&read.StartUsn,buffer.data(),sizeof(USN));
         if (read.StartUsn<=previous) return false;
         const auto note=[&](const USN_RECORD_V2& record,std::wstring_view) {
-            visit(record.ParentFileReferenceNumber,record.FileReferenceNumber,record.Usn);
+            visit(record.ParentFileReferenceNumber,record.FileReferenceNumber,record.Usn,record.FileAttributes,record.Reason);
         };
         if (!visitRecords(buffer.data(),bytes,note) || !pulse(index.count)) return false;
     }
@@ -122,7 +123,7 @@ bool journalChanges(HANDLE volume,Catalog& index,std::unordered_set<Bytes>& modi
         parents.insert(folder.id);
     }
     // Unprivileged records omit names, so match directory IDs.
-    return readJournal(volume,index,[&](Bytes parent,Bytes id,LONGLONG) {
+    return readJournal(volume,index,[&](Bytes parent,Bytes id,LONGLONG,DWORD,DWORD) {
         if (parents.contains(parent)) modified.insert(parent);
         if (parents.contains(id)) modified.insert(id);
     },pulse);

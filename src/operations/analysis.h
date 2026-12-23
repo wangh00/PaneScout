@@ -32,13 +32,6 @@ struct SpaceBatch {
     size_t skipped=0;
 };
 
-struct FolderIds {
-    static constexpr size_t limit=8192;
-    DWORD volume=0;
-    vector<Bytes> ids;
-    void record(const Path& path);
-};
-
 struct Analysis {
     Tool tool;
     Path root, right;
@@ -52,6 +45,6 @@ struct Analysis {
     std::mutex batchLock;
     SpaceBatch pending;
 
-    void measure(const Path& startFolder,SpaceUpdate& update,const std::function<void()>& send,FolderIds* folders=nullptr);
+    void measure(const Path& startFolder,SpaceUpdate& update,const std::function<void()>& send);
     void run();
 };

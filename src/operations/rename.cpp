@@ -1,16 +1,18 @@
-#include "ui/window.h"
+#include "ui/glass.h"
 #include "ids.h"
 #include <unordered_map>
 
 struct Input {
     LPCWSTR title;
     wstring value;
+    DialogShade shade;
 };
 
 static INT_PTR CALLBACK inputProc(HWND dialog, UINT msg, WPARAM w, LPARAM l) {
     if (msg==WM_INITDIALOG) {
         SetWindowLongPtrW(dialog,DWLP_USER,l);
-        const auto& input=*reinterpret_cast<Input*>(l);
+        auto& input=*reinterpret_cast<Input*>(l);
+        input.shade.open(dialog);
         SetWindowTextW(dialog,input.title);
         SetDlgItemTextW(dialog,IDOK,tr(Text::Ok));
         SetDlgItemTextW(dialog,IDCANCEL,tr(Text::Cancel));
@@ -59,6 +61,7 @@ bool identity(const Path& path,DWORD& volume,Bytes& id) {
 
 struct RenameDialog {
     Changes& changes;
+    DialogShade shade;
     vector<bool> folders;
     std::unordered_set<wstring> originals;
     wstring date;
@@ -122,6 +125,7 @@ static INT_PTR CALLBACK renameProc(HWND dialog,UINT msg,WPARAM w,LPARAM l) {
     if (msg==WM_INITDIALOG) {
         SetWindowLongPtrW(dialog,DWLP_USER,l);
         auto& plan=*reinterpret_cast<RenameDialog*>(l);
+        plan.shade.open(dialog);
         SetWindowTextW(dialog,tr(Text::BatchRename));
         SetDlgItemTextW(dialog,ID_LABEL_FIND,tr(Text::Find));
         SetDlgItemTextW(dialog,ID_LABEL_REPLACE,tr(Text::Replace));

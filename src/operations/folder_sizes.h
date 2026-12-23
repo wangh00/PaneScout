@@ -2,6 +2,18 @@
 #include "analysis.h"
 #include <unordered_map>
 
+struct DirectorySize {
+    Bytes id;
+    Bytes direct;
+};
+
+struct FolderIds {
+    static constexpr size_t limit=96*1024;
+    DWORD volume=0;
+    Bytes root=0;
+    vector<DirectorySize> entries;
+};
+
 struct FolderTotal {
     Bytes bytes=0;
     ULONGLONG measured=0;
@@ -10,12 +22,14 @@ struct FolderTotal {
     LONGLONG cursor=0;
     std::shared_ptr<const FolderIds> folders;
 
-    size_t idBytes() const { return folders?folders->ids.size()*sizeof(Bytes):0; }
+    size_t idBytes() const { return folders?folders->entries.size()*sizeof(DirectorySize):0; }
 
     bool completeAt(ULONGLONG opened) const {
         return !partial && measured>1 && (measured>=opened || opened-measured<60000);
     }
 };
+
+struct SizeScan;
 
 struct SizeRequest {
     std::shared_ptr<Analysis> job;
@@ -35,11 +49,12 @@ class FolderSizes {
     bool dirty=false, stopping=false;
     unsigned transfers=0;
     std::shared_ptr<Analysis> active;
+    size_t invalidatedRow=0;
     std::thread worker;
 
     void run();
     void load();
-    void verify(HANDLE volume,const Analysis& job,int hovered,Bytes journal,LONGLONG cursor);
+    void verify(SizeScan& scan,int hovered,Bytes journal,LONGLONG first,LONGLONG cursor);
     void save(const Totals& snapshot);
     void put(const Path& path,FolderTotal total);
 public:

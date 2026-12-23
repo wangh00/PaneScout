@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(PaneScout VERSION 0.7.1 LANGUAGES CXX RC)
+project(PaneScout VERSION 0.7.2 LANGUAGES CXX RC)
 include(resources/locales/catalog.cmake)
 add_executable(PaneScout WIN32
     src/app/language.cpp

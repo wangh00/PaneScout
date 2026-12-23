@@ -1385,7 +1385,7 @@ LRESULT Window::message(UINT msg, WPARAM w, LPARAM l) {
             if (overflow) folderSizes.invalidate(p.current().path);
             if (!overflow)
                 for (const auto& path:changes) folderSizes.invalidate(path);
-            if (p.sizing) p.sizing->cancelled=true;
+            if (p.sizing && !p.sizing->checked.load()) p.sizing->cancelled=true;
             InvalidateRect(p.list,nullptr,FALSE);
             scheduleSizes(side);
             return 0;

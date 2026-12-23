@@ -13,3 +13,11 @@ void column(HWND list,int number,LPCWSTR title,int width);
 void backdrop(HDC dc,RECT area,int left,int top);
 void styleList(HWND list);
 double animationTime();
+RECT centerDialog(HWND dialog,int width,int height);
+
+struct DialogShade {
+    HWND owner{}, layer{};
+    void open(HWND dialog,float opacity=1);
+    void fade(float opacity);
+    ~DialogShade();
+};

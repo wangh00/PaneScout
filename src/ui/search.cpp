@@ -13,11 +13,14 @@ struct DialogPanel {
     Query* query=nullptr;
     bool sizes=false;
     HWND dialog{};
+    DialogShade shade;
     HDC background{};
     HBITMAP bitmap{};
     RECT frame{};
     RECT inputs[5]{};
     double start=0;
+    float visibility=1,closeFrom=1;
+    int result=0;
     LPCWSTR error=nullptr;
 
     ~DialogPanel() {
@@ -31,16 +34,8 @@ struct DialogPanel {
     }
 
     void setup() {
-        RECT parent;
-        GetWindowRect(owner.hwnd,&parent);
-        MONITORINFO monitor{sizeof(monitor)};
-        GetMonitorInfoW(MonitorFromWindow(owner.hwnd,MONITOR_DEFAULTTONEAREST),&monitor);
-        const auto& work=monitor.rcWork;
         const int width=px(query?520:432),height=px(query?390:512);
-        const int x=std::max(work.left,std::min((parent.left+parent.right-width)/2,work.right-width));
-        const int y=std::max(work.top,std::min((parent.top+parent.bottom-height)/2,work.bottom-height));
-        frame={x,y,x+width,y+height};
-        SetWindowPos(dialog,nullptr,x,y,width,height,SWP_NOZORDER|SWP_NOACTIVATE);
+        frame=centerDialog(dialog,width,height);
         SetWindowRgn(dialog,CreateRoundRectRgn(0,0,width+1,height+1,px(44),px(44)),FALSE);
         const auto dc=GetDC(dialog);
         background=CreateCompatibleDC(dc);
@@ -68,7 +63,9 @@ struct DialogPanel {
         }
         SetBkMode(background,TRANSPARENT);
         start=animationTime();
-        SetLayeredWindowAttributes(dialog,0,owner.animate?0:255,LWA_ALPHA);
+        visibility=owner.animate?0.f:1.f;
+        shade.open(dialog,visibility);
+        SetLayeredWindowAttributes(dialog,0,owner.animate?1:255,LWA_ALPHA);
         if (owner.animate) SetTimer(dialog,1,15,nullptr);
         if (!query) {
             const int rows[]{ID_SYSTEM,ID_SIMPLIFIED,ID_TRADITIONAL,ID_ENGLISH,
@@ -256,6 +253,30 @@ struct DialogPanel {
         label(dc,r,controlText(draw.hwndItem),font,dark?white:ink,DT_CENTER);
     }
 
+    void close(int code) {
+        if (!owner.animate || !visibility) {
+            EndDialog(dialog,code);
+            return;
+        }
+        result=code;
+        closeFrom=visibility;
+        start=animationTime();
+        SetTimer(dialog,1,15,nullptr);
+    }
+
+    void animate() {
+        const float t=std::min(1.f,float((animationTime()-start)/(result?125:185)));
+        const float remaining=(1-t)*(1-t)*(1-t);
+        visibility=result?closeFrom*(1-t*t):1-remaining;
+        SetWindowPos(dialog,nullptr,frame.left,frame.top+int(px(9)*(1-visibility)),
+                     0,0,SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE);
+        shade.fade(visibility);
+        SetLayeredWindowAttributes(dialog,0,BYTE(1+254*visibility),LWA_ALPHA);
+        if (t<1) return;
+        KillTimer(dialog,1);
+        if (result) EndDialog(dialog,result);
+    }
+
     void submit() {
         Query next;
         next.name=controlText(GetDlgItem(dialog,ID_NAME));
@@ -283,7 +304,7 @@ struct DialogPanel {
         if (next.maximum && next.minimum>next.maximum)
             return reject(ID_MAX,tr(Text::RangeError));
         *query=std::move(next);
-        EndDialog(dialog,IDOK);
+        close(IDOK);
     }
 };
 
@@ -299,15 +320,13 @@ INT_PTR CALLBACK panelProc(HWND dialog,UINT msg,WPARAM w,LPARAM l) {
     if (!state) return FALSE;
     auto& sheet=*state;
     switch (msg) {
-    case WM_TIMER: {
-        const float t=std::min(1.f,float((animationTime()-sheet.start)/185));
-        const float remaining=(1-t)*(1-t)*(1-t);
-        SetWindowPos(dialog,nullptr,sheet.frame.left,sheet.frame.top+int(sheet.px(9)*remaining),
-                     0,0,SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE);
-        SetLayeredWindowAttributes(dialog,0,BYTE(255*(1-remaining)),LWA_ALPHA);
-        if (t==1) KillTimer(dialog,1);
+    case WM_TIMER:
+        if (w!=1) return FALSE;
+        sheet.animate();
         return TRUE;
-    }
+    case WM_CLOSE:
+        if (!sheet.result) sheet.close(IDCANCEL);
+        return TRUE;
     case WM_ERASEBKGND: return TRUE;
     case WM_PAINT: {
         PAINTSTRUCT ps;
@@ -355,14 +374,15 @@ INT_PTR CALLBACK panelProc(HWND dialog,UINT msg,WPARAM w,LPARAM l) {
         SetBkColor(reinterpret_cast<HDC>(w),white);
         return reinterpret_cast<INT_PTR>(GetStockObject(WHITE_BRUSH));
     case WM_COMMAND: {
+        if (sheet.result) return TRUE;
         const int id=LOWORD(w);
         if (id==IDOK) {
-            if (!sheet.query) return EndDialog(dialog,IDOK);
-            sheet.submit();
+            if (sheet.query) sheet.submit();
+            if (!sheet.query) sheet.close(IDOK);
             return TRUE;
         }
         if (id==IDCANCEL || id==ID_QUERY_CLOSE) {
-            EndDialog(dialog,IDCANCEL);
+            sheet.close(IDCANCEL);
             return TRUE;
         }
         if (!sheet.query) {

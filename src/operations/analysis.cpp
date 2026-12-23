@@ -185,18 +185,7 @@ void compareTrees(Analysis& job,vector<BYTE>& buffers) {
 
 }
 
-void FolderIds::record(const Path& path) {
-    DWORD serial;
-    Bytes id;
-    if (ids.size()==limit || !identity(path,serial,id) || (!ids.empty() && serial!=volume)) {
-        ids.clear();
-        return;
-    }
-    volume=serial;
-    ids.push_back(id);
-}
-
-void Analysis::measure(const Path& startFolder,SpaceUpdate& update,const std::function<void()>& send,FolderIds* folders) {
+void Analysis::measure(const Path& startFolder,SpaceUpdate& update,const std::function<void()>& send) {
     vector<Path> stack{startFolder};
     auto last=GetTickCount64();
     const auto progress=[&] {
@@ -208,10 +197,6 @@ void Analysis::measure(const Path& startFolder,SpaceUpdate& update,const std::fu
     while (!stack.empty() && !cancelled) {
         auto folder=std::move(stack.back());
         stack.pop_back();
-        if (folders) {
-            folders->record(folder);
-            if (folders->ids.empty()) folders=nullptr;
-        }
         const auto code=readFolder(*this,folder,update.skipped,[&](LPCWSTR name,Bytes bytes,DWORD flags) {
             if (flags&FILE_ATTRIBUTE_DIRECTORY) {
                 stack.push_back(folder/name);

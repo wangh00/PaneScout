@@ -8,6 +8,109 @@
 
 using namespace Gdiplus;
 
+namespace {
+LRESULT CALLBACK shadeProc(HWND layer,UINT msg,WPARAM w,LPARAM l,UINT_PTR,DWORD_PTR data) {
+    const auto dialog=reinterpret_cast<HWND>(data);
+    switch (msg) {
+    case WM_ERASEBKGND: return 1;
+    case WM_PAINT: {
+        PAINTSTRUCT paint;
+        const auto dc=BeginPaint(layer,&paint);
+        fill(dc,paint.rcPaint,RGB(116,120,126));
+        if (GetWindowLongPtrW(dialog,GWL_EXSTYLE)&WS_EX_LAYERED) {
+            RECT frame;
+            GetWindowRect(dialog,&frame);
+            MapWindowPoints(nullptr,layer,reinterpret_cast<POINT*>(&frame),2);
+            const auto dpi=GetDpiForWindow(dialog);
+            const int blur=MulDiv(26,dpi,96),radius=MulDiv(22,dpi,96);
+            OffsetRect(&frame,0,MulDiv(6,dpi,96));
+            SelectObject(dc,GetStockObject(NULL_PEN));
+            SelectObject(dc,GetStockObject(DC_BRUSH));
+            for (int i=blur;i>=0;--i) {
+                const float t=1.f-float(i)/blur;
+                const int depth=int(92*t*t);
+                SetDCBrushColor(dc,RGB(116-depth,120-depth,126-depth));
+                const int diameter=2*(radius+i);
+                RoundRect(dc,frame.left-i,frame.top-i,frame.right+i,frame.bottom+i,diameter,diameter);
+            }
+        }
+        EndPaint(layer,&paint);
+        return 0;
+    }
+    case WM_NCHITTEST: return HTCLIENT;
+    case WM_MOUSEACTIVATE: return MA_NOACTIVATE;
+    case WM_LBUTTONDOWN:
+        SetCapture(layer);
+        return 0;
+    case WM_LBUTTONUP: {
+        if (GetCapture()!=layer) return 0;
+        ReleaseCapture();
+        POINT point{GET_X_LPARAM(l),GET_Y_LPARAM(l)};
+        ClientToScreen(layer,&point);
+        if (WindowFromPoint(point)==layer && IsWindowEnabled(dialog))
+            PostMessageW(dialog,WM_COMMAND,IDCANCEL,0);
+        return 0;
+    }
+    case WM_MOUSEWHEEL:
+    case WM_CONTEXTMENU:
+        return 0;
+    }
+    return DefSubclassProc(layer,msg,w,l);
+}
+
+void positionShade(HWND owner,HWND layer) {
+    RECT area;
+    GetClientRect(owner,&area);
+    MapWindowPoints(owner,nullptr,reinterpret_cast<POINT*>(&area),2);
+    SetWindowPos(layer,nullptr,area.left,area.top,area.right-area.left,area.bottom-area.top,
+                 SWP_NOZORDER|SWP_NOACTIVATE);
+}
+
+LRESULT CALLBACK shadeOwnerProc(HWND owner,UINT msg,WPARAM w,LPARAM l,UINT_PTR,DWORD_PTR data) {
+    if (msg==WM_WINDOWPOSCHANGED && !IsIconic(owner))
+        positionShade(owner,reinterpret_cast<HWND>(data));
+    return DefSubclassProc(owner,msg,w,l);
+}
+}
+
+RECT centerDialog(HWND dialog,int width,int height) {
+    const auto owner=GetWindow(dialog,GW_OWNER);
+    RECT parent;
+    GetWindowRect(owner,&parent);
+    MONITORINFO monitor{sizeof(monitor)};
+    GetMonitorInfoW(MonitorFromWindow(owner,MONITOR_DEFAULTTONEAREST),&monitor);
+    const auto& work=monitor.rcWork;
+    const int x=std::max(work.left,std::min((parent.left+parent.right-width)/2,work.right-width));
+    const int y=std::max(work.top,std::min((parent.top+parent.bottom-height)/2,work.bottom-height));
+    SetWindowPos(dialog,nullptr,x,y,width,height,SWP_NOZORDER|SWP_NOACTIVATE);
+    return {x,y,x+width,y+height};
+}
+
+void DialogShade::open(HWND dialog,float opacity) {
+    owner=GetWindow(dialog,GW_OWNER);
+    if (!(GetWindowLongPtrW(dialog,GWL_EXSTYLE)&WS_EX_LAYERED)) {
+        RECT bounds;
+        GetWindowRect(dialog,&bounds);
+        centerDialog(dialog,bounds.right-bounds.left,bounds.bottom-bounds.top);
+    }
+    layer=CreateWindowExW(WS_EX_LAYERED|WS_EX_NOACTIVATE|WS_EX_TOOLWINDOW,
+        WC_STATICW,L"",WS_POPUP|SS_BLACKRECT,0,0,0,0,owner,nullptr,GetModuleHandleW(nullptr),nullptr);
+    SetWindowSubclass(layer,shadeProc,1,reinterpret_cast<DWORD_PTR>(dialog));
+    SetWindowSubclass(owner,shadeOwnerProc,1,reinterpret_cast<DWORD_PTR>(layer));
+    positionShade(owner,layer);
+    fade(opacity);
+    SetWindowPos(layer,dialog,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE|SWP_SHOWWINDOW);
+}
+
+void DialogShade::fade(float opacity) {
+    SetLayeredWindowAttributes(layer,0,BYTE(1+127*opacity),LWA_ALPHA);
+}
+
+DialogShade::~DialogShade() {
+    RemoveWindowSubclass(owner,shadeOwnerProc,1);
+    DestroyWindow(layer);
+}
+
 HICON monochromeIcon(HICON source) {
     ICONINFO info{};
     if (!GetIconInfo(source,&info)) return source;

@@ -62,8 +62,8 @@ struct Catalog {
 
 using Pulse = std::function<bool(size_t)>;
 bool enumerateMft(HANDLE volume, Catalog& index, const Path& excluded, const Pulse& pulse);
-bool beginJournal(HANDLE volume, Catalog& index);
-using JournalVisitor=std::function<void(Bytes,Bytes,LONGLONG)>;
+bool beginJournal(HANDLE volume,Catalog& index,LONGLONG* first=nullptr);
+using JournalVisitor=std::function<void(Bytes,Bytes,LONGLONG,DWORD,DWORD)>;
 bool readJournal(HANDLE volume,Catalog& index,const JournalVisitor& visit,const Pulse& pulse);
 bool journalChanges(HANDLE volume, Catalog& index, std::unordered_set<Bytes>& modified, const Pulse& pulse);
 Batch findNames(const vector<Catalog>& indexes, const SearchRequest& request, const std::atomic_bool& stopping);
