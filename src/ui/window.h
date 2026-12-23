@@ -17,7 +17,9 @@ enum Command {
     NewFolder = 100, Cut, Copy, Paste, Rename, Recycle, More, Dual, Preview, Tasks,
     Back, Forward, Up, Refresh, Search, ClearFilter, Pin, NewTab, CloseTab, SwitchTab,
     Place, SaveSpace, LoadSpace, RemoveSpace, Open, Reveal, Properties, CopyPath,
-    CopyAcross, MoveAcross, NewWindow, Hidden, Extensions, Compact, Undo, Stop, CancelPending,
+    CopyAcross, MoveAcross, NewWindow, Hidden, Extensions, Compact, Undo, Redo, Restore, PermanentDelete, Shortcut, Stop, CancelPending,
+    Details, SmallIcons, MediumIcons, LargeIcons, GroupDates, CrumbMenu, PauseJob, CancelJob,
+    PreviousPage, NextPage, PlayMedia, SortName, SortDate, SortType, SortSize, ShowDate, ShowType, ShowSize,
     Splitter, PreviewSplitter, TabMenu, NewFile, Fast, Scope, Reindex, SearchHelp,
     TreeToggle, TreeOpen, DriveOpen, RefreshDrives, OpenWith, ChooseApp, ShellMenu, ShellAction, FolderAction,
     CompressZip, Extract, ExtractTo, Settings, MeasureFolder, ShowTool, PickRoot, PickRight, ScanAgain, CancelScan, FilterReport,
@@ -25,17 +27,23 @@ enum Command {
     SpaceUp, SpaceDrill, SpaceThreshold, SpacePreview, SpaceSkipped, LocateRight, ShowTag, EditTags, RemoveTag, OpenTagged, ToggleTags
 };
 
-struct Tab {
+struct FolderView {
+    int sort=0;
+    bool descending=false;
+    int grid=0;
+    bool groupDates=false;
+    int columns=7;
+};
+
+struct Location : FolderView {
     Path path;
-    vector<Path> previous, next;
     wstring filter;
     bool recursive = false, fast = false;
     wstring expression;
     int scope = 0;
     bool searching() const { return recursive || fast; }
     Query query;
-    int sort = 0;
-    bool descending = false;
+    bool viewLoaded=false;
     std::unordered_set<wstring> selection;
     Path top;
 
@@ -43,6 +51,10 @@ struct Tab {
     int normalSort=0;
     bool normalDescending=false;
 
+};
+
+struct Tab : Location {
+    std::deque<Location> previous,next;
     explicit Tab(Path initial) { setPath(std::move(initial)); }
     void setPath(Path destination);
 };
@@ -50,12 +62,25 @@ struct Tab {
 struct Pane {
     HWND list{}, address{}, filter{}, empty{};
     vector<Tab> tabs;
+    vector<std::pair<RECT,Path>> crumbs;
+    int hotCrumb=-1;
+    vector<RECT> arrows;
+    std::array<Entry,8> headings{};
+    vector<int> groupRows;
+    HIMAGELIST gridImages{};
+    int gridSide=0;
+    bool scrolling=false,restoringResults=false;
+    void populateRows();
+    bool grouped() const;
+    int firstVisible() const;
+    int itemAt(POINT point) const;
+    void checkpoint();
     vector<Tab> closed;
     int index = 0;
     Tab& current() { return tabs[index]; }
     std::shared_ptr<Scan> scan;
     std::shared_ptr<Analysis> sizing;
-    bool manualSize=false;
+    bool manualSize=false, verifySizes=false;
     size_t lastSizeRow=0;
     ULONGLONG nextExpiry=0;
     std::shared_ptr<FastSearch> engine;
@@ -71,6 +96,7 @@ struct Pane {
     std::array<int, 5> columns{};
     vector<Path> selected() const;
     void remember();
+    void stopIndex();
     void stop(bool keepIndex = false);
     void rebuild(bool restore);
     void consume();
@@ -95,6 +121,15 @@ constexpr UINT BranchReady = WM_APP + 7;
 constexpr UINT ShellActionsReady = WM_APP + 8;
 constexpr UINT ShellActionsFinished = WM_APP + 9;
 constexpr UINT AnimationFrame = WM_APP + 10;
+constexpr UINT IconsReady = WM_APP + 12;
+constexpr UINT AssociationsChanged = WM_APP + 13;
+
+constexpr UINT PrepareRename=WM_APP+14, RenameDone=WM_APP+15, CrumbsReady=WM_APP+16, GridReady=WM_APP+17;
+struct CrumbResult {
+    unsigned generation;
+    POINT point;
+    vector<Path> paths;
+};
 
 struct Volume {
     Text type=Text::Disk;
@@ -139,34 +174,60 @@ struct PreviewData {
     wstring text;
     vector<DWORD> pixels;
     int width = 0, height = 0;
+    unsigned page=0,pages=0;
+    bool media=false;
 };
 struct PreviewQueue;
+struct Playback;
+struct FileIcons;
+struct GridCache;
 
 struct Change {
     Path before, after;
-    DWORD volume;
-    Bytes id;
+    DWORD volume=0;
+    Bytes id=0;
+    FILETIME written{};
+    bool directory=false;
+    std::shared_ptr<ITEMIDLIST> recycled;
 };
 using Changes = vector<Change>;
+
+struct FileEdit {
+    Command action;
+    Changes changes;
+    TagMap tags;
+};
 
 struct Job {
     Command action;
     vector<Path> sources;
     Path target;
     DWORD clipboardSequence = 0;
+    Command playback{};
+    Changes expected;
+    TagMap savedTags;
 };
 struct Result {
     Text state;
     Path source, actual;
     DWORD createError=ERROR_SUCCESS;
     wstring detail;
+    std::shared_ptr<ITEMIDLIST> recycled;
     wstring message() const { return tr(state)+detail; }
 };
 struct Transfer {
     std::mutex lock;
     vector<Result> results;
     Changes moves;
+    Changes created;
     std::atomic_size_t done = 0;
+    std::atomic_bool paused=false,cancelled=false;
+    std::atomic<Bytes> bytes=0,total=0;
+    std::atomic_uint work=0,completedWork=0;
+    bool proceed() {
+        paused.wait(true);
+        return !cancelled;
+    }
 };
 void runTransfer(HWND hwnd, Job job, std::shared_ptr<Transfer> transfer);
 const Path& systemTar();
@@ -192,6 +253,13 @@ struct Window {
     HWND hwnd{}, previewText{}, log{}, results{}, tooltips{};
     HFONT font{}, strong{}, icons{}, captionFont{}, mono{}, titleFont{}, symbolSmall{};
     HIMAGELIST images{};
+    std::shared_ptr<FileIcons> fileIcons;
+    std::shared_ptr<GridCache> thumbnails;
+    UINT_PTR gridUpdate=0;
+    void arrangeView(Pane& p);
+    LRESULT drawGrid(Pane& p,NMLVCUSTOMDRAW& draw);
+    void changeView(Command action);
+    ULONG associationWatch{};
     int dpi = 96, active = 0, split = 50, previewWidth = 300;
     int hover = -1, drag = 0, scroll = 0, maxScroll = 0;
     bool dual = false, preview = false, tasks = false, hidden = false;
@@ -206,16 +274,43 @@ struct Window {
     bool computerExpanded=false;
     bool tagsExpanded=true;
     int computerScroll=0, computerMaxScroll=0;
-    vector<Path> pins;
+    vector<Path> pins, crumbChoices;
+    std::map<Path,FolderView,PathOrder> views;
+    void saveView();
+    void openTab(Path path);
+    void crumbMenu(int side,int index);
+    unsigned crumbGeneration=0;
+    void showCrumbs(CrumbResult& result);
+    void finishDrag(POINT point);
+    int dragSide=0, dragIndex=0, dragTarget=-1;
+    POINT dragStart{};
+    bool moving=false;
+    Change inlineName;
+    void beginRename(int side,int row);
+    void finishRename(int side,LPCWSTR name);
+    void multiProperties(const vector<Path>& paths);
     vector<Workspace> spaces;
     vector<Hit> hits;
     std::shared_ptr<PreviewQueue> previews;
     std::shared_ptr<PreviewData> detail;
     wstring previewName, previewInfo;
+    HWND mediaHost{};
+    std::shared_ptr<Playback> player;
+    bool mediaPlaying=false;
+    unsigned previewPage=0;
+    void toggleMedia();
+    void checkMedia();
+    void stopMedia();
     std::deque<Job> jobs;
     std::shared_ptr<Transfer> transfer;
+    ULONGLONG sampleTime=0;
+    Bytes sampledBytes=0,rate=0;
+    bool revealTransfer=false;
     vector<Result> history;
-    vector<Changes> undo;
+    std::deque<FileEdit> undo, redo;
+    void recordEdit(FileEdit edit);
+    void replay(Command direction);
+    void recordCreated(const Path& path);
     inline static Path data;
     inline static bool resume=false;
     Workspace captureSpace() const;
@@ -284,6 +379,16 @@ struct Window {
     HDC listFrame{};
     int slideDirection=1;
     void clearListFrame();
+    vector<Path> cutPaths;
+    DWORD pendingClipboard=0;
+    vector<Path> remainingCut;
+    void syncCutPaths();
+    void updateCutClipboard();
+    void resetIcons();
+    void invalidateIcons(const ChangedPaths* paths=nullptr);
+    wstring typeName(const Path& path,DWORD attributes);
+    void applyIcons();
+    int rowImage(const Path& path,DWORD attributes);
     HWND hoverList{};
     POINT listPointer{};
     int hoverRow=-1;
@@ -298,7 +403,7 @@ struct Window {
     int px(int value) const { return MulDiv(value, dpi, 96); }
     Pane& pane() { return panes[active]; }
     Tab& tab() { return pane().current(); }
-    void create(const Path& initial);
+    void create(const Path& initial,const Tab* detached);
     void setFonts();
     void layout();
     void paint(HDC dc);
@@ -320,6 +425,8 @@ struct Window {
     void schedulePreview();
     void showPreview();
     void drop(HDROP files);
+    void registerDrops();
+    void dragSelection(int side);
     void showTool(Tool next);
     void beginReport(Path root, Path right={});
     void displayRows();
@@ -367,9 +474,10 @@ struct Window {
 };
 
 wstring controlText(HWND control);
-bool clipboard(HWND owner,Command action,const vector<Path>& sources);
+bool clipboard(HWND owner,Command action,const vector<Path>& sources,DWORD expected=0);
+vector<Path> droppedPaths(HDROP drop);
 Path chooseFolder(HWND owner,LPCWSTR title,const Path& initial={});
 void showError(HWND owner, const wstring& message);
 void updateWindowsLanguage();
-void launch(const Path& path);
+bool launch(const Path& path,const Tab* detached=nullptr);
 LRESULT CALLBACK windowProcedure(HWND hwnd, UINT msg, WPARAM w, LPARAM l);

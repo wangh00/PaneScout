@@ -347,6 +347,21 @@ wstring signalName(DWORD pid) {
 winrt::handle signal() {
     return winrt::handle(CreateEventW(nullptr,TRUE,FALSE,signalName(GetCurrentProcessId()).c_str()));
 }
+
+// A new process alone does not guarantee that the window finished initializing.
+bool launchUpdated(const Path& target) {
+    const auto event=signal();
+    if (!event) return false;
+    const auto process=spawn(target,L"--updated "+to_wstring(GetCurrentProcessId()));
+    if (!process) return false;
+    const HANDLE handles[]{event.get(),process.get()};
+    const auto result=WaitForMultipleObjects(2,handles,FALSE,30000);
+    if (result==WAIT_OBJECT_0) return true;
+    if (result!=WAIT_TIMEOUT) return false;
+    if (WaitForSingleObject(event.get(),0)==WAIT_OBJECT_0) return true;
+    if (TerminateProcess(process.get(),ERROR_TIMEOUT)) WaitForSingleObject(process.get(),5000);
+    return false;
+}
 }
 
 void updateStarted(DWORD pid) {
@@ -364,6 +379,11 @@ bool Updates::install(Window& window,bool restart) {
     if (IsUserAnAdmin() || image.parent_path()==directory) return false;
     winrt::handle event=signal();
     if (!event) return false;
+    const auto selected=parse(readFile(manifest,maxManifest));
+    if (selected.version!=latest.version || selected.hash!=latest.hash || !matches(readFile(package,maxExe),latest)) {
+        ready=false;
+        return false;
+    }
     const auto backup=readFile(image,maxExe);
     if (backup.empty() || !store(helper,backup)) return false;
     const auto lock=CreateFileW(helper.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,0,nullptr);
@@ -399,13 +419,6 @@ int applyUpdate(DWORD pid,bool restart) {
     updateStarted(pid);
     if (WaitForSingleObject(parent.get(),30000)!=WAIT_OBJECT_0 || readFile(target,maxExe)!=original) return 1;
 
-    const auto launch=[&] {
-        const auto event=signal();
-        const auto process=spawn(target,L"--updated "+to_wstring(GetCurrentProcessId()));
-        if (!process || !event) return false;
-        const HANDLE handles[]{event.get(),process.get()};
-        return WaitForMultipleObjects(2,handles,FALSE,30000)!=WAIT_OBJECT_0+1;
-    };
     const auto replace=[&] {
         if (!MoveFileExW(next.c_str(),path,MOVEFILE_REPLACE_EXISTING|MOVEFILE_COPY_ALLOWED|MOVEFILE_WRITE_THROUGH))
             return false;
@@ -413,11 +426,12 @@ int applyUpdate(DWORD pid,bool restart) {
         if (lock==INVALID_HANDLE_VALUE) return false;
         winrt::handle held(lock);
         if (!matches(readFile(target,maxExe),release)) return false;
-        return !restart || launch();
+        return !restart || launchUpdated(target);
     };
     if (replace()) return 0;
     store(folder/L"failed","1");
     if (readFile(target,maxExe)!=original && !CopyFileW(previous.c_str(),path,FALSE)) return 1;
-    if (restart && readFile(target,maxExe)==original) launch();
+    if (restart && readFile(target,maxExe)==original)
+        spawn(target,L"--updated "+to_wstring(GetCurrentProcessId()));
     return 1;
 }

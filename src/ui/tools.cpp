@@ -82,6 +82,7 @@ void Window::showTool(Tool next) {
             KillTimer(hwnd,10+i);
         }
         KillTimer(hwnd,20);
+        stopMedia();
         detail.reset();
     }
     previousHover=-1;
@@ -322,7 +323,7 @@ LRESULT Window::toolNotify(NMHDR* header) {
     auto& item=reinterpret_cast<NMLVDISPINFOW*>(header)->item;
     const auto& row=report->rows[rowIndex[item.iItem]];
     const auto& path=row.path.empty()?row.other:row.path;
-    if (item.mask&LVIF_IMAGE) item.iImage=row.directory()?0:fileImage(PathFindExtensionW(path.c_str()));
+    if (item.mask&LVIF_IMAGE) item.iImage=rowImage(path,row.attributes);
     if (!(item.mask&LVIF_TEXT)) return 0;
     wstring value;
     const bool tagged=tool==Tool::Tags;
@@ -333,7 +334,7 @@ LRESULT Window::toolNotify(NMHDR* header) {
         break;
     case 1:
         if (tool==Tool::Compare) value=tr(differences[int(row.difference)]);
-        if (tagged) value=row.difference==Difference::Unreadable?tr(Text::Unavailable):row.directory()?tr(Text::Folder):tr(Text::File);
+        if (tagged) value=row.difference==Difference::Unreadable?tr(Text::Unavailable):typeName(path,row.attributes);
         break;
     case 2:
         if (row.path.empty() || (tagged && row.difference==Difference::Unreadable)) break;
@@ -495,7 +496,7 @@ void Window::toolCommand(Command action,int index) {
         editing=false;
         if (!accepted || !applyNames(hwnd,changes,false)) return;
         updateTagPaths(changes,false);
-        undo.push_back(std::move(changes));
+        recordEdit({Rename,std::move(changes)});
         return;
     }
     if (action==CopyTagged || action==MoveTagged) {

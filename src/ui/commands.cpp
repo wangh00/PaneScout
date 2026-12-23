@@ -2,7 +2,7 @@
 #include <cstring>
 #include "menu.h"
 
-static vector<Path> droppedPaths(HDROP drop) {
+vector<Path> droppedPaths(HDROP drop) {
     vector<Path> items;
     const auto count=DragQueryFileW(drop,0xffffffff,nullptr,0);
     for (UINT i=0;i<count;++i) {
@@ -14,20 +14,58 @@ static vector<Path> droppedPaths(HDROP drop) {
     return items;
 }
 
-void Window::drop(HDROP files) {
-    POINT pt;
-    DragQueryPoint(files,&pt);
-    auto items=droppedPaths(files);
-    DragFinish(files);
-    if (tool!=Tool::Browse) return;
-    if (dual) focus(pt.x>=panes[1].area.left);
-    const auto target=tab().path;
-    const bool move=GetKeyState(VK_SHIFT)<0 || (GetKeyState(VK_CONTROL)>=0 &&
-        std::all_of(items.begin(),items.end(),[&](const auto& path){return path.root_name()==target.root_name();}));
-    queue({move?Cut:Copy,std::move(items),target});
+static bool clipboardMove() {
+    const auto effect=GetClipboardData(RegisterClipboardFormatW(CFSTR_PREFERREDDROPEFFECT));
+    if (GlobalSize(effect)<sizeof(DWORD)) return false;
+    const auto value=static_cast<const DWORD*>(GlobalLock(effect));
+    if (!value) return false;
+    const bool move=(*value&(DROPEFFECT_COPY|DROPEFFECT_MOVE|DROPEFFECT_LINK))==DROPEFFECT_MOVE;
+    GlobalUnlock(effect);
+    return move;
 }
 
-bool clipboard(HWND owner,Command action,const vector<Path>& sources) {
+void Window::syncCutPaths() {
+    KillTimer(hwnd,61);
+    vector<Path> paths;
+    if (IsClipboardFormatAvailable(CF_HDROP) &&
+        IsClipboardFormatAvailable(RegisterClipboardFormatW(CFSTR_PREFERREDDROPEFFECT))) {
+        if (!OpenClipboard(hwnd)) {
+            SetTimer(hwnd,61,150,nullptr);
+            return;
+        }
+        if (clipboardMove()) {
+            const auto files=static_cast<HDROP>(GetClipboardData(CF_HDROP));
+            if (files) paths=droppedPaths(files);
+        }
+        CloseClipboard();
+        std::sort(paths.begin(),paths.end(),PathOrder{});
+    }
+    if (paths==cutPaths) return;
+    cutPaths=std::move(paths);
+    clearListFrame();
+    for (const auto list:{panes[0].list,panes[1].list,results})
+        if (IsWindowVisible(list)) InvalidateRect(list,nullptr,FALSE);
+}
+
+void Window::updateCutClipboard() {
+    KillTimer(hwnd,62);
+    if (!clipboard(hwnd,Cut,remainingCut,pendingClipboard)) {
+        SetTimer(hwnd,62,150,nullptr);
+        return;
+    }
+    pendingClipboard=0;
+    remainingCut.clear();
+    syncCutPaths();
+}
+
+bool clipboard(HWND owner,Command action,const vector<Path>& sources,DWORD expected) {
+    if (expected && GetClipboardSequenceNumber()!=expected) return true;
+    if (expected && sources.empty()) {
+        if (!OpenClipboard(owner)) return false;
+        if (GetClipboardSequenceNumber()==expected) EmptyClipboard();
+        CloseClipboard();
+        return true;
+    }
     const bool text=action==CopyPath;
     wstring paths;
     for (const auto& path:sources) {
@@ -54,8 +92,13 @@ bool clipboard(HWND owner,Command action,const vector<Path>& sources) {
     GlobalUnlock(memory);
     if (!OpenClipboard(owner)) {
         GlobalFree(memory);
-        showError(owner,tr(Text::ClipboardBusy));
+        if (!expected) showError(owner,tr(Text::ClipboardBusy));
         return false;
+    }
+    if (expected && GetClipboardSequenceNumber()!=expected) {
+        CloseClipboard();
+        GlobalFree(memory);
+        return true;
     }
     EmptyClipboard();
     if (!SetClipboardData(text?CF_UNICODETEXT:CF_HDROP,memory)) {
@@ -70,7 +113,13 @@ bool clipboard(HWND owner,Command action,const vector<Path>& sources) {
         if (value) {
             *value=action==Cut?DROPEFFECT_MOVE:DROPEFFECT_COPY;
             GlobalUnlock(effect);
-            if (!SetClipboardData(RegisterClipboardFormatW(CFSTR_PREFERREDDROPEFFECT),effect)) GlobalFree(effect);
+        }
+        if (!value || !SetClipboardData(RegisterClipboardFormatW(CFSTR_PREFERREDDROPEFFECT),effect)) {
+            GlobalFree(effect);
+            EmptyClipboard();
+            CloseClipboard();
+            showError(owner,tr(Text::ClipboardError));
+            return false;
         }
     }
     CloseClipboard();
@@ -182,7 +231,8 @@ void Window::menu(POINT point,bool context) {
     auto& create=selected && context?popup.group(tr(Text::New),L"\uE710"):popup;
     create.add(NewFolder,tr(Text::NewFolder),L"\uE8F4",L"Ctrl+Shift+N");
     create.add(NewFile,tr(Text::NewFile),L"\uE7C3");
-    if (!undo.empty()) popup.add(Undo,tr(Text::Undo),L"\uE7A7",L"Ctrl+Z");
+    if (!transfer && !undo.empty()) popup.add(Undo,tr(Text::Undo),L"\uE7A7",L"Ctrl+Z");
+    if (!transfer && !redo.empty()) popup.add(Redo,tr(Text::Redo),L"\uE7A6",L"Ctrl+Y");
     popup.add(Refresh,tr(Text::Refresh),L"\uE72C",L"F5");
     auto& find=selected && context?popup.group(tr(Text::Search),L"\uE721"):popup;
     find.add(Search,tr(Text::FindRecursive),L"\uE8B7",L"Ctrl+Shift+F");
@@ -191,6 +241,16 @@ void Window::menu(POINT point,bool context) {
     popup.divider();
     popup.add(NewWindow,tr(Text::NewWindow),L"\uE78B",L"Ctrl+N");
     auto& view=popup.group(tr(Text::View),L"\uE890");
+    constexpr Text layouts[]{Text::DetailsView,Text::ViewSmall,Text::ViewMedium,Text::ViewLarge};
+    for (int i=0;i<4;++i) view.add(Details+i,tr(layouts[i]),i?L"\uECA5":L"\uE9D5",L"",tab().grid==i);
+    view.divider();
+    auto& sort=view.group(tr(Text::OrderItems),L"\uE8CB");
+    constexpr Text names[]{Text::Name,Text::DateModified,Text::Type,Text::Size};
+    for (int i=0;i<4;++i) sort.add(SortName+i,tr(names[i]),tab().descending?L"\uE74B":L"\uE74A",L"",tab().sort==i);
+    auto& columns=view.group(tr(Text::ChooseColumns),L"\uE8FD");
+    for (int i=0;i<3;++i) columns.add(ShowDate+i,tr(names[i+1]),L"",L"",bool(tab().columns&(1<<i)));
+    if (tab().downloads && !tab().searching()) view.add(GroupDates,tr(Text::DateGroups),L"\uE787",L"",pane().grouped());
+    view.divider();
     view.add(Hidden,tr(Text::ShowHidden),L"\uE7B3",L"",hidden);
     view.add(Extensions,tr(Text::ShowExtensions),L"\uE8A5",L"",extensions);
     view.add(Compact,tr(Text::Compact),L"\uE8FD",L"",compact);
@@ -213,6 +273,7 @@ void Window::menu(POINT point,bool context) {
 }
 
 void Window::chooseMenu(Command source,int result,POINT point) {
+    if (source==CrumbMenu) return navigate(crumbChoices[result-1]);
     if (source==TabMenu) return selectTab(result-1);
     if (source==Scope) {
         if (result==200) return command(Reindex);
@@ -285,6 +346,7 @@ void Window::command(Command action,int index) {
         for (auto& side:panes) InvalidateRect(side.list,nullptr,TRUE);
         return;
     }
+    if ((action>=Details && action<=GroupDates) || (action>=SortName && action<=ShowSize)) return changeView(action);
     if (action==Compact) {
         compact=!compact;
         setFonts();
@@ -293,6 +355,15 @@ void Window::command(Command action,int index) {
         return;
     }
     if (action>=ShowTool) return toolCommand(action,index);
+    if (action==PermanentDelete && tool==Tool::Browse) {
+        auto paths=pane().selected();
+        if (paths.empty() || transfer) return;
+        const auto message=tr(Text::DeleteForeverPrompt)+to_wstring(paths.size())+L"\n\n"+paths.front().native();
+        if (MessageBoxW(hwnd,message.c_str(),tr(Text::DeleteForever),
+                        MB_YESNO|MB_DEFBUTTON2|MB_ICONWARNING)==IDYES)
+            queue({PermanentDelete,std::move(paths),{}});
+        return;
+    }
     if ((action==CopyPath || action==Recycle) && (tool==Tool::Space || tool==Tool::Browse)) {
         const auto paths=tool==Tool::Space?toolSelection():pane().selected();
         if (paths.empty()) return;
@@ -351,6 +422,7 @@ void Window::command(Command action,int index) {
         if (index==p.index) {
             p.stop();
             p.index=std::min(p.index,int(p.tabs.size())-1);
+            p.width=0;
             start(active);
         }
         break;
@@ -370,13 +442,23 @@ void Window::command(Command action,int index) {
     case LoadSpace: workspace(action,index);return;
     case Back:
     case Forward: {
-        if (action==Back && t.searching()) return navigate(t.path);
         auto& steps=action==Back?t.previous:t.next;
-        if (steps.empty()) return;
-        auto path=steps.back();
+        if (steps.empty()) {
+            if (action==Back && t.searching()) navigate(t.path);
+            return;
+        }
+        p.remember();
+        auto& reverse=action==Back?t.next:t.previous;
+        reverse.push_back(std::move(static_cast<Location&>(t)));
+        static_cast<Location&>(t)=std::move(steps.back());
         steps.pop_back();
-        (action==Back?t.next:t.previous).push_back(t.path);
-        navigate(path,true);
+        p.width=0;
+        p.entering=true;
+        p.returning=action==Back;
+        pathSide=active;
+        play(pathMotion,290);
+        start(active);
+        focus(active);
         return;
     }
     case Up:
@@ -384,7 +466,10 @@ void Window::command(Command action,int index) {
         return navigate(t.path.parent_path(),false,t.path);
     case Fast: {
         if (t.fast && index==-1) return navigate(t.path);
-        if (!t.fast) t.expression=t.filter;
+        if (!t.fast) {
+            p.checkpoint();
+            t.expression=t.filter;
+        }
         t.filter.clear();
         t.fast=true;
         t.recursive=false;
@@ -408,6 +493,7 @@ void Window::command(Command action,int index) {
         return;
     case MeasureFolder: measureSizes(active,true); return;
     case Refresh:
+        invalidateIcons();
         if (t.fast) return command(Reindex);
         refresh(active);
         return;
@@ -420,10 +506,22 @@ void Window::command(Command action,int index) {
         schedulePreview();
         return;
     case Tasks:
+        revealTransfer=false;
         taskFrom=taskPart;
         tasks=!tasks;
         play(taskMotion,370);
         layout();
+        return;
+    case PauseJob:
+    case CancelJob:
+        if (!transfer || (jobs.front().action!=Copy && jobs.front().action!=Cut)) return;
+        if (action==CancelJob) transfer->cancelled=true;
+        transfer->paused=!transfer->cancelled && !transfer->paused;
+        transfer->paused.notify_all();
+        sampleTime=GetTickCount64();
+        sampledBytes=transfer->bytes;
+        rate=0;
+        InvalidateRect(hwnd,nullptr,FALSE);
         return;
     case CancelPending:
         if (!jobs.empty()) jobs.erase(jobs.begin()+1,jobs.end());
@@ -447,6 +545,7 @@ void Window::command(Command action,int index) {
         Query query=t.query;
         if (!t.filter.empty()) query.name=t.filter;
         if (!editQuery(query)) return;
+        p.checkpoint();
         t.query=std::move(query);
         t.filter.clear();
         t.selection.clear();
@@ -459,6 +558,15 @@ void Window::command(Command action,int index) {
         return;
     }
     case Stop:
+        if (IsClipboardFormatAvailable(CF_HDROP) && OpenClipboard(hwnd)) {
+            const bool cutting=clipboardMove();
+            if (cutting) EmptyClipboard();
+            CloseClipboard();
+            if (cutting) {
+                syncCutPaths();
+                return;
+            }
+        }
         if (t.fast) return navigate(t.path);
         if (t.recursive && p.loading) {p.scan->stopSearch=true;return;}
         if (!t.filter.empty() || t.recursive) return command(ClearFilter);
@@ -477,33 +585,57 @@ void Window::command(Command action,int index) {
             if (file==INVALID_HANDLE_VALUE) return showError(hwnd,errorText(GetLastError()));
             CloseHandle(file);
         }
+        recordCreated(path);
         navigate(t.path,false,path);
         return;
     }
     case Paste: {
         if (!OpenClipboard(hwnd)) return showError(hwnd,tr(Text::ClipboardBusy));
         auto files=static_cast<HDROP>(GetClipboardData(CF_HDROP));
-        const auto effect=GetClipboardData(RegisterClipboardFormatW(CFSTR_PREFERREDDROPEFFECT));
-        const auto value=static_cast<const DWORD*>(GlobalLock(effect));
-        const bool move=value && (*value&DROPEFFECT_MOVE);
-        if (value) GlobalUnlock(effect);
+        const bool move=clipboardMove();
         const auto sources=files?droppedPaths(files):vector<Path>{};
         const auto sequence=GetClipboardSequenceNumber();
         CloseClipboard();
         if (sources.empty()) return showError(hwnd,tr(Text::NothingToPaste));
+        if (move && std::ranges::all_of(sources,[&](const Path& path) {
+            return !_wcsicmp(path.parent_path().c_str(),t.path.c_str());
+        })) {
+            pendingClipboard=sequence;
+            remainingCut.clear();
+            return updateCutClipboard();
+        }
+        if (move && std::ranges::any_of(jobs,[&](const Job& job){return job.clipboardSequence==sequence;})) return;
         queue({move?Cut:Copy,sources,t.path,move?sequence:0});
         return;
     }
     case Undo:
-        if (undo.empty() || !applyNames(hwnd,undo.back(),true)) return;
-        updateTagPaths(undo.back(),true);
-        undo.pop_back();
-        for (int i=0;i<=int(dual);++i) refresh(i);
-        return;
+    case Redo:
+        return replay(action);
     default: {
         const auto paths=p.selected();
         if (paths.empty()) return;
         const auto& first=paths.front();
+        if (action==Properties && paths.size()>1) return multiProperties(paths);
+        if (action==Open && paths.size()>1) {
+            if (paths.size()>15 && MessageBoxW(hwnd,tr(Text::OpenMany),L"PaneScout",
+                MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2)!=IDYES) return;
+            vector<Path> folders;
+            for (const auto& path:paths) {
+                const auto attributes=GetFileAttributesW(path.c_str());
+                if (attributes!=INVALID_FILE_ATTRIBUTES && (attributes&FILE_ATTRIBUTE_DIRECTORY)) {
+                    folders.push_back(path);
+                    continue;
+                }
+                SHELLEXECUTEINFOW open{sizeof(open)};
+                open.hwnd=hwnd;
+                open.lpFile=path.c_str();
+                open.nShow=SW_SHOWNORMAL;
+                if (!ShellExecuteExW(&open)) break;
+            }
+            for (auto& path:folders) p.tabs.emplace_back(std::move(path));
+            if (!folders.empty()) selectTab(int(p.tabs.size())-int(folders.size()));
+            return;
+        }
         if (action==Open && p.visible[ListView_GetNextItem(p.list,-1,LVNI_SELECTED)]->directory()) return navigate(first);
         if (action==Open || action==Properties) {
             SHELLEXECUTEINFOW info{sizeof(info)};
@@ -532,6 +664,11 @@ void Window::command(Command action,int index) {
             return;
         }
         if (action==Rename) {
+            if (paths.size()==1) {
+                focus(active);
+                ListView_EditLabel(p.list,ListView_GetNextItem(p.list,-1,LVNI_SELECTED));
+                return;
+            }
             Changes changes;
             editing=true;
             const bool accepted=editNames(hwnd,paths,changes);
@@ -541,7 +678,7 @@ void Window::command(Command action,int index) {
             t.top.clear();
             for (const auto& row:changes) t.selection.insert(row.after.native());
             updateTagPaths(changes,false);
-            undo.push_back(std::move(changes));
+            recordEdit({Rename,std::move(changes)});
             start(active);
             return;
         }
@@ -560,6 +697,15 @@ void Window::command(Command action,int index) {
 
 bool Window::key(MSG& msg) {
     if (popupMenu) return menuKey(msg.wParam);
+    if (editing) {
+        if (msg.hwnd==ListView_GetEditControl(pane().list) && (msg.wParam==VK_RETURN || msg.wParam==VK_ESCAPE)) {
+            const auto value=controlText(msg.hwnd);
+            ListView_CancelEditLabel(pane().list);
+            if (msg.wParam==VK_RETURN) finishRename(active,value.c_str());
+            return true;
+        }
+        return false;
+    }
     const bool ctrl=GetKeyState(VK_CONTROL)<0, shift=GetKeyState(VK_SHIFT)<0, alt=GetKeyState(VK_MENU)<0;
     const auto key=msg.wParam;
     if (ctrl && !shift && !alt && key==VK_OEM_COMMA) {
@@ -606,7 +752,18 @@ bool Window::key(MSG& msg) {
         SetFocus(control);
         SendMessageW(control,EM_SETSEL,0,-1);
     };
-    if (ctrl && key=='L') {focusEdit(p.address);return true;}
+    if ((ctrl && key=='L') || (alt && key=='D') || key==VK_F4) {focusEdit(p.address);return true;}
+    if (alt && key=='P') {command(Preview);return true;}
+    if (ctrl && shift && key>='1' && key<='6') {
+        constexpr Command layouts[]{LargeIcons,LargeIcons,MediumIcons,SmallIcons,Details,Details};
+        command(layouts[key-'1']);
+        return true;
+    }
+    if (ctrl && !shift && key>='1' && key<='9') {
+        const int index=int(key-'1');
+        if (index<int(p.tabs.size())) selectTab(index);
+        return true;
+    }
     if (ctrl && key=='K') {
         if (tab().fast && !shift) {focusEdit(p.filter);return true;}
         command(Fast,shift?1:0);
@@ -621,7 +778,7 @@ bool Window::key(MSG& msg) {
             return true;
         }
     }
-    if (ctrl && key=='F' && !shift) {
+    if ((ctrl && !shift && (key=='F' || key=='E')) || key==VK_F3) {
         if (tab().fast) navigate(tab().path);
         focusEdit(p.filter);
         return true;
@@ -646,7 +803,7 @@ bool Window::key(MSG& msg) {
         }
         if (key==VK_RETURN && msg.hwnd==p.filter) {
             focus(active);
-            if (!p.visible.empty()) ListView_SetItemState(p.list,0,LVIS_FOCUSED|LVIS_SELECTED,LVIS_FOCUSED|LVIS_SELECTED);
+            if (!p.visible.empty()) ListView_SetItemState(p.list,p.groupRows.empty()?0:1,LVIS_FOCUSED|LVIS_SELECTED,LVIS_FOCUSED|LVIS_SELECTED);
             return true;
         }
         if (key==VK_TAB) {focus(active);return true;}
@@ -678,7 +835,9 @@ bool Window::key(MSG& msg) {
         case 'X': command(Cut);return true;
         case 'V': command(Paste);return true;
         case 'M': if (shift) command(MoveAcross);return true;
-        case 'Z': command(Undo);return true;
+        case 'Z': command(shift?Redo:Undo);return true;
+        case 'Y': command(Redo);return true;
+        case 'D': command(Recycle);return true;
         case 'F': command(Search);return true;
         }
         return false;
@@ -689,8 +848,8 @@ bool Window::key(MSG& msg) {
     case VK_ESCAPE: command(Stop);return true;
     case VK_SPACE: command(Preview);return true;
     case VK_RETURN: command(Open);return true;
-    case VK_BACK: command(Up);return true;
-    case VK_DELETE: command(Recycle);return true;
+    case VK_BACK: command(Back);return true;
+    case VK_DELETE: command(shift?PermanentDelete:Recycle);return true;
     case VK_TAB:
         if (dual) {focus(1-active);return true;}
         focusEdit(p.address);

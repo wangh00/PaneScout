@@ -1,5 +1,11 @@
 #include "ui/window.h"
 #include <wincodec.h>
+#include <mfplay.h>
+#include <winrt/Windows.Data.Pdf.h>
+#include <winrt/Windows.Graphics.Imaging.h>
+#include <winrt/Windows.Storage.Streams.h>
+#include <winrt/Windows.Foundation.h>
+#include <bit>
 #include <wrl/client.h>
 #include <fstream>
 #include <utility>
@@ -98,25 +104,128 @@ static wstring readText(const Entry& entry) {
     return lines;
 }
 
-static void loadPreview(HWND hwnd,PreviewTarget target,const Entry& item,int width,int height) {
+static void renderPdf(const Path& path,int width,int height,unsigned index,PreviewData& result,PreviewTarget& target) {
+    using namespace winrt::Windows;
+    using namespace Graphics::Imaging;
+    try {
+        const auto file=Storage::StorageFile::GetFileFromPathAsync(path.native()).get();
+        const auto pdf=Data::Pdf::PdfDocument::LoadFromFileAsync(file).get();
+        if (target.expired() || !pdf.PageCount()) return;
+        result.pages=pdf.PageCount();
+        result.page=std::min(index,result.pages-1);
+        const auto page=pdf.GetPage(result.page);
+        const auto size=page.Size();
+        const double scale=std::min(std::clamp(width,1,2048)/double(size.Width),
+                                    std::clamp(height-42,1,2048)/double(size.Height));
+        Data::Pdf::PdfPageRenderOptions options;
+        options.DestinationWidth(std::max(1u,unsigned(size.Width*scale)));
+        options.DestinationHeight(std::max(1u,unsigned(size.Height*scale)));
+        Storage::Streams::InMemoryRandomAccessStream stream;
+        page.RenderToStreamAsync(stream,options).get();
+        page.Close();
+        if (target.expired()) return;
+        stream.Seek(0);
+        const auto decoder=BitmapDecoder::CreateAsync(stream).get();
+        const auto pixels=decoder.GetPixelDataAsync(BitmapPixelFormat::Bgra8,BitmapAlphaMode::Ignore,
+            BitmapTransform{},ExifOrientationMode::IgnoreExifOrientation,ColorManagementMode::DoNotColorManage).get().DetachPixelData();
+        result.width=int(decoder.PixelWidth());
+        result.height=int(decoder.PixelHeight());
+        result.pixels.resize(pixels.size()/4);
+        memcpy(result.pixels.data(),pixels.data(),pixels.size());
+    } catch (const winrt::hresult_error& error) {
+        result.text=tr(Text::DecodeError)+wstring(error.message().c_str());
+    }
+}
+
+struct Playback {
+    ComPtr<IMFPMediaPlayer> instance;
+    ~Playback() { if (instance) instance->Shutdown(); }
+};
+
+void Window::stopMedia() {
+    player.reset();
+    mediaPlaying=false;
+    ShowWindow(mediaHost,SW_HIDE);
+    KillTimer(hwnd,67);
+}
+
+void Window::toggleMedia() {
+    if (player) {
+        const auto hr=mediaPlaying?player->instance->Pause():player->instance->Play();
+        if (SUCCEEDED(hr)) mediaPlaying=!mediaPlaying;
+        InvalidateRect(hwnd,nullptr,FALSE);
+        return;
+    }
+    const auto files=pane().selected();
+    if (files.size()!=1) return;
+    static const auto library=LoadLibraryExW(L"mfplay.dll",nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32);
+    static const auto createPlayer=library?std::bit_cast<decltype(&MFPCreateMediaPlayer)>(
+        GetProcAddress(library,"MFPCreateMediaPlayer")):nullptr;
+    auto playback=std::make_shared<Playback>();
+    if (!createPlayer || FAILED(createPlayer(files[0].c_str(),TRUE,0,nullptr,mediaHost,&playback->instance)))
+        return showError(hwnd,tr(Text::MediaError));
+    player=std::move(playback);
+    mediaPlaying=true;
+    ShowWindow(previewText,SW_HIDE);
+    ShowWindow(mediaHost,SW_SHOWNA);
+    SetTimer(hwnd,67,400,nullptr);
+    InvalidateRect(hwnd,nullptr,FALSE);
+}
+
+void Window::checkMedia() {
+    MFP_MEDIAPLAYER_STATE state{};
+    if (!player || FAILED(player->instance->GetState(&state))) return;
+    if (state==MFP_MEDIAPLAYER_STATE_STOPPED) {
+        stopMedia();
+        InvalidateRect(hwnd,nullptr,FALSE);
+    }
+}
+
+static void loadPreview(HWND hwnd,PreviewTarget target,const Entry& item,int width,int height,unsigned page) {
     if (target.expired()) return;
     PreviewData result;
     const auto ext=lower(item.extension());
     if (item.attributes & (FILE_ATTRIBUTE_OFFLINE | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS | FILE_ATTRIBUTE_RECALL_ON_OPEN))
         result.text=tr(Text::DownloadFirst);
     if (result.text.empty() && item.directory()) result.text=item.path().wstring();
-    if (result.text.empty() && ext==L".pdf") result.text=tr(Text::Pdf)+item.path().wstring();
-    const bool image=ext==L".png" || ext==L".jpeg" || ext==L".jpg" || ext==L".gif" || ext==L".bmp" || ext==L".tif" || ext==L".ico";
-    if (result.text.empty() && image) {
-        const auto status=decode(item.path(),width,height,result,target);
-        if (FAILED(status)) result.text=tr(Text::DecodeError)+errorText(status);
+    if (result.text.empty()) {
+        const bool image=PathMatchSpecW(ext.c_str(),L".png;.jpeg;.jpg;.gif;.bmp;.tif;.tiff;.ico;.webp;.heic;.heif;.avif;.jxr;.jfif;.dng;.svg");
+        result.media=PathMatchSpecW(ext.c_str(),L".mp4;.mov;.avi;.wmv;.mkv;.webm;.m4v;.mp3;.m4a;.wav;.wma;.flac;.aac;.ogg");
+        if (ext==L".pdf") renderPdf(item.path(),width,height,page,result,target);
+        if (image) {
+            const auto status=decode(item.path(),width,height,result,target);
+            if (FAILED(status)) result.text=tr(Text::DecodeError)+errorText(status);
+        }
+        if (result.media || (image && result.pixels.empty())) {
+            ComPtr<IShellItemImageFactory> factory;
+            HBITMAP bitmap{};
+            const int side=std::clamp(std::max(width,height),64,1024);
+            if (SUCCEEDED(SHCreateItemFromParsingName(item.path().c_str(),nullptr,IID_PPV_ARGS(&factory))) &&
+                SUCCEEDED(factory->GetImage({side,side},SIIGBF_THUMBNAILONLY,&bitmap))) {
+                BITMAP info;
+                GetObjectW(bitmap,sizeof(info),&info);
+                result.width=info.bmWidth;
+                result.height=info.bmHeight;
+                result.pixels.resize(size_t(info.bmWidth)*info.bmHeight);
+                BITMAPINFO out{};
+                out.bmiHeader={sizeof(BITMAPINFOHEADER),info.bmWidth,-info.bmHeight,1,32,BI_RGB};
+                auto dc=CreateCompatibleDC(nullptr);
+                GetDIBits(dc,bitmap,0,info.bmHeight,result.pixels.data(),&out,DIB_RGB_COLORS);
+                DeleteDC(dc);
+                DeleteObject(bitmap);
+                result.text.clear();
+            }
+        }
+        if (!image && !result.media && ext!=L".pdf") result.text=readText(item);
     }
-    if (result.text.empty() && !image) result.text=readText(item);
     const auto data=target.lock();
     if (!data) return;
     std::lock_guard guard(data->lock);
     data->text=std::move(result.text);
     data->pixels=std::move(result.pixels);
+    data->media=result.media;
+    data->page=result.page;
+    data->pages=result.pages;
     data->width=result.width;
     data->height=result.height;
     data->ready=true;
@@ -125,6 +234,8 @@ static void loadPreview(HWND hwnd,PreviewTarget target,const Entry& item,int wid
 
 void Window::schedulePreview() {
     KillTimer(hwnd,20);
+    stopMedia();
+    previewPage=0;
     detail.reset();
     ShowWindow(previewText,SW_HIDE);
     previewName.clear();
@@ -144,8 +255,8 @@ void Window::showPreview() {
         const auto width=previewRect.right-previewRect.left-px(28);
         const auto height=previewRect.bottom-px(181);
         std::lock_guard guard(previews->lock);
-        previews->next=[window=hwnd,target=PreviewTarget(detail),item,width,height] {
-            loadPreview(window,target,item,width,height);
+        previews->next=[window=hwnd,target=PreviewTarget(detail),item,width,height,page=previewPage] {
+            loadPreview(window,target,item,width,height,page);
         };
         if (!previews->running) {
             previews->running=true;

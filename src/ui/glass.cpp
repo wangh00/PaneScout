@@ -514,6 +514,14 @@ void Window::button(HDC dc,RECT r,Command cmd,int side,int index,const wstring& 
     const float hoverAmount=hover==id?hoverMotion.value:previousHover==id?1-hoverMotion.value:0;
     const bool hot=hover==id && enabled;
     hits.push_back({r,cmd,side,index,enabled});
+    if (moving && drag==cmd && side==dragSide && dragTarget==index) {
+        const int marker=index>dragIndex?r.right:r.left;
+        if (cmd==SwitchTab) fill(dc,{marker-px(2),r.top,marker,r.bottom},accent);
+        if (cmd==Place) {
+            const int y=index>dragIndex?r.bottom:r.top;
+            fill(dc,{r.left,y-px(2),r.right,y},accent);
+        }
+    }
     if (r.right<=bounds.left || r.left>=bounds.right || r.bottom<=bounds.top || r.top>=bounds.bottom) return;
     const bool primary=cmd==NewFolder;
     const float pulse=pressMotion.duration && EqualRect(&r,&pressBox)?
@@ -571,9 +579,16 @@ void Window::trackRow(HWND list,POINT point) {
         RECT client;
         GetClientRect(list,&client);
         if (PtInRect(&client,point)) {
-            LVHITTESTINFO hit{};
-            hit.pt={1,point.y};
-            row=ListView_SubItemHitTest(list,&hit);
+            if (list==panes[0].list || list==panes[1].list) {
+                auto& p=panes[list==panes[1].list];
+                row=p.itemAt(point);
+                if (row>=0 && (row>=int(p.visible.size()) || !p.visible[row]->folder)) row=-1;
+            }
+            if (list!=panes[0].list && list!=panes[1].list) {
+                LVHITTESTINFO hit{};
+                hit.pt={1,point.y};
+                row=ListView_SubItemHitTest(list,&hit);
+            }
         }
     }
     if (list==hoverList && row==hoverRow) return;
@@ -644,6 +659,46 @@ static LRESULT CALLBACK listProcedure(HWND list,UINT msg,WPARAM w,LPARAM l,UINT_
         msg==LVM_SCROLL || msg==LVM_ENSUREVISIBLE || msg==WM_KEYDOWN))
         InvalidateRect(list,nullptr,FALSE);
     if (msg==WM_NCDESTROY) RemoveWindowSubclass(list,listProcedure,id);
+    if (list==window.panes[0].list || list==window.panes[1].list) {
+        const int side=list==window.panes[1].list;
+        auto& p=window.panes[side];
+        if (msg==WM_XBUTTONUP) {
+            window.focus(side);
+            return SendMessageW(window.hwnd,msg,w,l);
+        }
+        if (msg==WM_MOUSEWHEEL && (GET_KEYSTATE_WPARAM(w)&MK_CONTROL)) {
+            window.focus(side);
+            const int mode=std::clamp(p.current().grid+(GET_WHEEL_DELTA_WPARAM(w)>0?1:-1),0,3);
+            if (mode!=p.current().grid) window.changeView(Command(Details+mode));
+            return 0;
+        }
+        if (p.gridSide && (msg==WM_MOUSEWHEEL || msg==WM_VSCROLL)) {
+            p.scrolling=true;
+            SetTimer(window.hwnd,64+side,125,nullptr);
+        }
+        if (msg==WM_MBUTTONUP || msg==WM_LBUTTONDOWN || msg==WM_LBUTTONDBLCLK || msg==WM_RBUTTONDOWN) {
+            const int row=p.itemAt({GET_X_LPARAM(l),GET_Y_LPARAM(l)});
+            if (row>=0 && !p.visible[row]->folder) return 0;
+            if (msg==WM_MBUTTONUP && row>=0 && p.visible[row]->directory()) {
+                const auto path=p.visible[row]->path();
+                window.focus(side);
+                window.openTab(path);
+                return 0;
+            }
+        }
+        if (msg==WM_KEYDOWN && !p.groupRows.empty() && (w==VK_DOWN || w==VK_UP || w==VK_HOME)) {
+            const int step=w==VK_UP?-1:1;
+            const int next=w==VK_HOME?0:ListView_GetNextItem(list,-1,LVNI_FOCUSED)+step;
+            if (next>=0 && next<int(p.visible.size()) && !p.visible[next]->folder) {
+                const int dest=next+step;
+                if (dest<0) return 0;
+                if (GetKeyState(VK_SHIFT)>=0) ListView_SetItemState(list,-1,0,LVIS_SELECTED);
+                ListView_SetItemState(list,dest,LVIS_SELECTED|LVIS_FOCUSED,LVIS_SELECTED|LVIS_FOCUSED);
+                ListView_EnsureVisible(list,dest,FALSE);
+                return 0;
+            }
+        }
+    }
     if ((msg==WM_SIZE || msg==WM_MOUSEWHEEL || msg==WM_VSCROLL || msg==LVM_ENSUREVISIBLE || msg==LVM_SCROLL) &&
         (list==window.panes[0].list || list==window.panes[1].list))
         window.scheduleSizes(list==window.panes[1].list);
@@ -833,6 +888,19 @@ void Window::enterList(HWND list,bool returning) {
 LRESULT Window::styleRows(NMLVCUSTOMDRAW& drawing) {
     const auto& paint=drawing.nmcd;
     const auto list=paint.hdr.hwndFrom;
+    if (list==panes[0].list || list==panes[1].list) {
+        auto& p=panes[list==panes[1].list];
+        if (p.gridSide) return drawGrid(p,drawing);
+        if (paint.dwDrawStage==CDDS_ITEMPREPAINT && paint.dwItemSpec<p.visible.size() &&
+            !p.visible[paint.dwItemSpec]->folder) {
+            auto box=paint.rc;
+            fill(paint.hdc,box,RGB(242,243,245));
+            box.left+=px(12);
+            SetBkMode(paint.hdc,TRANSPARENT);
+            label(paint.hdc,box,p.visible[paint.dwItemSpec]->name,strong,ink);
+            return CDRF_SKIPDEFAULT;
+        }
+    }
     const bool paper=wallpaper && backdropLayout.right && transparency[2];
     const bool mark=!tags.empty() && (list==panes[0].list || list==panes[1].list ||
                     (list==results && (tool==Tool::Tags || (tool==Tool::Space && fileRanking()))));
@@ -867,6 +935,7 @@ LRESULT Window::styleRows(NMLVCUSTOMDRAW& drawing) {
         for (int i=first;i<end;++i) {
             RECT icon;
             if (!ListView_GetItemRect(list,i,&icon,LVIR_ICON) || !RectVisible(paint.hdc,&icon)) continue;
+            if (list!=results && !entries[i]->folder) continue;
             if (paper && (!tracking || i!=hoverRow) && !ListView_GetItemState(list,i,LVIS_SELECTED)) {
                 paintPaper(list,paint.hdc,{0,icon.top,icon.right,icon.bottom});
                 LVITEMW item{LVIF_IMAGE};

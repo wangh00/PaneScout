@@ -648,6 +648,31 @@ HRESULT sendToCompressedFolder(const vector<Path>& paths) {
     return target->Drop(data.Get(),0,{},&effect);
 }
 
+void Window::multiProperties(const vector<Path>& paths) {
+    ComPtr<IDataObject> items;
+    auto hr=bindSelection(paths,BHID_DataObject,IID_PPV_ARGS(&items));
+    if (SUCCEEDED(hr)) hr=SHMultiFileProperties(items.Get(),0);
+    if (FAILED(hr)) showError(hwnd,errorText(hr));
+}
+
+void Window::dragSelection(int side) {
+    focus(side);
+    const auto paths=pane().selected();
+    if (paths.empty()) return;
+    ComPtr<IDataObject> dataObject;
+    const auto hr=bindSelection(paths,BHID_DataObject,IID_PPV_ARGS(&dataObject));
+    if (FAILED(hr)) return showError(hwnd,errorText(hr));
+    DWORD effect=0;
+    ++shellWorkers;
+    SHDoDragDrop(hwnd,dataObject.Get(),nullptr,DROPEFFECT_COPY|DROPEFFECT_MOVE|DROPEFFECT_LINK,&effect);
+    --shellWorkers;
+    if (closing) PostMessageW(hwnd,WM_CLOSE,0,0);
+    if (effect==DROPEFFECT_MOVE) {
+        recordEdit({});
+        refresh(side);
+    }
+}
+
 void Window::shellMenu(POINT point,bool extended) {
     const auto paths=pane().selected();
     const auto directory=paths.empty()?tab().path:paths.front().parent_path();
@@ -694,7 +719,7 @@ void Window::shellMenu(POINT point,bool extended) {
     RemoveWindowSubclass(hwnd,shellProcedure,1);
     DestroyMenu(native);
     if (!choice) return;
-    if (choice==openWindow) return launch(paths.front());
+    if (choice==openWindow) {launch(paths.front());return;}
 
     WCHAR verb[128]{};
     if (context->GetCommandString(choice-first,GCS_VERBW,nullptr,reinterpret_cast<LPSTR>(verb),ARRAYSIZE(verb))==S_OK &&
@@ -734,10 +759,12 @@ bool Window::menuKey(WPARAM key) {
     const int count=int(sheet.rows.size());
     const bool reset=key==VK_HOME || key==VK_END || sheet.hot<0;
     int index=reset?(step<0?0:count-1):sheet.hot;
-    do {
+    for (int visited=0;visited<count;++visited) {
         index=(index+step+count)%count;
-    } while (sheet.rows[index].disabled || sheet.rows[index].title.empty());
-    menu.select(sheet,index);
+        if (sheet.rows[index].disabled || sheet.rows[index].title.empty()) continue;
+        menu.select(sheet,index);
+        break;
+    }
     return true;
 }
 

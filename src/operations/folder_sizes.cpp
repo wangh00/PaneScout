@@ -476,13 +476,13 @@ void FolderSizes::run() {
                 if (GetFileInformationByHandle(handle,&info) && beginJournal(handle,checkpoint,&first)) {
                     scan.volume=handle;
                     scan.serial=info.dwVolumeSerialNumber;
-                    if (!request.manual)
+                    if (!request.manual || request.verifyOnly)
                         verify(scan,plan==Policy::Hover?request.hovered:-1,checkpoint.journal,first,checkpoint.cursor);
                 }
             }
         }
         for (size_t i=0;i<job.rows.size() && !job.cancelled;++i) {
-            if (plan==Policy::Manual) break;
+            if (plan==Policy::Manual || request.verifyOnly) break;
             if (plan==Policy::Hover && request.hovered!=int(i)) continue;
             yieldToTransfer();
             if (job.cancelled) break;

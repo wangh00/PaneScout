@@ -30,16 +30,22 @@ void updateWindowsLanguage() {
     },0);
 }
 
-void launch(const Path& path) {
+struct LaunchRequest {
+    const Path& path;
+    const Tab* tab;
+};
+
+bool launch(const Path& path,const Tab* detached) {
+    LaunchRequest request{path,detached};
     const UINT dpi = GetDpiForSystem();
     const int width = std::min(GetSystemMetrics(SM_CXSCREEN) - 40, MulDiv(1200, dpi, 96));
     const int height = std::min(GetSystemMetrics(SM_CYSCREEN) - 90, MulDiv(760, dpi, 96));
     const auto hwnd = CreateWindowExW(0, windowClass, L"PaneScout", WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
         CW_USEDEFAULT, CW_USEDEFAULT, width, height, nullptr, nullptr, GetModuleHandleW(nullptr),
-        const_cast<Path*>(&path));
+        &request);
     if (!hwnd) {
         showError(nullptr, errorText(GetLastError()));
-        return;
+        return false;
     }
     const MARGINS margins{1,1,1,1};
     DwmExtendFrameIntoClientArea(hwnd,&margins);
@@ -57,6 +63,7 @@ void launch(const Path& path) {
         window.play(window.launchMotion,320);
         if (IsZoomed(hwnd) || IsIconic(hwnd) || !window.animate) window.finishLaunch();
     }
+    return true;
 }
 
 void Window::finishLaunch() {
@@ -84,7 +91,8 @@ LRESULT CALLBACK windowProcedure(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
         window = new Window;
         window->hwnd = hwnd;
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(window));
-        window->create(*static_cast<Path*>(reinterpret_cast<CREATESTRUCTW*>(l)->lpCreateParams));
+        const auto& request=*static_cast<LaunchRequest*>(reinterpret_cast<CREATESTRUCTW*>(l)->lpCreateParams);
+        window->create(request.path,request.tab);
         return 0;
     }
     if (msg == WM_NCDESTROY) {
@@ -134,15 +142,20 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     LoadIconMetric(instance,MAKEINTRESOURCEW(ID_APP_ICON),LIM_LARGE,&wc.hIcon);
     LoadIconMetric(instance,MAKEINTRESOURCEW(ID_APP_ICON),LIM_SMALL,&wc.hIconSm);
     wc.lpszClassName = windowClass;
-    RegisterClassExW(&wc);
+    const auto mainClass=RegisterClassExW(&wc);
     launch(!arg.empty() && !Window::resume?absolutePath(arg,std::filesystem::current_path()):Path{});
-    if (windows && pid && arg==L"--updated") updateStarted(pid);
+    if (windows && pid && arg==L"--updated") {
+        updateStarted(pid);
+        DeleteFileW((Window::data/L"Updates"/L"session.json").c_str());
+    }
     MSG msg;
     while (windows && GetMessageW(&msg, nullptr, 0, 0) > 0) {
         if (msg.message == WM_KEYDOWN || msg.message == WM_SYSKEYDOWN) {
             const auto root = GetAncestor(msg.hwnd, GA_ROOT);
-            auto window = reinterpret_cast<Window*>(GetWindowLongPtrW(root, GWLP_USERDATA));
-            if (window && window->key(msg)) continue;
+            if (GetClassLongPtrW(root,GCW_ATOM)==mainClass) {
+                auto window=reinterpret_cast<Window*>(GetWindowLongPtrW(root,GWLP_USERDATA));
+                if (window && window->key(msg)) continue;
+            }
         }
         TranslateMessage(&msg);
         DispatchMessageW(&msg);

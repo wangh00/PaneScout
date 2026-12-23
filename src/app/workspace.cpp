@@ -6,6 +6,24 @@
 using namespace winrt::Windows::Data::Json;
 
 namespace {
+void readView(const JsonObject& obj,FolderView& view) {
+    view.sort=std::clamp(int(obj.GetNamedNumber(L"sort")),0,3);
+    view.descending=obj.GetNamedBoolean(L"descending");
+    view.grid=std::clamp(int(obj.GetNamedNumber(L"grid",0)),0,3);
+    view.groupDates=obj.GetNamedBoolean(L"groupDates",view.groupDates);
+    view.columns=std::clamp(int(obj.GetNamedNumber(L"columns",7)),0,7);
+}
+
+JsonObject writeView(const FolderView& view) {
+    JsonObject value;
+    value.SetNamedValue(L"grid",JsonValue::CreateNumberValue(view.grid));
+    value.SetNamedValue(L"columns",JsonValue::CreateNumberValue(view.columns));
+    value.SetNamedValue(L"groupDates",JsonValue::CreateBooleanValue(view.groupDates));
+    value.SetNamedValue(L"sort",JsonValue::CreateNumberValue(view.sort));
+    value.SetNamedValue(L"descending",JsonValue::CreateBooleanValue(view.descending));
+    return value;
+}
+
 Workspace readSpace(const JsonObject& object) {
     Workspace space;
     space.name=object.GetNamedString(L"name").c_str();
@@ -16,8 +34,8 @@ Workspace readSpace(const JsonObject& object) {
             const auto t=record.GetObject();
             Tab saved(t.GetNamedString(L"path").c_str());
             saved.filter=t.GetNamedString(L"filter").c_str();
-            saved.sort=std::clamp(int(t.GetNamedNumber(L"sort")),0,3);
-            saved.descending=t.GetNamedBoolean(L"descending");
+            readView(t,saved);
+            saved.viewLoaded=true;
             saved.normalSort=std::clamp(int(t.GetNamedNumber(L"normalSort",0)),0,3);
             saved.normalDescending=t.GetNamedBoolean(L"normalDescending",false);
             space.tabs[i].push_back(std::move(saved));
@@ -36,11 +54,9 @@ JsonObject writeSpace(const Workspace& space) {
     for (int i=0;i<2;++i) {
         JsonArray tabs;
         for (const auto& tab:space.tabs[i]) {
-            JsonObject t;
+            auto t=writeView(tab);
             t.SetNamedValue(L"path",JsonValue::CreateStringValue(tab.path.c_str()));
             t.SetNamedValue(L"filter",JsonValue::CreateStringValue(tab.filter));
-            t.SetNamedValue(L"sort",JsonValue::CreateNumberValue(tab.sort));
-            t.SetNamedValue(L"descending",JsonValue::CreateBooleanValue(tab.descending));
             if (tab.downloads) {
                 t.SetNamedValue(L"normalSort",JsonValue::CreateNumberValue(tab.normalSort));
                 t.SetNamedValue(L"normalDescending",JsonValue::CreateBooleanValue(tab.normalDescending));
@@ -60,6 +76,11 @@ void readLists(const JsonObject& config,Window& window) {
     for (auto item:config.GetNamedArray(L"workspaces")) {
         const auto object=item.GetObject();
         spaces.push_back(readSpace(object));
+    }
+    window.views.clear();
+    if (config.HasKey(L"views")) {
+        for (const auto& pair:config.GetNamedObject(L"views"))
+            readView(pair.Value().GetObject(),window.views[Path(pair.Key().c_str())]);
     }
     window.pins=std::move(pins);
     window.spaces=std::move(spaces);
@@ -187,6 +208,12 @@ void Window::loadSettings(bool listsOnly) {
     }
 }
 
+void Window::saveView() {
+    if (tab().searching()) return;
+    views[tab().path]=tab();
+    saveSettings(L"views",tab().path.native());
+}
+
 void Window::saveSettings(std::wstring_view key,const wstring& name) {
     if (!configError.empty()) return;
     JsonObject config;
@@ -203,6 +230,11 @@ void Window::saveSettings(std::wstring_view key,const wstring& name) {
     style.SetNamedValue(L"transparency",values);
     style.SetNamedValue(L"wallpaper",JsonValue::CreateStringValue(wallpaperFile.c_str()));
     config.SetNamedValue(L"appearance",style);
+    if (key==L"views") {
+        JsonObject folders;
+        folders.SetNamedValue(name,writeView(tab()));
+        config.SetNamedValue(key,folders);
+    }
     if (key==L"tags") {
         JsonObject colors;
         for (const auto& [path,mask]:tags) colors.SetNamedValue(path.c_str(),JsonValue::CreateNumberValue(mask));
@@ -229,9 +261,14 @@ void Window::saveSettings(std::wstring_view key,const wstring& name) {
         try {
             auto latest=readConfig(file);
             if (latest) {
-                const bool listKey=key==L"pins" || key==L"workspaces";
+                const bool listKey=(key==L"pins" && !name.empty()) || key==L"workspaces";
                 if (listKey) mergeItem(latest,config,key,name);
-                if (!listKey) latest.SetNamedValue(key,config.GetNamedValue(key));
+                if (key==L"views") {
+                    auto folders=latest.GetNamedObject(key,JsonObject());
+                    folders.SetNamedValue(name,writeView(tab()));
+                    latest.SetNamedValue(key,folders);
+                }
+                if (!listKey && key!=L"views") latest.SetNamedValue(key,config.GetNamedValue(key));
                 readLists(latest,*this);
                 config=std::move(latest);
             }
@@ -256,6 +293,8 @@ Workspace Window::captureSpace() const {
         space.index[i]=panes[i].index;
         for (const auto& t:panes[i].tabs) {
             Tab saved(t.path);
+            static_cast<FolderView&>(saved)=t;
+            saved.viewLoaded=true;
             saved.filter=t.filter;
             saved.sort=t.sort==4?0:t.sort;
             saved.descending=t.descending;
@@ -281,7 +320,6 @@ bool Window::restoreSession() {
     const auto path=data/L"Updates"/L"session.json";
     try {
         const auto session=readConfig(path);
-        DeleteFileW(path.c_str());
         if (!session) return false;
         auto space=readSpace(session);
         const auto computer=session.GetNamedBoolean(L"computer");

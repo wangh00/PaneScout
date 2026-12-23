@@ -1,5 +1,35 @@
 # Changelog
 
+## v0.9.2
+
+**[Download / 下载 PaneScout.exe · Windows x64](https://github.com/wangh00/PaneScout/releases/download/v0.9.2/PaneScout.exe)** · [Website / 官网](https://panescout.whyyzs.de/)
+
+### English
+
+- **Return to search results.** After opening a folder in indexed search, Back restores the query, scope, sort order, selection and scroll position. A quick return can reuse the in-memory index.
+- **Choose a view for each folder.** Hold Ctrl and scroll to switch between Details and three icon sizes. See Windows file icons and on-demand thumbnails. Downloads groups items by date modified in Details. Turn grouping off in View.
+- **Navigate with the mouse.** Use the side buttons for Back and Forward. Middle-click a folder to open a tab or a tab to close it. Drag tabs to reorder or detach them, reorder pinned folders, and use the arrows in the address bar to browse subfolders.
+- **Work with selections.** F2 renames a single item in place and opens batch rename for multiple items. Open multiple items or view their combined properties. Cut items fade until the clipboard changes.
+- **Drag, drop and undo.** Drop files onto folders, tabs or pinned locations. Hold Ctrl to copy, Shift to move or Alt to create shortcuts. Ctrl+Z and Ctrl+Y undo and redo supported operations, including restoring eligible items from the Recycle Bin.
+- **Control transfers.** Pause, resume or cancel copies and moves. Large regular file copies to new destinations show speed and estimated time remaining. Folder operations use progress reported by Windows.
+- **Preview more formats.** Press Space to flip through PDFs, preview images or play audio and video with the codecs available on your system.
+- **Update more reliably.** PaneScout rechecks the downloaded package before installation and attempts to restore the previous version if the new window fails to start after an update.
+
+**Upgrading from v0.9.0** — Open Settings → Software update. For earlier versions, close PaneScout and replace the EXE in its original folder. Keep any existing `Data` folder for the first launch.
+
+### 中文说明
+
+- **修复极速搜索后退丢失结果的问题**。从结果进入文件夹后，后退可恢复搜索词、范围、排序、选中项和滚动位置。短时间内返回还能复用内存中的索引。
+- **每个目录可单独设置视图**。按住 Ctrl 滚动鼠标，在详细信息与三档图标之间切换。文件使用 Windows 图标，缩略图按需加载。「下载」默认在详细信息视图中按今天、昨天、上周等时间段分组，可在「视图」中关闭。
+- **用鼠标快速导航**。侧键后退和前进，中键点击文件夹新开标签页，点击标签页则关闭。可拖动标签页排序或拖出独立窗口，调整固定目录顺序，点击地址栏箭头展开子目录。
+- **原地改名与多选操作**。单选按 F2 直接编辑名称，多选按 F2 批量改名。支持一次打开多个项目或查看合并属性。剪切中的项目会淡化，改为复制后恢复显示。
+- **拖放与撤销**。可将文件拖到文件夹、标签页或固定目录。按住 Ctrl 复制、Shift 移动、Alt 创建快捷方式。Ctrl+Z 撤销、Ctrl+Y 重做，支持从回收站还原符合条件的项目。
+- **控制文件传输**。复制和移动可暂停、继续或取消。复制普通大文件到无同名文件的目标时，显示速度和预计剩余时间。文件夹操作显示 Windows 提供的进度。
+- **扩展快速预览**。按空格可翻阅 PDF、查看图片或播放音视频，具体格式取决于系统解码器。
+- **改进更新失败处理**。安装前再次核对更新包，更新并重启后若新窗口未能正常启动，程序会尝试恢复上一版本。
+
+**从 v0.9.0 升级** — 打开「设置 → 软件更新」即可。更早版本请关闭程序，在原目录替换 EXE，首次启动时保留已有的 `Data` 文件夹。
+
 ## v0.9.0
 
 **[Download / 下载 PaneScout.exe · Windows x64](https://github.com/wangh00/PaneScout/releases/download/v0.9.0/PaneScout.exe)** · [Website / 官网](https://panescout.whyyzs.de/)

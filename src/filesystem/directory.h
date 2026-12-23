@@ -32,7 +32,7 @@ constexpr UINT PreviewReady = WM_APP + 3;
 constexpr UINT TransferReady = WM_APP + 4;
 constexpr UINT TransferProgress = WM_APP + 5;
 
-bool identity(const Path& path,DWORD& volume,Bytes& id);
+bool identity(const Path& path,DWORD& volume,Bytes& id,BY_HANDLE_FILE_INFORMATION* details=nullptr);
 wstring errorText(DWORD code);
 wstring formatSize(Bytes bytes);
 wstring formatTime(FILETIME time);

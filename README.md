@@ -46,7 +46,7 @@ Sizes sum logical file lengths and follow the hidden items setting. The Size col
 
 On local NTFS drives, PaneScout checks cached totals against the Windows change journal after a restart. A missing or incomplete history triggers a fresh calculation under the selected policy. Network totals expire after 60 seconds. With network calculation enabled in Smart or Automatic mode, visible folders refresh on demand.
 
-The Windows Downloads folder shows files and folders together, most recently modified first. Click a column header to change the order. Leaving Downloads restores the previous sort for regular folders.
+The Windows Downloads folder shows files and folders together, most recently modified first. Starting with v0.9.2, Details groups entries by periods such as Today, Yesterday and Last week. Right-click and turn off **View → Group by date modified** to hide the headings. Each folder remembers your sort order, icon size and visible columns.
 
 ## Find files
 
@@ -81,7 +81,9 @@ Use **Ctrl+Shift+F** to combine fields. Choose the last 1, 7 or 30 days, or ente
 
 - **Organize files across folders.** Open a color in the sidebar, select the items you need and right-click to copy, move or rename them. Press **Delete** in a color view to remove just that tag. In **All tags**, it clears all colors from the selection.
 - **Check a backup.** Directory comparison pairs entries by relative path and compares equal-sized files byte by byte. Review missing or changed items before copying.
-- **Review a batch.** Preview images and text, then press **F2** on a selection to review a rename plan and conflicts.
+- **Review files.** Press **Space** to preview images, text and PDFs or play supported audio and video. Press **F2** to rename one item in place or review a batch rename.
+- **Keep your place.** Open a folder from indexed search and press **Alt+Left** to return to the same query, selection and scroll position. Middle-click a folder to open it in a new tab instead.
+- **Control transfers.** Drag to a folder, tab or pinned location. Open **Tasks** to pause, resume or cancel a copy or move.
 - **Inspect disk usage.** One scan shows folder sizes, the 200 largest files, file types and items to review. Switch views without rescanning. Select the skipped count to see paths and reasons or retry unreadable folders. Totals cover measured logical sizes and count hard links once per path.
 - **Pack and extract.** Create ZIP archives from the context menu. On systems without `tar.exe`, Windows handles naming and progress through **Send to → Compressed (zipped) folder**. Extraction of ZIP, 7z, RAR, TAR, TAR.GZ and TGZ depends on Windows archive components and the archive itself. Use **Shift+F10** for installed shell extensions.
 

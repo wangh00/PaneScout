@@ -47,13 +47,14 @@ bool validName(const wstring& name) {
              wcschr(L"123456789¹²³",base[3]));
 }
 
-bool identity(const Path& path,DWORD& volume,Bytes& id) {
+bool identity(const Path& path,DWORD& volume,Bytes& id,BY_HANDLE_FILE_INFORMATION* details) {
     const auto file=CreateFileW(path.c_str(),FILE_READ_ATTRIBUTES,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,
         nullptr,OPEN_EXISTING,FILE_FLAG_BACKUP_SEMANTICS|FILE_FLAG_OPEN_REPARSE_POINT,nullptr);
     if (file==INVALID_HANDLE_VALUE) return false;
     BY_HANDLE_FILE_INFORMATION info{};
     const auto ok=GetFileInformationByHandle(file,&info);
     CloseHandle(file);
+    if (details) *details=info;
     volume=info.dwVolumeSerialNumber;
     id=(Bytes(info.nFileIndexHigh)<<32)|info.nFileIndexLow;
     return ok && id;

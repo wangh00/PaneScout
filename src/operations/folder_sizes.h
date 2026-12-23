@@ -36,6 +36,7 @@ struct SizeRequest {
     SizeMode mode;
     bool allowHdd, allowNetwork, manual;
     int hovered;
+    bool verifyOnly=false;
 };
 
 class FolderSizes {

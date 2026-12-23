@@ -77,8 +77,9 @@ bool Scan::send(HWND window, int side, Batch batch) {
 }
 
 void Scan::changed(HWND window,int side,ChangedPaths paths,bool lost) {
-    if (sizeCache.empty() || (!lost && paths.empty())) return;
+    if (!lost && paths.empty()) return;
     std::lock_guard guard(lock);
+    if (WaitForSingleObject(cancelled,0)==WAIT_OBJECT_0) return;
     const bool notified=overflow || !changes.empty();
     changes.merge(paths);
     overflow|=lost || changes.size()>32;
@@ -94,8 +95,7 @@ void readDirectory(HWND window, int side, std::shared_ptr<Scan> scan, Path root,
                    bool hidden, int column, bool descending, bool recursive, Query query, bool downloads) {
     Watch watch;
     scan->network=PathIsNetworkPathW(root.c_str())!=FALSE;
-    if (!recursive && !scan->network)
-        watch.open(root,!scan->sizeCache.empty());
+    if (!recursive) watch.open(root,!scan->network && !scan->sizeCache.empty());
     std::unordered_set<wstring> extensions;
     for (auto& c : query.extensions)
         if (wcschr(L",;，；|", c)) c = L' ';
@@ -194,6 +194,7 @@ void readDirectory(HWND window, int side, std::shared_ptr<Scan> scan, Path root,
     while (WaitForMultipleObjects(2,events,FALSE,INFINITE)==WAIT_OBJECT_0+1) {
         ChangedPaths paths;
         const bool overflow=!watch.collect(root,scan->sizeCache,paths);
+        if (!watch.active && scan->network && overflow) return;
         const bool direct=overflow || std::any_of(paths.begin(),paths.end(),[&](const auto& path) {
             return Path(path).parent_path()==root;
         });

@@ -6,7 +6,6 @@ constexpr COLORREF line=RGB(228,228,228), panel=RGB(247,247,247), pale=RGB(238,2
 constexpr COLORREF accent=RGB(10,10,10);
 void tagDot(HDC dc,int x,int y,int diameter,int color);
 HICON monochromeIcon(HICON source);
-int fileImage(LPCWSTR extension);
 enum class Material { Glass, Active, Primary, Hover, Input, Focus, Selection, Panel, Card, MenuHighlight, Frame };
 void clipFrame(HWND target,HWND owner);
 void fill(HDC dc, RECT rect, COLORREF color);

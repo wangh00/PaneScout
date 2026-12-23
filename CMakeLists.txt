@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(PaneScout VERSION 0.9.0 LANGUAGES CXX RC)
+project(PaneScout VERSION 0.9.2 LANGUAGES CXX RC)
 include(resources/locales/catalog.cmake)
 add_executable(PaneScout WIN32
     src/app/language.cpp
@@ -7,6 +7,10 @@ add_executable(PaneScout WIN32
     src/app/update.cpp
     src/app/workspace.cpp
     src/ui/window.cpp
+    src/ui/icons.cpp
+    src/ui/drag.cpp
+    src/ui/navigation.cpp
+    src/ui/views.cpp
     src/ui/computer.cpp
     src/ui/commands.cpp
     src/ui/menu.cpp

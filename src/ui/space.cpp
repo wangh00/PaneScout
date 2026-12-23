@@ -405,7 +405,7 @@ LRESULT Window::spaceNotify(NMHDR* header) {
     wstring value;
     if (fileRanking()) {
         const auto& file=*spaceFiles[i];
-        if (item.mask&LVIF_IMAGE) item.iImage=fileImage(PathFindExtensionW(file.path.c_str()));
+        if (item.mask&LVIF_IMAGE) item.iImage=rowImage(file.path,FILE_ATTRIBUTE_NORMAL);
         switch (item.iSubItem) {
         case 0: value=file.path.filename().native(); break;
         case 1: value=formatSize(file.size); break;
@@ -419,7 +419,7 @@ LRESULT Window::spaceNotify(NMHDR* header) {
     }
     if (reportFilter==0) {
         const auto& row=job.rows[rowIndex[i]];
-        if (item.mask&LVIF_IMAGE) item.iImage=row.directory()?0:fileImage(PathFindExtensionW(row.path.c_str()));
+        if (item.mask&LVIF_IMAGE) item.iImage=rowImage(row.path,row.attributes);
         const bool waiting=row.state==SizeState::Pending;
         const bool running=row.state==SizeState::Counting;
         switch (item.iSubItem) {
