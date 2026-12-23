@@ -1,0 +1,80 @@
+<p align="center"><img src="resources/icons/PaneScout.png" width="104" alt="PaneScout"></p>
+<h1 align="center">PaneScout</h1>
+<p align="center">A portable Windows file manager with indexed search and two independent panes.</p>
+<p align="center">
+  <a href="https://github.com/wangh00/PaneScout/releases/latest"><strong>Download for Windows x64</strong></a> ·
+  <a href="README.zh-CN.md">简体中文</a> ·
+  <a href="docs/shortcuts.md">Keyboard shortcuts</a> ·
+  <a href="CHANGELOG.md">Changelog</a>
+</p>
+
+![Studio and Delivery folders open side by side in PaneScout](docs/images/dual-pane.png)
+
+Open a project on the left and a delivery folder on the right. Search across folders, preview a file with **Space**, then copy your selection to the other pane with **Ctrl+Shift+C**. Save the workspace to restore both sets of tabs, paths, filters and sort order.
+
+## Get started
+
+1. Download the `PaneScout-v…-win-x64.zip` asset from [Releases](https://github.com/wangh00/PaneScout/releases/latest).
+2. Extract it to a writable folder and run **PaneScout.exe**. The package includes the [license](LICENSE).
+3. Open a drive from **此电脑** (This PC), or pass a folder to the executable.
+
+```powershell
+.\PaneScout.exe "D:\Projects"
+```
+
+**Windows 10 22H2 or Windows 11, x64.** The app interface is currently in Simplified Chinese. PaneScout runs alongside File Explorer without an installer, account or background service.
+
+## Find files
+
+| What you know | Shortcut | Search scope |
+| --- | --- | --- |
+| The file is in this list | **Ctrl+F** | Filter visible entries |
+| You know the size or approximate date | **Ctrl+Shift+F** | Search this folder and its subfolders by name, extension, size and modification time |
+| You know part of the name | **Ctrl+K** | Index this folder and its subfolders |
+| You forgot which drive it is on | **Ctrl+Shift+K** | Index local fixed drives |
+
+![Indexed PDF results with their parent folders](docs/images/search.png)
+
+Indexed search matches **names**, including initials of common Chinese characters. The first scan builds a local index. Later searches reuse it. PaneScout can read the NTFS master file table and USN journal when the volume and permissions allow it. It can also enumerate directories. **F5** rebuilds the active index. Results are capped at 10,000 entries.
+
+| Query | Matches |
+| --- | --- |
+| `design !draft ext:pdf,docx` | PDF or Word files containing “design” and excluding “draft” |
+| `size:>100mb ext:zip,7z` | ZIP and 7z archives larger than 100 MB |
+| `dm:today folder:` | Folders modified today |
+| `xmht` | Names such as 项目合同, by pinyin initials |
+| `D: "launch plan"` | The phrase “launch plan” on D within the selected scope |
+
+<details>
+<summary>Search without query syntax</summary>
+
+Use **Ctrl+Shift+F** to combine fields. Choose the last 1, 7 or 30 days, or enter your own interval. Blank fields impose no restriction.
+
+![Conditional search dialog with a seven-day window](docs/images/filters.png)
+</details>
+
+## Organize a project
+
+- **Collect files from different locations.** Add selections with **Ctrl+Shift+B** and open the basket with **Ctrl+B**. It holds paths until you close the window. Removing a basket entry leaves the original file in place.
+- **Check a backup.** Directory comparison pairs entries by relative path and compares equal-sized files byte by byte. Review missing or changed items before copying.
+- **Review a batch.** Preview images and text, then press **F2** on a selection to review a rename plan and conflicts.
+- **Inspect disk usage.** This PC shows drive capacity immediately. Space analysis reports logical sizes as it walks the folder tree. Hard links count once per path.
+- **Pack and extract.** Create ZIP archives from the context menu. Extraction of ZIP, 7z, RAR, TAR, TAR.GZ and TGZ depends on Windows archive components and the archive itself. Use **Shift+F10** for installed shell extensions.
+
+| Folder view | Image preview |
+| --- | --- |
+| [![Folder view](docs/images/home.png)](docs/images/home.png) | [![Image preview](docs/images/preview.png)](docs/images/preview.png) |
+
+## Local data and updates
+
+PaneScout stores settings, file indexes and rename recovery records in `Data\` beside the executable. These files can contain local paths. Keep that folder when updating and leave it out of shared packages. To update, close PaneScout and extract the new release into the same directory.
+
+## Build
+
+Install Visual Studio 2022 Build Tools with Desktop development with C++, a Windows SDK, CMake 3.24+ and Ninja. From the repository root run `.\scripts\build.cmd`. It creates an x64 Release build and a versioned ZIP under `dist\`. Build intermediates stay in `.cache\`.
+
+[Development guide](docs/development.md) · [Architecture](docs/architecture.md) · [Contributing](CONTRIBUTING.md)
+
+## License
+
+PaneScout is source-available under the [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE). Section 2 excludes Anthropic and the parties defined there. Retain the license when redistributing the program or its source.

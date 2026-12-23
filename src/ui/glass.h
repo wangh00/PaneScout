@@ -1,0 +1,15 @@
+#pragma once
+#include "window.h"
+
+constexpr COLORREF white=RGB(255,255,255), ink=RGB(24,24,24), muted=RGB(98,98,98);
+constexpr COLORREF line=RGB(228,228,228), panel=RGB(247,247,247), pale=RGB(238,238,238);
+constexpr COLORREF accent=RGB(10,10,10);
+HICON monochromeIcon(HICON source);
+int fileImage(LPCWSTR extension);
+enum class Material { Glass, Active, Primary, Hover, Input, Focus, Selection, Panel, Card, MenuHighlight };
+void fill(HDC dc, RECT rect, COLORREF color);
+void label(HDC dc,RECT rect,const wstring& text,HFONT font,COLORREF color,UINT align=DT_LEFT);
+void column(HWND list,int number,LPCWSTR title,int width);
+void backdrop(HDC dc,RECT area,int left,int top);
+void styleList(HWND list);
+double animationTime();

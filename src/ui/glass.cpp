@@ -1,0 +1,728 @@
+#include "glass.h"
+#include <windowsx.h>
+#include <objidl.h>
+#include <gdiplus.h>
+#include <cmath>
+#include <chrono>
+#include <uxtheme.h>
+
+using namespace Gdiplus;
+
+HICON monochromeIcon(HICON source) {
+    ICONINFO info{};
+    if (!GetIconInfo(source,&info)) return source;
+    BITMAP bitmap{};
+    GetObjectW(info.hbmColor,sizeof(bitmap),&bitmap);
+    const auto dc=GetDC(nullptr);
+    BITMAPINFO format{};
+    format.bmiHeader={sizeof(BITMAPINFOHEADER),bitmap.bmWidth,bitmap.bmHeight,1,32,BI_RGB};
+    vector<RGBQUAD> pixels(bitmap.bmWidth*bitmap.bmHeight);
+    if (GetDIBits(dc,info.hbmColor,0,bitmap.bmHeight,pixels.data(),&format,DIB_RGB_COLORS)) {
+        for (auto& pixel:pixels) {
+            const auto gray=BYTE((pixel.rgbRed*54+pixel.rgbGreen*183+pixel.rgbBlue*19)/256);
+            pixel.rgbRed=pixel.rgbGreen=pixel.rgbBlue=gray;
+        }
+        SetDIBits(dc,info.hbmColor,0,bitmap.bmHeight,pixels.data(),&format,DIB_RGB_COLORS);
+    }
+    ReleaseDC(nullptr,dc);
+    const auto icon=CreateIconIndirect(&info);
+    DeleteObject(info.hbmMask);
+    DeleteObject(info.hbmColor);
+    DestroyIcon(source);
+    return icon;
+}
+
+void fill(HDC dc,RECT rect,COLORREF color) {
+    SetDCBrushColor(dc,color);
+    FillRect(dc,&rect,static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
+}
+
+void label(HDC dc,RECT rect,const wstring& text,HFONT font,COLORREF color,UINT align) {
+    SelectObject(dc,font);
+    SetTextColor(dc,color);
+    if (!(align&DT_PATH_ELLIPSIS)) align|=DT_END_ELLIPSIS;
+    DrawTextW(dc,text.c_str(),-1,&rect,DT_SINGLELINE|DT_VCENTER|DT_NOPREFIX|align);
+}
+
+void column(HWND list,int number,LPCWSTR title,int width) {
+    LVCOLUMNW col{LVCF_TEXT|LVCF_WIDTH|LVCF_FMT};
+    col.pszText=const_cast<LPWSTR>(title);
+    col.cx=width;
+    col.fmt=LVCFMT_LEFT;
+    ListView_InsertColumn(list,number,&col);
+}
+
+void backdrop(HDC dc,RECT area,int left,int top) {
+    // 顶栏和侧栏共用一张光照图，缩放时保持高光连续。
+    constexpr int w=256,h=160;
+    static auto mesh=[] {
+        std::array<RGBQUAD,w*h> pixels{};
+        for (int y=0;y<h;++y) {
+            for (int x=0;x<w;++x) {
+                const auto spot=[&](float cx,float cy,float rx,float ry) {
+                    const float dx=(x-cx)/rx,dy=(y-cy)/ry;
+                    return std::exp(-dx*dx-dy*dy);
+                };
+                const float u=x*.5f,v=y*.5f;
+                const float sweep=v+.47f*u+4.2f*std::sin(u*.085f+v*.06f);
+                const auto band=[&](float center,float spread) {
+                    const float t=(sweep-center)/spread;
+                    return std::exp(-t*t);
+                };
+                const float cool=spot(15,10,58,48)+spot(203,7,56,36)+spot(0,153,42,40);
+                const float warm=spot(115,3,52,38)+spot(24,78,54,50);
+                const float pearl=228-24*cool-12*warm+23*band(17,4)-15*band(23,5)
+                    +19*band(41,6)-16*band(49,7)+24*band(63,5)-13*band(71,6);
+                const auto tone=[&](float bias) {return BYTE(std::clamp(pearl+bias,0.f,255.f));};
+                pixels[y*w+x]={tone(14*cool-4*warm),tone(6*cool+2*warm),tone(10*warm-4*cool),255};
+            }
+        }
+        return pixels;
+    }();
+    if (IsRectEmpty(&area)) return;
+    Bitmap source(w,h,w*4,PixelFormat32bppRGB,reinterpret_cast<BYTE*>(mesh.data()));
+    Graphics g(dc);
+    g.SetInterpolationMode(InterpolationModeBilinear);
+    g.SetPixelOffsetMode(PixelOffsetModeHalf);
+    Region visible(Rect(0,0,area.right,top));
+    visible.Union(Rect(0,top,left,std::max(0,int(area.bottom)-top)));
+    g.SetClip(&visible);
+    g.DrawImage(&source,Rect(0,0,area.right,area.bottom),1,1,w-2,h-2,UnitPixel);
+}
+
+void Window::frostBackdrop(HDC dc,RECT area) {
+    const int width=area.right-area.left,height=area.bottom-area.top;
+    const int blur=px(9);
+    const int cols=width/blur,lines=height/blur;
+    Bitmap blurred(cols,lines,PixelFormat32bppRGB);
+    {
+        Graphics g(&blurred);
+        g.Clear(Color(0xffe2e6eb));
+        RECT client,source;
+        GetClientRect(hwnd,&client);
+        MapWindowPoints(hwnd,nullptr,reinterpret_cast<POINT*>(&client),2);
+        if (IntersectRect(&source,&area,&client)) {
+            const auto input=GetDCEx(hwnd,nullptr,DCX_CACHE|DCX_WINDOW);
+            const auto output=g.GetHDC();
+            SetStretchBltMode(output,HALFTONE);
+            SetBrushOrgEx(output,0,0,nullptr);
+            StretchBlt(output,MulDiv(source.left-area.left,cols,width),MulDiv(source.top-area.top,lines,height),
+                MulDiv(source.right-source.left,cols,width),MulDiv(source.bottom-source.top,lines,height),
+                input,source.left-client.left,source.top-client.top,source.right-source.left,source.bottom-source.top,SRCCOPY);
+            g.ReleaseHDC(output);
+            ReleaseDC(hwnd,input);
+        }
+    }
+    {
+        Graphics g(dc);
+        g.SetInterpolationMode(InterpolationModeHighQualityBicubic);
+        g.DrawImage(&blurred,0,0,width,height);
+    }
+}
+
+void Window::glass(HDC dc,RECT rect,Material style,float opacity) {
+    if (IsRectEmpty(&rect) || opacity<=0) return;
+    const bool focus=style==Material::Focus;
+    const bool hoverLayer=style==Material::Hover;
+    const bool dark=style==Material::Primary;
+    const bool lens=style==Material::Selection;
+    const bool card=style==Material::Card;
+    const bool selected=style==Material::Active;
+    const bool input=style==Material::Input;
+    const float width=float(rect.right-rect.left), height=float(rect.bottom-rect.top);
+    const bool panelLayer=style==Material::Panel;
+    const bool menuHighlight=style==Material::MenuHighlight;
+    const float radius=panelLayer || card?float(px(21)):std::min(width,height)*(input || focus?.42f:.5f);
+    if (hoverLayer || focus || input || panelLayer || menuHighlight || !surface) {
+        const float x=rect.left+.5f,y=rect.top+.5f,w=width-1,h=height-1;
+        const float d=menuHighlight?float(px(26)):2*radius-1;
+        Graphics g(dc);
+        g.SetSmoothingMode(SmoothingModeAntiAlias);
+        GraphicsPath path;
+        path.AddArc(x,y,d,d,180,90);
+        path.AddArc(x+w-d,y,d,d,270,90);
+        path.AddArc(x+w-d,y+h-d,d,d,0,90);
+        path.AddArc(x,y+h-d,d,d,90,90);
+        path.CloseFigure();
+        if (menuHighlight) {
+            LinearGradientBrush tint(PointF(x,y),PointF(x,y+h),Color(0xf6525559),Color(0xf3212326));
+            Pen glint(Color(0xaaffffff),1.f);
+            g.FillPath(&tint,&path);
+            g.DrawPath(&glint,&path);
+            return;
+        }
+        if (panelLayer) {
+            SolidBrush paper(Color(tool==Tool::Computer?0xfff4f5f6:0xffffffff));
+            Pen shade(Color(0x18000000),2.f);
+            Pen highlight(Color(0xdbffffff),1.f);
+            g.DrawPath(&shade,&path);
+            g.FillPath(&paper,&path);
+            g.DrawPath(&highlight,&path);
+            return;
+        }
+        if (focus) {
+            Pen ring(Color(BYTE(165*opacity),31,31,31),2.f);
+            g.DrawPath(&ring,&path);
+            return;
+        }
+        if (hoverLayer) {
+            SolidBrush wash(Color(BYTE(26*opacity),0,0,0));
+            g.FillPath(&wash,&path);
+            return;
+        }
+        SolidBrush body(Color(dark?0xff191919:selected?0xffd6d6d6:0xfaffffff));
+        Pen rim(Color(0x25000000));
+        g.FillPath(&body,&path);
+        g.DrawPath(&rim,&path);
+        return;
+    }
+
+    // 先保存控件下方的背景，弯曲边缘的采样不能读回已画过的像素。
+    RECT region=rect;
+    const int margin=px(6);
+    InflateRect(&region,margin,margin);
+    if (!IntersectRect(&region,&region,&bounds)) return;
+    if (card) {
+        RECT visible;
+        GetClipBox(dc,&visible);
+        if (!IntersectRect(&region,&region,&visible)) return;
+    }
+    const int span=region.right-region.left;
+    samples.resize(span*(region.bottom-region.top));
+    GdiFlush();
+    for (int y=region.top;y<region.bottom;++y)
+        std::copy_n(surface+y*stride+region.left,span,samples.data()+(y-region.top)*span);
+
+    const float cx=rect.left+width*.5f,cy=rect.top+height*.5f;
+    const float half=width*.5f-radius,flat=height*.5f-radius;
+    const float thickness=radius*.62f;
+    const float reach=float(px(115));
+    const float tint=dark?.82f:lens?.50f:card?.24f:selected?.52f:.18f;
+    const float target=dark?9.f:selected?175.f:255.f;
+    for (int y=region.top;y<region.bottom;++y) {
+        auto* output=surface+y*stride;
+        const float dy=y+.5f-cy;
+        const float vy=dy-std::clamp(dy,-flat,flat);
+        for (int x=region.left;x<region.right;++x) {
+            const float dx=x+.5f-cx;
+            const float vx=dx-std::clamp(dx,-half,half);
+            const float distance=std::sqrt(vx*vx+vy*vy);
+            const float depth=radius-distance;
+            if (depth<=-margin) continue;
+            const auto original=samples[(y-region.top)*span+x-region.left];
+            const float ny=vy/std::max(.5f,distance);
+            const float shadow=std::clamp(1+depth/margin,0.f,1.f);
+            const float shade=1-(.08f+.06f*ny)*shadow*shadow;
+            if (depth<=-.5f) {
+                output[x]={BYTE(original.rgbBlue*shade),BYTE(original.rgbGreen*shade),BYTE(original.rgbRed*shade),255};
+                continue;
+            }
+            const float nx=vx/std::max(.5f,distance);
+            const float bend=std::clamp(1-depth/thickness,0.f,1.f);
+            const float shift=(.09f+.83f*bend*bend)*radius;
+            const int sx=std::clamp(int(x+.5f-nx*shift),int(region.left),int(region.right)-1);
+            const int sy=std::clamp(int(y+.5f-ny*shift),int(region.top),int(region.bottom)-1);
+            const auto sample=samples[(sy-region.top)*span+sx-region.left];
+            const float light=std::max(0.f,1-((x-pointer.x)*float(x-pointer.x)+(y-pointer.y)*float(y-pointer.y))/(reach*reach));
+            const float edge=std::clamp((1.85f-depth)*.82f,0.f,1.f);
+            const float diagonal=nx*.5f+ny*.86f;
+            const float bevel=bend*bend;
+            const float rim=edge*(.36f+.64f*diagonal*diagonal+.35f*light);
+            const float shine=std::max(0.f,-ny)*bevel*(.42f+.28f*light);
+            const float reflection=std::min(1.f,rim+shine+.22f*bevel*light);
+            const float cover=std::min(1.f,depth+.5f);
+            const float exposure=1+(card?0.f:.065f*light)-.135f*bevel*std::max(0.f,ny);
+            const auto channel=[&](BYTE background,BYTE source) {
+                const float body=(source+(target-source)*tint)*exposure;
+                const float glossy=body+(255-body)*reflection;
+                return BYTE(std::clamp(background*shade*(1-cover)+glossy*cover,0.f,255.f));
+            };
+            output[x]={channel(original.rgbBlue,sample.rgbBlue),
+                       channel(original.rgbGreen,sample.rgbGreen),
+                       channel(original.rgbRed,sample.rgbRed),255};
+        }
+    }
+}
+
+int Window::frameButton(POINT pt) const {
+    RECT box;
+    GetClientRect(hwnd,&box);
+    const int x=pt.x-box.right+px(128);
+    if (pt.y<px(9) || pt.y>=px(47) || x<0 || x>=px(120)) return 0;
+    return x<px(40)?HTMINBUTTON:x<px(80)?HTMAXBUTTON:HTCLOSE;
+}
+
+void Window::drawFrame(HDC dc,int width) {
+    const int start=width-px(128);
+    if (bounds.right<start-px(6) || bounds.top>px(53)) return;
+    glass(dc,{start,px(9),start+px(120),px(47)},Material::Glass);
+    const int codes[]{HTMINBUTTON,HTMAXBUTTON,HTCLOSE};
+    for (int i=0;i<3;++i) {
+        const int x=start+px(i*40+20), y=px(28);
+        const bool hot=frameHover==codes[i];
+        const bool close=hot && i==2;
+        Graphics g(dc);
+        g.SetSmoothingMode(SmoothingModeAntiAlias);
+        if (hot) {
+            SolidBrush tint(Color(close?0xff191919:framePressed?0x33000000:0x18000000));
+            g.FillEllipse(&tint,x-px(16),y-px(16),px(32),px(32));
+        }
+        Pen pen(Color(close?0xffffffff:0xff202020),float(dpi)/96.f*1.35f);
+        pen.SetLineCap(LineCapRound,LineCapRound,DashCapRound);
+        const int r=px(5);
+        if (!i) g.DrawLine(&pen,x-r,y,x+r,y);
+        if (i==1 && !IsZoomed(hwnd)) g.DrawRectangle(&pen,x-r,y-r,r*2,r*2);
+        if (i==1 && IsZoomed(hwnd)) {
+            g.DrawRectangle(&pen,x-r,y-r+px(3),px(8),px(8));
+            const Point corner[]{{x-r+px(3),y-r+px(1)},{x-r+px(3),y-r},{x+r+1,y-r},{x+r+1,y+px(3)},{x+r,y+px(3)}};
+            g.DrawLines(&pen,corner,ARRAYSIZE(corner));
+        }
+        if (i==2) {
+            g.DrawLine(&pen,x-r,y-r,x+r,y+r);
+            g.DrawLine(&pen,x-r,y+r,x+r,y-r);
+        }
+    }
+}
+
+static void drawSymbol(HDC dc,RECT box,Command cmd,int index,COLORREF color,int size) {
+    Graphics g(dc);
+    g.SetSmoothingMode(SmoothingModeAntiAlias);
+    g.TranslateTransform((box.left+box.right-size)*.5f,(box.top+box.bottom-size)*.5f);
+    g.ScaleTransform(size/20.f,size/20.f);
+    Pen pen(Color(GetRValue(color),GetGValue(color),GetBValue(color)),1.55f);
+    pen.SetLineCap(LineCapRound,LineCapRound,DashCapRound);
+    pen.SetLineJoin(LineJoinRound);
+    if (cmd==Place) {
+        switch (index) {
+        case 0: {
+            const Point house[]{{2,9},{10,2},{18,9},{16,9},{16,17},{12,17},{12,12},{8,12},{8,17},{4,17},{4,9}};
+            g.DrawPolygon(&pen,house,ARRAYSIZE(house));
+            return;
+        }
+        case 1:
+            g.DrawRectangle(&pen,2,3,16,11);
+            g.DrawLine(&pen,10,14,10,17);
+            g.DrawLine(&pen,7,17,13,17);
+            return;
+        case 2: {
+            const Point arrow[]{{6,8},{10,12},{14,8}};
+            const Point tray[]{{3,13},{3,16},{17,16},{17,13}};
+            g.DrawLine(&pen,10,2,10,12);
+            g.DrawLines(&pen,arrow,3);
+            g.DrawLines(&pen,tray,4);
+            return;
+        }
+        case 3: {
+            const Point page[]{{4,2},{12,2},{16,6},{16,18},{4,18}};
+            g.DrawPolygon(&pen,page,ARRAYSIZE(page));
+            g.DrawLine(&pen,7,9,13,9);
+            g.DrawLine(&pen,7,13,11,13);
+            return;
+        }
+        case 4: {
+            const Point peaks[]{{2,14},{7,9},{11,13},{15,10},{18,13}};
+            g.DrawRectangle(&pen,2,3,16,14);
+            g.DrawEllipse(&pen,11,6,2,2);
+            g.DrawLines(&pen,peaks,ARRAYSIZE(peaks));
+            return;
+        }
+        case 5: {
+            const Point notes[]{{7,15},{7,5},{16,3},{16,13}};
+            g.DrawLines(&pen,notes,4);
+            g.DrawLine(&pen,7,8,16,6);
+            g.DrawEllipse(&pen,3,13,4,4);
+            g.DrawEllipse(&pen,12,11,4,4);
+            return;
+        }
+        case 6: {
+            const Point camera[]{{13,8},{18,5},{18,15},{13,12}};
+            g.DrawRectangle(&pen,2,5,11,10);
+            g.DrawPolygon(&pen,camera,4);
+            return;
+        }
+        }
+    }
+    if (cmd==Dual || cmd==Preview) {
+        g.DrawRectangle(&pen,2,3,16,14);
+        const int split=cmd==Dual?10:12;
+        g.DrawLine(&pen,split,3,split,17);
+        if (cmd==Preview) {
+            g.DrawLine(&pen,5,8,9,8);
+            g.DrawLine(&pen,5,12,8,12);
+        }
+        return;
+    }
+    if (cmd==AddBasket || index==int(Tool::Basket)) {
+        const Point tray[]{{2,11},{6,4},{14,4},{18,11},{18,16},{2,16}};
+        const Point rim[]{{2,11},{7,11},{8,13},{12,13},{13,11},{18,11}};
+        g.DrawPolygon(&pen,tray,ARRAYSIZE(tray));
+        g.DrawLines(&pen,rim,ARRAYSIZE(rim));
+        return;
+    }
+    if (index==int(Tool::Compare)) {
+        const Point top[]{{3,6},{17,6},{14,3}};
+        const Point bottom[]{{17,14},{3,14},{6,17}};
+        g.DrawLines(&pen,top,3);
+        g.DrawLines(&pen,bottom,3);
+        return;
+    }
+    g.DrawArc(&pen,2,2,16,16,0,270);
+    g.DrawLine(&pen,10,2,10,10);
+    g.DrawLine(&pen,10,10,18,10);
+    g.DrawArc(&pen,6,1,13,13,270,90);
+}
+
+void Window::button(HDC dc,RECT r,Command cmd,int side,int index,const wstring& icon,
+                    const wstring& name,bool selected,bool enabled) {
+    const int id=int(hits.size());
+    const float hoverAmount=hover==id?hoverMotion.value:previousHover==id?1-hoverMotion.value:0;
+    const bool hot=hover==id && enabled;
+    hits.push_back({r,cmd,side,index,enabled});
+    if (r.right<=bounds.left || r.left>=bounds.right || r.bottom<=bounds.top || r.top>=bounds.bottom) return;
+    const bool primary=cmd==NewFolder || cmd==BasketCopy;
+    const float pulse=pressMotion.duration && EqualRect(&r,&pressBox)?
+        std::sin(3.141593f*pressMotion.value):0.f;
+    const int inset=int(px(2)*pulse+.5f);
+    InflateRect(&r,-inset,-inset);
+    const bool toolAction=cmd==SpaceDrill || cmd==PickRoot || cmd==PickRight || cmd==RefreshDrives || cmd==ScanAgain || cmd==CancelScan ||
+        cmd==BasketMove || cmd==RemoveBasket || cmd==ClearBasket || cmd==BasketRename ||
+        cmd==SpaceUp || cmd==LocateItem || cmd==LocateRight;
+    const bool utility=cmd==ShowTool && index>0;
+    const bool sideItem=cmd==DriveOpen || cmd==TreeOpen || cmd==Place || cmd==LoadSpace || cmd==SaveSpace || utility;
+    if (primary && enabled) glass(dc,r,Material::Primary);
+    if (toolAction || (primary && !enabled))
+        glass(dc,r,r.top<px(56)?Material::Glass:Material::Input);
+    if (selected && !sideItem && cmd!=FilterReport) glass(dc,r,Material::Active);
+    if (enabled) glass(dc,r,Material::Hover,std::max(pulse,selected?0.f:hoverAmount));
+    const auto textColor=!enabled?RGB(135,135,135):primary?white:selected?accent:ink;
+    const auto iconColor=!enabled || primary?textColor:hot || selected?accent:RGB(62,62,62);
+    if (!icon.empty()) {
+        RECT box=r;
+        if (!name.empty()) box.right=r.left+px(36);
+        const bool tiny=cmd==CloseTab || cmd==ClearFilter || cmd==Pin || cmd==NewTab;
+        const bool folder=icon==L"\uE8B7";
+        const bool vectorIcon=(utility && index!=int(Tool::Computer)) || cmd==AddBasket || cmd==Dual || cmd==Preview ||
+            (cmd==Place && index<int(places.size()));
+        if (folder) {
+            int cellWidth,cellHeight;
+            ImageList_GetIconSize(images,&cellWidth,&cellHeight);
+            ImageList_Draw(images,0,dc,(box.left+box.right-px(22))/2,(box.top+box.bottom-cellHeight)/2,ILD_TRANSPARENT);
+        }
+        if (vectorIcon) drawSymbol(dc,box,cmd,index,iconColor,px(19)-inset);
+        const auto disk=cmd==DriveOpen && drives[index].volume->ready?drives[index].volume->icon:nullptr;
+        if (disk) {
+            const int size=px(19)-inset;
+            DrawIconEx(dc,(box.left+box.right-size)/2,(box.top+box.bottom-size)/2,disk,size,size,0,nullptr,DI_NORMAL);
+        }
+        if (!folder && !vectorIcon && !disk) label(dc,box,icon,tiny?symbolSmall:icons,iconColor,DT_CENTER);
+        r.left+=px(36);
+    }
+    if (name.empty()) return;
+    if (!icon.empty()) r.right-=px(6);
+    const bool path=cmd==PickRoot || cmd==PickRight;
+    label(dc,r,name,selected||primary?strong:font,textColor,path?DT_PATH_ELLIPSIS:icon.empty()?DT_CENTER:DT_LEFT);
+}
+
+void Window::trackRow(HWND list,POINT point) {
+    if (list && hoverList!=list) {
+        TRACKMOUSEEVENT track{sizeof(track),TME_LEAVE,list,0};
+        TrackMouseEvent(&track);
+    }
+    listPointer=point;
+    int row=-1;
+    if (list) {
+        RECT client;
+        GetClientRect(list,&client);
+        if (PtInRect(&client,point)) {
+            LVHITTESTINFO hit{};
+            hit.pt={1,point.y};
+            row=ListView_SubItemHitTest(list,&hit);
+        }
+    }
+    if (list==hoverList && row==hoverRow) return;
+    if (list==enteringList || hoverList==enteringList) clearListFrame();
+    const auto redraw=[](HWND control,int index) {
+        RECT row;
+        if (index<0 || !ListView_GetItemRect(control,index,&row,LVIR_BOUNDS)) return;
+        RECT area;
+        GetClientRect(control,&area);
+        row.left=0;
+        row.right=area.right;
+        InvalidateRect(control,&row,FALSE);
+    };
+    redraw(hoverList,hoverRow);
+    hoverList=list;
+    hoverRow=row;
+    redraw(list,row);
+}
+
+void Window::clearListFrame() {
+    if (!listFrame) return;
+    const auto bitmap=GetCurrentObject(listFrame,OBJ_BITMAP);
+    DeleteDC(listFrame);
+    DeleteObject(bitmap);
+    listFrame=nullptr;
+}
+
+static void paintListTransition(Window& window,HWND list) {
+    PAINTSTRUCT ps;
+    const auto dc=BeginPaint(list,&ps);
+    RECT area,header;
+    GetClientRect(list,&area);
+    GetWindowRect(ListView_GetHeader(list),&header);
+    area.top=header.bottom-header.top;
+    auto& frame=window.listFrame;
+    if (!frame) {
+        frame=CreateCompatibleDC(dc);
+        const auto bitmap=CreateCompatibleBitmap(dc,area.right,area.bottom);
+        SelectObject(frame,bitmap);
+        fill(frame,area,white);
+        DefSubclassProc(list,WM_PRINTCLIENT,reinterpret_cast<WPARAM>(frame),PRF_CLIENT);
+    }
+    const float remaining=1-window.reveal.value;
+    const int shift=window.slideDirection*int(std::round(window.px(32)*remaining));
+    const int width=area.right-std::abs(shift),height=area.bottom-area.top;
+    const BYTE alpha=BYTE(255-std::round(172*remaining*remaining));
+    if (!shift && alpha==255) {
+        BitBlt(dc,0,area.top,width,height,frame,0,area.top,SRCCOPY);
+        EndPaint(list,&ps);
+        window.reveal={};
+        window.clearListFrame();
+        return;
+    }
+    HDC buffer{};
+    const auto paint=BeginBufferedPaint(dc,&area,BPBF_COMPATIBLEBITMAP,nullptr,&buffer);
+    const auto target=paint?buffer:dc;
+    fill(target,area,white);
+    GdiAlphaBlend(target,std::max(0,shift),area.top,width,height,frame,std::max(0,-shift),area.top,
+                  width,height,{AC_SRC_OVER,0,alpha,0});
+    if (paint) EndBufferedPaint(paint,TRUE);
+    EndPaint(list,&ps);
+}
+
+static LRESULT CALLBACK listProcedure(HWND list,UINT msg,WPARAM w,LPARAM l,UINT_PTR id,DWORD_PTR data) {
+    auto& window=*reinterpret_cast<Window*>(data);
+    if (msg==WM_NCDESTROY) RemoveWindowSubclass(list,listProcedure,id);
+    if (window.enteringList==list && window.reveal.duration) {
+        if (msg==LVM_SETITEMCOUNT || msg==LVM_SETITEMSTATE || msg==LVM_REDRAWITEMS || msg==WM_SIZE ||
+            msg==LVM_ENSUREVISIBLE || msg==WM_SETFONT)
+            window.clearListFrame();
+        if (msg==WM_MOUSEWHEEL || msg==WM_VSCROLL || msg==WM_HSCROLL || msg==WM_KEYDOWN ||
+            msg==WM_LBUTTONDOWN || msg==WM_RBUTTONDOWN || msg==LVM_SCROLL || msg==LVM_SETCOLUMNWIDTH ||
+            (msg==WM_NOTIFY && reinterpret_cast<NMHDR*>(l)->code==HDN_BEGINTRACKW) ||
+            (msg==WM_SHOWWINDOW && !w)) {
+            window.reveal={};
+            window.clearListFrame();
+            InvalidateRect(list,nullptr,FALSE);
+        }
+        if (msg==WM_PAINT && ListView_GetItemCount(list)>0) {
+            paintListTransition(window,list);
+            return 0;
+        }
+    }
+    if (msg==WM_MOUSEMOVE) window.trackRow(list,{GET_X_LPARAM(l),GET_Y_LPARAM(l)});
+    if (window.hoverList==list) {
+        if (msg==WM_MOUSELEAVE || (msg==WM_SHOWWINDOW && !w))
+            window.trackRow(nullptr,{});
+        if (msg==WM_MOUSEWHEEL || msg==WM_VSCROLL || msg==WM_KEYDOWN ||
+            msg==LVM_SCROLL || msg==LVM_ENSUREVISIBLE || msg==LVM_SETITEMCOUNT || msg==WM_SIZE) {
+            const auto result=DefSubclassProc(list,msg,w,l);
+            if (window.hoverList==list) window.trackRow(list,window.listPointer);
+            return result;
+        }
+    }
+    if (msg!=WM_NOTIFY) return DefSubclassProc(list,msg,w,l);
+    const auto header=reinterpret_cast<NMHDR*>(l);
+    if (header->code!=NM_CUSTOMDRAW || header->hwndFrom!=ListView_GetHeader(list))
+        return DefSubclassProc(list,msg,w,l);
+    auto& draw=*reinterpret_cast<NMCUSTOMDRAW*>(l);
+    if (draw.dwDrawStage==CDDS_PREPAINT) return CDRF_NOTIFYITEMDRAW;
+    if (draw.dwDrawStage!=CDDS_ITEMPREPAINT) return CDRF_DODEFAULT;
+    auto r=draw.rc;
+    const int pad=MulDiv(9,GetDpiForWindow(list),96);
+    fill(draw.hdc,r,(draw.uItemState&CDIS_HOT)?pale:white);
+    fill(draw.hdc,{r.left,r.bottom-1,r.right,r.bottom},line);
+    wchar_t title[80]{};
+    HDITEMW item{HDI_TEXT|HDI_FORMAT};
+    item.pszText=title;
+    item.cchTextMax=ARRAYSIZE(title);
+    Header_GetItem(header->hwndFrom,int(draw.dwItemSpec),&item);
+    r.left+=pad;
+    r.right-=pad;
+    SetBkMode(draw.hdc,TRANSPARENT);
+    label(draw.hdc,r,title,window.captionFont,muted);
+    if (item.fmt&(HDF_SORTUP|HDF_SORTDOWN))
+        label(draw.hdc,r,item.fmt&HDF_SORTUP?L"\uE70E":L"\uE70D",window.symbolSmall,muted,DT_RIGHT);
+    return CDRF_SKIPDEFAULT;
+}
+
+void styleList(HWND list) {
+    ListView_SetExtendedListViewStyle(list,LVS_EX_FULLROWSELECT|LVS_EX_DOUBLEBUFFER|LVS_EX_LABELTIP);
+    ListView_SetTextColor(list,ink);
+    SetWindowSubclass(list,listProcedure,1,GetWindowLongPtrW(GetParent(list),GWLP_USERDATA));
+}
+
+double animationTime() {
+    return std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+void Window::requestFrame() {
+    const double now=animationTime();
+    nextFrame+=framePeriod;
+    if (nextFrame<=now) nextFrame=now+framePeriod-std::fmod(now-nextFrame,framePeriod);
+    LARGE_INTEGER due;
+    due.QuadPart=-LONGLONG((nextFrame-now)*10000);
+    SetWaitableTimer(frameTimer,&due,0,nullptr,nullptr,FALSE);
+}
+
+void Window::play(Transition& motion,int milliseconds) {
+    if (!animate) return;
+    motion={animationTime(),milliseconds,0};
+    if (ticking) return;
+    ticking=true;
+    if (!frameTimer) {
+        frameTimer=CreateWaitableTimerExW(nullptr,nullptr,CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,TIMER_ALL_ACCESS);
+        if (frameTimer) RegisterWaitForSingleObject(&frameWait,frameTimer,[](void* context,BOOLEAN) {
+            PostMessageW(static_cast<HWND>(context),AnimationFrame,0,0);
+        },hwnd,INFINITE,WT_EXECUTEDEFAULT);
+    }
+    if (!frameWait) {
+        SetTimer(hwnd,31,15,nullptr);
+        return;
+    }
+    MONITORINFOEXW monitor{sizeof(monitor)};
+    GetMonitorInfoW(MonitorFromWindow(hwnd,MONITOR_DEFAULTTONEAREST),&monitor);
+    DEVMODEW mode{};
+    mode.dmSize=sizeof(mode);
+    EnumDisplaySettingsW(monitor.szDevice,ENUM_CURRENT_SETTINGS,&mode);
+    framePeriod=1000.0/std::clamp(mode.dmDisplayFrequency,60ul,144ul);
+    nextFrame=motion.start;
+    requestFrame();
+}
+
+void Window::tick() {
+    const auto now=animationTime();
+    bool running=false;
+    const bool resizing=taskMotion.duration || previewMotion.duration;
+    for (auto motion:{&launchMotion,&tabMotion,&sideMotion,&hoverMotion,&focusMotion,&graphMotion,&reveal,&pressMotion,&filterMotion,&taskMotion,&previewMotion,&treeMotion,&pathMotion}) {
+        if (!motion->duration) continue;
+        const float previous=motion->value;
+        const float t=float((now-motion->start)/motion->duration);
+        const bool spring=motion==&tabMotion || motion==&sideMotion || motion==&filterMotion || motion==&launchMotion;
+        if (!animate || t>=1) *motion={};
+        if (motion->duration) {
+            running=true;
+            motion->value=spring?1-std::exp(-7.f*t)*(std::cos(7.f*t)+std::sin(7.f*t)):
+                1-(1-t)*(1-t)*(1-t);
+        }
+        if (motion==&launchMotion) {
+            const auto offset=[&](float value) { return int(std::round(px(22)*(1-value))); };
+            if (!previous || offset(previous)!=offset(motion->value))
+                SetWindowPos(hwnd,nullptr,launchPosition.x,launchPosition.y+offset(motion->value),0,0,
+                             SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE|SWP_NOOWNERZORDER);
+            if (!motion->duration) {
+                finishLaunch();
+                continue;
+            }
+            const float fade=std::max(0.f,1-t*1.35f);
+            SetLayeredWindowAttributes(hwnd,0,BYTE(255*(1-fade*fade*fade)),LWA_ALPHA);
+            continue;
+        }
+        if (motion==&treeMotion && !motion->duration) finishFold();
+        if (motion==&reveal) {
+            if (!motion->duration) clearListFrame();
+            if (ListView_GetItemCount(enteringList)>0) InvalidateRect(enteringList,nullptr,FALSE);
+            for (auto& p:panes)
+                if (p.list==enteringList && IsWindowVisible(p.empty)) InvalidateRect(p.empty,nullptr,TRUE);
+            continue;
+        }
+        if (resizing && tool==Tool::Browse) continue;
+        if (motion==&hoverMotion) {
+            for (int index:{hover,previousHover})
+                if (size_t(index)<hits.size()) InvalidateRect(hwnd,&hits[index].rect,FALSE);
+            continue;
+        }
+        if (motion==&pressMotion) {
+            auto dirty=pressBox;
+            InflateRect(&dirty,px(7),px(7));
+            InvalidateRect(hwnd,&dirty,FALSE);
+            continue;
+        }
+        if (motion==&sideMotion || motion==&treeMotion) {
+            InvalidateRect(hwnd,&sidebar,FALSE);
+            continue;
+        }
+        if (motion==&pathMotion) {
+            auto address=panes[pathSide].addressBox;
+            InflateRect(&address,px(4),px(4));
+            InvalidateRect(hwnd,&address,FALSE);
+            const auto inset=[&](float value) { return int(px(4)*4*value*(1-value)); };
+            if (sideTarget>=0 && inset(previous)!=inset(motion->value)) {
+                const int y=sideTarget-scroll;
+                const RECT lens{0,y-px(10),sidebar.right,y+px(42)};
+                InvalidateRect(hwnd,&lens,FALSE);
+            }
+            continue;
+        }
+        const RECT header{sidebar.right,0,content.right,px(motion==&graphMotion?326:198)};
+        InvalidateRect(hwnd,&header,FALSE);
+    }
+    if (resizing && tool==Tool::Browse) layout();
+    ticking=running;
+    if (running && frameWait) requestFrame();
+    if (!running && !frameWait) KillTimer(hwnd,31);
+}
+
+void Window::enterList(HWND list,bool returning) {
+    clearListFrame();
+    if (enteringList && enteringList!=list && reveal.value<1)
+        InvalidateRect(enteringList,nullptr,FALSE);
+    enteringList=list;
+    slideDirection=returning?-1:1;
+    play(reveal,285);
+    InvalidateRect(list,nullptr,FALSE);
+}
+
+LRESULT Window::styleRows(NMLVCUSTOMDRAW& drawing) {
+    const auto& paint=drawing.nmcd;
+    const bool tracking=paint.hdr.hwndFrom==hoverList && hoverRow>=0;
+    constexpr COLORREF hoverShade=RGB(229,233,238),selectedHover=RGB(197,202,208);
+    if (tracking && paint.dwDrawStage==CDDS_PREPAINT)
+        return CDRF_NOTIFYITEMDRAW|CDRF_NOTIFYPOSTPAINT;
+    RECT row;
+    if (tracking && paint.dwDrawStage==CDDS_POSTPAINT && ListView_GetItemRect(hoverList,hoverRow,&row,LVIR_BOUNDS)) {
+        const bool selected=ListView_GetItemState(hoverList,hoverRow,LVIS_SELECTED)!=0;
+        const auto shade=selected?selectedHover:hoverShade;
+        RECT area;
+        GetClientRect(hoverList,&area);
+        if (row.right<area.right) fill(paint.hdc,{row.right,row.top,area.right,row.bottom},shade);
+        if (hoverList!=log) {
+            RECT icon;
+            ListView_GetItemRect(hoverList,hoverRow,&icon,LVIR_ICON);
+            fill(paint.hdc,{0,row.top,icon.right,row.bottom},shade);
+            LVITEMW item{LVIF_IMAGE};
+            item.iItem=hoverRow;
+            ListView_GetItem(hoverList,&item);
+            ImageList_Draw(images,item.iImage,paint.hdc,icon.left,icon.top,ILD_TRANSPARENT);
+        }
+        fill(paint.hdc,{0,row.top+px(5),px(3),row.bottom-px(5)},RGB(65,70,78));
+    }
+    switch (drawing.nmcd.dwDrawStage) {
+    case CDDS_PREPAINT: return CDRF_NOTIFYITEMDRAW;
+    case CDDS_ITEMPREPAINT: {
+        const int index=int(paint.dwItemSpec);
+        const auto list=paint.hdr.hwndFrom;
+        const bool selected=ListView_GetItemState(list,index,LVIS_SELECTED)!=0;
+        drawing.nmcd.uItemState&=~(CDIS_SELECTED|CDIS_HOT);
+        drawing.clrTextBk=index%2?RGB(249,249,249):white;
+        if (selected) drawing.clrTextBk=RGB(211,214,218);
+        if (tracking && index==hoverRow) drawing.clrTextBk=selected?selectedHover:hoverShade;
+        return CDRF_NOTIFYSUBITEMDRAW;
+    }
+    case CDDS_SUBITEM|CDDS_ITEMPREPAINT:
+        drawing.nmcd.uItemState&=~(CDIS_SELECTED|CDIS_HOT);
+        drawing.clrText=drawing.iSubItem==0?ink:muted;
+        return CDRF_NEWFONT;
+    }
+    return CDRF_DODEFAULT;
+}

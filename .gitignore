@@ -1,0 +1,14 @@
+.cache/
+dist/
+*.zip
+Data/
+.vs/
+out/
+build/
+*.user
+*.mfi
+*.exe
+*.pdb
+*.obj
+Thumbs.db
+Desktop.ini

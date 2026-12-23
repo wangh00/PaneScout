@@ -1,0 +1,295 @@
+#include "index.h"
+#include <regex>
+#include <cmath>
+#include <chrono>
+
+namespace {
+struct Characters {
+    wchar_t folded[65536];
+    char initials[65536]{};
+
+    Characters() {
+        for (unsigned i=0; i<65536; ++i) folded[i]=wchar_t(i);
+        CharLowerBuffW(folded,65536);
+        constexpr int boundaries[]{1601,1637,1833,2078,2274,2302,2433,2594,2787,3106,3212,3472,
+                                   3635,3722,3730,3858,4027,4086,4390,4558,4684,4925,5249,5601};
+        constexpr char letters[]="abcdefghjklmnopqrstwxyz";
+        for (int area=16;area<=55;++area) {
+            for (int pos=1;pos<=94;++pos) {
+                const char gb[]{char(160+area),char(160+pos)};
+                wchar_t ch;
+                if (!MultiByteToWideChar(936,MB_ERR_INVALID_CHARS,gb,2,&ch,1)) continue;
+                const auto group=std::upper_bound(std::begin(boundaries),std::end(boundaries),area*100+pos);
+                initials[ch]=letters[group-boundaries-1];
+            }
+        }
+    }
+};
+
+const Characters& characters() {
+    static const Characters table;
+    return table;
+}
+
+// 相邻字符先映射到首字母，掩码只排除不可能命中的名称，最终仍按原文检查。
+uint32_t signature(std::wstring_view name) {
+    const auto& table=characters();
+    uint32_t mask=0,previous=0;
+    for (const auto ch:name) {
+        const uint32_t current=table.initials[ch] ? table.initials[ch] : table.folded[ch];
+        if (previous) {
+            const auto pair=(previous<<16)|current;
+            mask|=1u<<((pair*2654435761u)>>27);
+        }
+        previous=current;
+    }
+    return mask;
+}
+
+struct Term {
+    wstring word;
+    bool exclude;
+    bool initials;
+};
+
+struct Expression {
+    vector<Term> terms;
+    vector<wstring> extensions;
+    wstring drive;
+    uint32_t mask=0;
+    bool folders=false, files=false;
+    Bytes minimum=0, maximum=ULLONG_MAX;
+    FILETIME since{};
+    vector<std::wregex> patterns;
+    wstring error;
+
+    void term(wstring text, bool exclude) {
+        const bool initials=text.size()>=2 && text.find_first_of(L"abcdefghijklmnopqrstuvwxyz")!=wstring::npos;
+        if (!exclude) mask|=signature(text);
+        terms.push_back({std::move(text),exclude,initials});
+    }
+
+    void sizeFilter(const wstring& value) {
+        const auto pos=value.find_first_not_of(L"<>=");
+        if (pos==wstring::npos) {
+            error=L"请输入大小，例如 size:>100mb";
+            return;
+        }
+        const auto op=value.substr(0,pos);
+        wchar_t* end;
+        const auto number=wcstod(value.c_str()+pos,&end);
+        const wstring unit=end;
+        Bytes multiplier=0;
+        if (unit.empty() || unit==L"b") multiplier=1;
+        if (unit==L"kb" || unit==L"k") multiplier=1024;
+        if (unit==L"mb" || unit==L"m") multiplier=1024*1024;
+        if (unit==L"gb" || unit==L"g") multiplier=1024*1024*1024;
+        if (unit==L"tb" || unit==L"t") multiplier=1ULL<<40;
+        if (end==value.c_str()+pos || !multiplier || !std::isfinite(number) || number<0 || number*multiplier>=double(LLONG_MAX)) {
+            error=L"大小格式无效，例如 size:>100mb";
+            return;
+        }
+        files=true;
+        const Bytes amount=Bytes(number*multiplier);
+        if (op==L">" || op==L">=") {
+            minimum=std::max(minimum,amount+(op==L">"));
+            return;
+        }
+        if (op==L"<" || op==L"<=") {
+            if (!amount && op==L"<") minimum=1;
+            maximum=std::min(maximum,amount-(op==L"<" && amount>0));
+            return;
+        }
+        if (!op.empty() && op!=L"=") error=L"不支持的大小运算符";
+        minimum=maximum=amount;
+    }
+
+    void parse(wstring token) {
+        if (token.empty()) return;
+        if (lower(token.substr(0,6))==L"regex:") {
+            if (token.size()==6) {
+                error=L"请输入正则表达式";
+                return;
+            }
+            patterns.emplace_back(token.substr(6),std::regex_constants::icase|std::regex_constants::nosubs);
+            return;
+        }
+        token=lower(std::move(token));
+        if (token.size()>=2 && token[1]==L':' && token[0]>=L'a' && token[0]<=L'z') {
+            drive=token.substr(0,2);
+            token.erase(0,2);
+            if (token.starts_with(L"\\")) token.erase(0,1);
+            if (token.empty()) return;
+        }
+        if (token.starts_with(L"ext:")) {
+            files=true;
+            size_t pos=4;
+            while (pos<token.size()) {
+                const auto end=token.find_first_of(L";,，；|",pos);
+                auto part=token.substr(pos,end-pos);
+                if (part.starts_with(L".")) part.erase(0,1);
+                if (!part.empty()) extensions.push_back(std::move(part));
+                if (end==wstring::npos) break;
+                pos=end+1;
+            }
+            if (extensions.empty()) error=L"请输入扩展名，例如 ext:pdf;zip";
+            return;
+        }
+        if (token.starts_with(L"size:")) return sizeFilter(token.substr(5));
+        if (token.starts_with(L"dm:")) {
+            if (token!=L"dm:today") {
+                error=L"修改时间支持 dm:today";
+                return;
+            }
+            SYSTEMTIME local{},utc{};
+            GetLocalTime(&local);
+            local.wHour=local.wMinute=local.wSecond=local.wMilliseconds=0;
+            TzSpecificLocalTimeToSystemTime(nullptr,&local,&utc);
+            SystemTimeToFileTime(&utc,&since);
+            return;
+        }
+        if (token.starts_with(L"folder:")) {
+            folders=true;
+            token.erase(0,7);
+        }
+        if (token.starts_with(L"file:")) {
+            files=true;
+            token.erase(0,5);
+        }
+        const bool exclude=token.starts_with(L"!");
+        if (exclude) token.erase(0,1);
+        if (!token.empty()) term(std::move(token),exclude);
+    }
+
+    explicit Expression(const wstring& query) {
+        bool quoted=false;
+        wstring token;
+        for (const auto c:query) {
+            if (c==L'"') {
+                quoted=!quoted;
+                continue;
+            }
+            if (!quoted && iswspace(c)) {
+                parse(std::move(token));
+                token.clear();
+                continue;
+            }
+            token+=c;
+        }
+        parse(std::move(token));
+        if (extensions.size()==1) mask|=signature(extensions.front());
+        std::sort(terms.begin(),terms.end(),[](const Term& a,const Term& b) {
+            return a.word.size()>b.word.size();
+        });
+    }
+
+    bool matches(std::wstring_view name,const Characters& table) const {
+        if (!extensions.empty()) {
+            const auto dot=name.rfind(L'.');
+            if (dot==name.npos) return false;
+            const auto ext=name.substr(dot+1);
+            const auto same=[&](const wstring& suffix) {
+                if (suffix.size()!=ext.size()) return false;
+                for (size_t i=0;i<ext.size();++i)
+                    if (table.folded[ext[i]]!=suffix[i]) return false;
+                return true;
+            };
+            if (std::none_of(extensions.begin(),extensions.end(),same)) return false;
+        }
+        for (const auto& term:terms) {
+            const auto& word=term.word;
+            bool found=false;
+            for (size_t i=0;i+word.size()<=name.size();++i) {
+                const auto ch=name[i];
+                if (table.folded[ch]!=word.front() && !(term.initials && table.initials[ch]==word.front())) continue;
+                size_t j=1;
+                for (;j<word.size();++j) {
+                    const auto next=name[i+j];
+                    if (table.folded[next]!=word[j] && !(term.initials && table.initials[next]==word[j])) break;
+                }
+                if (j==word.size()) {
+                    found=true;
+                    break;
+                }
+            }
+            if (found==term.exclude) return false;
+        }
+        for (const auto& pattern:patterns)
+            if (!std::regex_search(name.begin(),name.end(),pattern)) return false;
+        return true;
+    }
+};
+}
+
+void FolderIndex::add(std::wstring_view name,DWORD attributes,Bytes size,FILETIME modified) {
+    items.push_back({size,modified,attributes,signature(name),uint32_t(names.size()),uint32_t(name.size())});
+    names.insert(names.end(),name.begin(),name.end());
+}
+
+Batch findNames(const vector<Catalog>& indexes,const SearchRequest& request,const std::atomic_bool& stopping) {
+    Batch result;
+    result.finished=true;
+    if (request.text.find_first_not_of(L" \t")==wstring::npos) {
+        result.hint=L"输入文件名或拼音首字母    例如  合同 ext:pdf;docx";
+        return result;
+    }
+    const auto started=std::chrono::steady_clock::now();
+    const auto& table=characters();
+    try {
+        const Expression query(request.text);
+        if (!query.error.empty()) {
+            result.hint=query.error;
+            return result;
+        }
+        size_t count=0;
+        for (const auto& index:indexes) {
+            if (!query.drive.empty() && lower(index.root.root_name().wstring())!=query.drive) continue;
+            for (const auto& folder:index.folders) {
+                if (!request.hidden && folder.hidden) continue;
+                std::shared_ptr<const Path> parent;
+                for (const auto& item:folder.items) {
+                    if ((count++&1023)==0 && (stopping || WaitForSingleObject(request.scan->cancelled,0)==WAIT_OBJECT_0)) return {};
+                    if ((item.mask&query.mask)!=query.mask) continue;
+                    if (!request.hidden && (item.attributes&FILE_ATTRIBUTE_HIDDEN)) continue;
+                    const bool directory=(item.attributes&FILE_ATTRIBUTE_DIRECTORY)!=0;
+                    if ((query.files && directory) || (query.folders && !directory)) continue;
+                    const auto name=folder.name(item);
+                    if (!query.matches(name,table)) continue;
+                    auto size=item.size;
+                    auto modified=item.modified;
+                    auto attributes=item.attributes;
+                    if (size==ULLONG_MAX) {
+                        WIN32_FILE_ATTRIBUTE_DATA data;
+                        if (!GetFileAttributesExW((folder.path/name).c_str(),GetFileExInfoStandard,&data)) continue;
+                        size=(Bytes(data.nFileSizeHigh)<<32)|data.nFileSizeLow;
+                        modified=data.ftLastWriteTime;
+                        attributes=data.dwFileAttributes;
+                    }
+                    if (size<query.minimum || size>query.maximum || CompareFileTime(&modified,&query.since)<0) continue;
+                    if (result.items.size()==10000) {
+                        result.limited=true;
+                        break;
+                    }
+                    if (!parent) parent=std::make_shared<const Path>(folder.path);
+                    result.items.push_back({wstring(name),parent,modified,size,attributes});
+                }
+                if (result.limited) break;
+            }
+            if (result.limited) break;
+        }
+    } catch (const std::regex_error&) {
+        result.items.clear();
+        result.hint=L"正则表达式无效或过于复杂";
+        return result;
+    }
+    result.order.reserve(result.items.size());
+    for (const auto& item:result.items) result.order.push_back(&item);
+    if (!sortRows(result.order,request.column,request.descending,request.scan->cancelled)) return {};
+    const std::chrono::duration<double,std::milli> elapsed=std::chrono::steady_clock::now()-started;
+    wchar_t timing[48];
+    swprintf_s(timing,L"%.2f ms",elapsed.count());
+    result.status=timing;
+    if (result.items.empty()) result.hint=L"没有匹配的项目";
+    if (result.limited) result.status+=L"    仅显示前 10,000 项";
+    return result;
+}

@@ -1,0 +1,68 @@
+#pragma once
+#include "filesystem/directory.h"
+#include <functional>
+#include <unordered_set>
+
+struct SearchRequest {
+    std::shared_ptr<Scan> scan;
+    wstring text;
+    int column;
+    bool descending, hidden;
+};
+
+struct FastSearch {
+    HWND window;
+    int side;
+    Path cache;
+    vector<Path> roots;
+    HANDLE wake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    std::atomic_bool stopping = false;
+    std::mutex lock;
+    SearchRequest request;
+
+    ~FastSearch() { CloseHandle(wake); }
+    void submit(SearchRequest next);
+    void run(bool rebuild);
+};
+
+struct IndexedName {
+    Bytes size;
+    FILETIME modified;
+    DWORD attributes;
+    uint32_t mask;
+    uint32_t offset;
+    uint32_t length;
+};
+
+struct FolderIndex {
+    Path path;
+    Bytes id = 0;
+    bool hidden = false;
+    vector<IndexedName> items;
+    vector<wchar_t> names;
+    size_t pathKey = std::hash<wstring>{}(lower(path.wstring()));
+
+    std::wstring_view name(const IndexedName& item) const {
+        return {names.data()+item.offset,item.length};
+    }
+    void add(std::wstring_view name, DWORD attributes, Bytes size, FILETIME modified);
+};
+
+struct Catalog {
+    Path root;
+    vector<FolderIndex> folders;
+    Bytes journal = 0;
+    LONGLONG cursor = 0;
+    DWORD serial = 0;
+    size_t count = 0;
+    unsigned skipped = 0;
+    wstring issue;
+    bool mft = false;
+};
+
+using Pulse = std::function<bool(size_t)>;
+using ChangedPaths = std::unordered_set<wstring>;
+bool enumerateMft(HANDLE volume, Catalog& index, const Path& excluded, const Pulse& pulse);
+bool beginJournal(HANDLE volume, Catalog& index);
+bool journalChanges(HANDLE volume, Catalog& index, std::unordered_set<Bytes>& modified, const Pulse& pulse);
+Batch findNames(const vector<Catalog>& indexes, const SearchRequest& request, const std::atomic_bool& stopping);

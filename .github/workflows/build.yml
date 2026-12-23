@@ -1,0 +1,30 @@
+name: Windows build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build and package x64
+        run: .\scripts\build.cmd
+      - name: Check the portable archive
+        run: |
+          $version = (Get-Item dist/PaneScout.exe).VersionInfo.ProductVersion
+          $archive = [IO.Compression.ZipFile]::OpenRead((Resolve-Path "dist/PaneScout-v$version-win-x64.zip").Path)
+          try {
+            $names = $archive.Entries.FullName | Sort-Object
+            if (($names -join ',') -cne 'LICENSE,PaneScout.exe') { throw "Unexpected contents: $names" }
+          } finally {
+            $archive.Dispose()
+          }

@@ -1,0 +1,80 @@
+<p align="center"><img src="resources/icons/PaneScout.png" width="104" alt="PaneScout"></p>
+<h1 align="center">PaneScout</h1>
+<p align="center">轻量便携的 Windows 文件管理器，支持双栏浏览、极速搜索和批量整理。</p>
+<p align="center">
+  <a href="https://github.com/wangh00/PaneScout/releases/latest"><strong>下载 Windows x64 便携版</strong></a> ·
+  <a href="README.md">English</a> ·
+  <a href="docs/shortcuts.md">快捷键</a> ·
+  <a href="CHANGELOG.md">更新日志</a>
+</p>
+
+![左栏打开项目目录，右栏打开交付目录](docs/images/dual-pane.png)
+
+左栏打开项目，右栏打开交付目录。找到文件后，按 **空格** 预览，按 **Ctrl+Shift+C** 复制到对侧。点「保存工作区」，下次就能恢复两侧的标签页、路径、筛选条件、排序和分栏比例。
+
+## 开始使用
+
+1. 在 [Releases](https://github.com/wangh00/PaneScout/releases/latest) 的附件中下载 `PaneScout-v…-win-x64.zip`。
+2. 解压到可写目录，运行 **PaneScout.exe**。压缩包内附带[许可证](LICENSE)。
+3. 从「此电脑」打开磁盘，也可以在命令行指定起始目录。
+
+```powershell
+.\PaneScout.exe "D:\项目资料"
+```
+
+支持 **Windows 10 22H2 和 Windows 11 x64**，当前界面为简体中文。PaneScout 与系统资源管理器并存，无需安装、登录或常驻服务。
+
+## 找到文件
+
+| 使用场景 | 快捷键 | 搜索范围 |
+| --- | --- | --- |
+| 文件就在眼前这份列表里 | **Ctrl+F** | 筛选当前列表 |
+| 记得大致大小或修改时间 | **Ctrl+Shift+F** | 在当前目录及子目录中组合筛选名称、扩展名、大小、修改时间 |
+| 只记得部分文件名 | **Ctrl+K** | 为当前目录及子目录建立索引，边输入边搜索 |
+| 忘了存在哪个盘 | **Ctrl+Shift+K** | 搜索全部本地固定磁盘 |
+
+![极速搜索列出各目录中的 PDF 文件](docs/images/search.png)
+
+极速搜索匹配**文件和文件夹的名称**，支持常用汉字的拼音首字母。首次使用时会在本地建立索引，后续可以复用。卷类型和权限允许时，程序可以读取 NTFS 主文件表并利用 USN 更改日志更新索引，其他情况下通过目录遍历校准。按 **F5** 可重建当前范围的索引。每次最多显示 10,000 项。
+
+| 输入 | 查找目标 |
+| --- | --- |
+| `合同 !草稿 ext:pdf,docx` | 名称含「合同」且不含「草稿」的 PDF 或 Word 文档 |
+| `size:>100mb ext:zip,7z` | 大于 100 MB 的 ZIP 和 7z 压缩包 |
+| `dm:today folder:` | 今天修改的文件夹 |
+| `xmht` | 可以匹配「项目合同」等名称 |
+| `D: "launch plan"` | 在已选范围的 D 盘中查找包含完整短语的项目 |
+
+<details>
+<summary>用条件搜索面板组合筛选</summary>
+
+按 **Ctrl+Shift+F** 或点击筛选框右侧的放大镜。修改时间可选近 1 天、7 天、30 天或自定天数，留空的条件不限制范围。回车搜索，Esc 取消，「重置」清空所有条件。
+
+![条件搜索面板](docs/images/filters.png)
+</details>
+
+## 整理与核对
+
+- **从不同目录收集文件**。按 **Ctrl+Shift+B** 将选中项加入暂存篮，按 **Ctrl+B** 集中操作。暂存篮只记录路径，关闭窗口后清空，移出项目会保留原文件。
+- **核对备份**。在双栏中打开两个目录，点「目录对比」。程序按相对路径配对，对大小相同的文件逐字节比较，可单独查看差异和单侧独有的项目。
+- **预览和改名**。按空格预览常见图片和文本，多选后按 **F2** 批量改名，执行前可核对新旧名称和冲突。
+- **查看磁盘占用**。「此电脑」直接显示各盘容量。「空间分析」按目录逐层统计文件逻辑大小，硬链接按路径分别计入，可中途停止。
+- **压缩与解压**。右键可创建 ZIP。ZIP、7z、RAR、TAR、TAR.GZ 和 TGZ 能否解压取决于系统组件和压缩包本身。按 **Shift+F10** 可使用已安装的 Windows 右键扩展。
+
+| 单栏浏览 | 图片预览 |
+| --- | --- |
+| [![单栏浏览](docs/images/home.png)](docs/images/home.png) | [![图片预览](docs/images/preview.png)](docs/images/preview.png) |
+
+## 本地数据与更新
+
+设置、搜索索引和批量改名恢复记录保存在程序旁的 `Data\` 目录。这些文件可能包含本地路径，分享便携包时请保留在本机。更新时关闭 PaneScout，解压新版到原目录，保留 `Data\` 即可沿用设置。
+
+## 从源码构建
+
+安装 Visual Studio 2022 C++ 桌面开发工具、Windows SDK、CMake 3.24 或更新版本和 Ninja。在项目根目录执行 `.\scripts\build.cmd`。生成的 x64 Release 程序和带版本号的 ZIP 位于 `dist\`，构建缓存和临时文件位于 `.cache\`。
+
+[开发指南](docs/development.md) · [工程结构](docs/architecture.md) · [参与贡献](CONTRIBUTING.md)
+
+## 许可证
+
+PaneScout 按 [MIT + NO CLAUDE License（MITNC-1.0）](LICENSE) 公开源码。第 2 条排除 Anthropic 及其中定义的相关方。再分发程序或源码时请保留完整许可证。
