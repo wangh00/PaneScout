@@ -103,11 +103,20 @@ static HRESULT perform(HWND hwnd,const Job& job,Transfer& transfer) {
     return aborted?COPYENGINE_E_USER_CANCELLED:hr;
 }
 
+const Path& systemTar() {
+    static const Path tar=[] {
+        WCHAR directory[MAX_PATH];
+        const UINT length=GetSystemDirectoryW(directory,ARRAYSIZE(directory));
+        if (!length || length>=ARRAYSIZE(directory)) return Path{};
+        const Path path=Path(directory)/L"tar.exe";
+        return GetFileAttributesW(path.c_str())==INVALID_FILE_ATTRIBUTES?Path{}:path;
+    }();
+    return tar;
+}
+
 static Result compressZip(const Job& job) {
     const auto& first=job.sources.front();
-    WCHAR system[MAX_PATH];
-    GetSystemDirectoryW(system,ARRAYSIZE(system));
-    const auto tar=Path(system)/L"tar.exe";
+    const auto& tar=systemTar();
     wstring arguments=L"tar.exe --format zip --options zip:hdrcharset=UTF-8 -b 1 -cf - --";
     Path directory;
     std::unordered_set<wstring> names;
@@ -151,7 +160,7 @@ static Result compressZip(const Job& job) {
     const bool started=initialized &&
         UpdateProcThreadAttribute(startup.lpAttributeList,0,PROC_THREAD_ATTRIBUTE_HANDLE_LIST,&output,sizeof(output),nullptr,nullptr) &&
         CreateProcessW(tar.c_str(),arguments.data(),nullptr,nullptr,TRUE,CREATE_NO_WINDOW|EXTENDED_STARTUPINFO_PRESENT,
-                       nullptr,system,&startup.StartupInfo,&process);
+                       nullptr,tar.parent_path().c_str(),&startup.StartupInfo,&process);
     const auto error=started?ERROR_SUCCESS:GetLastError();
     if (initialized) DeleteProcThreadAttributeList(startup.lpAttributeList);
     DWORD code=1;
@@ -258,10 +267,12 @@ void Window::finishJob() {
                 result.detail.clear();
             }
         }
-        if (job.action==Cut && !basket.empty()) {
+        if ((job.action==Cut && (!basket.empty() || !tags.empty())) || (job.action==Recycle && !tags.empty())) {
             Changes moved;
-            for (const auto& row:transfer->results)
-                if (row.state==Text::Completed && !row.actual.empty()) moved.push_back({row.source,row.actual});
+            for (const auto& row:transfer->results) {
+                if (row.state!=Text::Completed) continue;
+                if (job.action==Recycle || !row.actual.empty()) moved.push_back({row.source,row.actual});
+            }
             updateBasket(moved,false);
         }
         if (!transfer->moves.empty()) undo.push_back(std::move(transfer->moves));

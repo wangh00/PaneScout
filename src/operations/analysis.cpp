@@ -218,7 +218,7 @@ void Analysis::run() {
         ready=true;
         return;
     }
-    if (tool==Tool::Basket) {
+    if (tool==Tool::Basket || tool==Tool::Tags) {
         for (auto& row:rows) {
             if (cancelled) break;
             WIN32_FILE_ATTRIBUTE_DATA info;

@@ -4,6 +4,7 @@
 constexpr COLORREF white=RGB(255,255,255), ink=RGB(24,24,24), muted=RGB(98,98,98);
 constexpr COLORREF line=RGB(228,228,228), panel=RGB(247,247,247), pale=RGB(238,238,238);
 constexpr COLORREF accent=RGB(10,10,10);
+void tagDot(HDC dc,int x,int y,int diameter,int color);
 HICON monochromeIcon(HICON source);
 int fileImage(LPCWSTR extension);
 enum class Material { Glass, Active, Primary, Hover, Input, Focus, Selection, Panel, Card, MenuHighlight };

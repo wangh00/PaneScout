@@ -21,6 +21,6 @@ page = page.replace("{{sha256}}", exe["digest"].removeprefix("sha256:"))
 (output / "index.html").write_text(page, encoding="utf-8")
 for filename in ("style.css", "site.js", "ribbon.svg"):
     shutil.copyfile(site / filename, output / filename)
-for filename in ("dual-pane.png", "search.png", "preview.png", "home.png"):
+for filename in ("dual-pane.png", "tags.png", "search.png", "preview.png", "home.png", "appearance.png"):
     shutil.copyfile(root / "docs" / "images" / filename, output / filename)
 shutil.copyfile(root / "resources" / "icons" / "PaneScout.ico", output / "PaneScout.ico")

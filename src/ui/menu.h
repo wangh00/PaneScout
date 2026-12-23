@@ -1,6 +1,8 @@
 #pragma once
 #include "window.h"
 
+HRESULT sendToCompressedFolder(const vector<Path>& paths);
+
 struct Popup {
     UINT id=0;
     wstring title,shortcut;

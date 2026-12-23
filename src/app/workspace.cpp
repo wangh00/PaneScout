@@ -34,6 +34,17 @@ void readLists(const JsonObject& config,Window& window) {
     }
     window.pins=std::move(pins);
     window.spaces=std::move(spaces);
+    TagMap tags;
+    if (config.HasKey(L"tags")) {
+        for (const auto& item:config.GetNamedObject(L"tags")) {
+            const int mask=int(item.Value().GetNumber());
+            if (mask>0 && mask<(1<<allTags)) tags.emplace(item.Key().c_str(),unsigned(mask));
+        }
+    }
+    if (window.tags!=tags) {
+        window.tags=std::move(tags);
+        if (window.tool==Tool::Tags) window.beginReport(window.tab().path);
+    }
 }
 
 JsonObject readConfig(const Path& file) {
@@ -75,10 +86,20 @@ void Window::loadSettings(bool listsOnly) {
         const auto config=readConfig(file);
         if (!config) return;
         readLists(config,*this);
+        if (config.HasKey(L"appearance")) {
+            const auto style=config.GetNamedObject(L"appearance");
+            const auto values=style.GetNamedArray(L"transparency");
+            if (values.Size()==transparency.size()) {
+                for (int i=0;i<3;++i) transparency[i]=std::clamp(int(values.GetNumberAt(i)),0,100);
+            }
+            const Path image(style.GetNamedString(L"wallpaper").c_str());
+            if (image!=wallpaperFile && !setWallpaper(image)) setWallpaper({});
+            backdropLayout={};
+        }
         settingsModified=info.ftLastWriteTime;
         if (listsOnly) {
             hits.clear();
-            RedrawWindow(hwnd,nullptr,nullptr,RDW_INVALIDATE|RDW_UPDATENOW);
+            RedrawWindow(hwnd,nullptr,nullptr,RDW_INVALIDATE|RDW_UPDATENOW|RDW_ALLCHILDREN);
             return;
         }
         loadLanguage(config.GetNamedString(L"language",L"system").c_str());
@@ -103,6 +124,17 @@ void Window::saveSettings(std::wstring_view key,const wstring& name) {
     config.SetNamedValue(L"hidden",JsonValue::CreateBooleanValue(hidden));
     config.SetNamedValue(L"extensions",JsonValue::CreateBooleanValue(extensions));
     config.SetNamedValue(L"compact",JsonValue::CreateBooleanValue(compact));
+    JsonObject style;
+    JsonArray values;
+    for (const int value:transparency) values.Append(JsonValue::CreateNumberValue(value));
+    style.SetNamedValue(L"transparency",values);
+    style.SetNamedValue(L"wallpaper",JsonValue::CreateStringValue(wallpaperFile.c_str()));
+    config.SetNamedValue(L"appearance",style);
+    if (key==L"tags") {
+        JsonObject colors;
+        for (const auto& [path,mask]:tags) colors.SetNamedValue(path.c_str(),JsonValue::CreateNumberValue(mask));
+        config.SetNamedValue(L"tags",colors);
+    }
     JsonArray favorites;
     for (const auto& path:pins) favorites.Append(JsonValue::CreateStringValue(path.c_str()));
     config.SetNamedValue(L"pins",favorites);

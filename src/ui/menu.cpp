@@ -12,7 +12,7 @@ constexpr UINT_PTR menuTimer=32;
 constexpr int actionCount=3;
 using Microsoft::WRL::ComPtr;
 
-HRESULT selectionMenu(const vector<Path>& paths,IContextMenu** context) {
+HRESULT bindSelection(const vector<Path>& paths,REFGUID handler,REFIID iid,void** result) {
     vector<PIDLIST_ABSOLUTE> ids(paths.size());
     HRESULT hr=S_OK;
     for (size_t i=0;i<paths.size();++i) {
@@ -24,7 +24,7 @@ HRESULT selectionMenu(const vector<Path>& paths,IContextMenu** context) {
     if (SUCCEEDED(hr)) hr=SHCreateShellItemArrayFromIDLists(UINT(selection.size()),selection.data(),&items);
     for (auto id:ids) CoTaskMemFree(id);
     if (FAILED(hr)) return hr;
-    return items->BindToHandler(nullptr,BHID_SFUIObject,IID_PPV_ARGS(context));
+    return items->BindToHandler(nullptr,handler,iid,result);
 }
 
 void invokeCommand(HWND owner,IContextMenu* context,UINT choice,const Path& directory,POINT point,DWORD modifiers) {
@@ -64,7 +64,7 @@ struct ShellActions {
         }
         ComPtr<IContextMenu> context;
         const auto native=CreatePopupMenu();
-        if (native && SUCCEEDED(selectionMenu(paths,&context)) &&
+        if (native && SUCCEEDED(bindSelection(paths,BHID_SFUIObject,IID_PPV_ARGS(&context))) &&
             SUCCEEDED(context->QueryContextMenu(native,0,1,0x7fff,CMF_NORMAL))) {
             struct Candidate { int priority; Action action; };
             vector<Candidate> candidates;
@@ -296,6 +296,11 @@ struct Panel {
                 painted=GdiAlphaBlend(dc,pad+window.px(20),(y+bottom-side)/2,side,side,image,0,0,bm.bmWidth,bm.bmHeight,blend);
                 SelectObject(image,old);
                 DeleteDC(image);
+            }
+            if (row.id>=tagMenuBase && row.id<tagMenuBase+allTags) {
+                tagDot(dc,(symbol.left+symbol.right)/2,(y+bottom)/2,window.px(16),row.id-tagMenuBase);
+                if (row.checked) label(dc,{width-pad-window.px(46),y,width-pad-window.px(14),bottom},L"\uE73E",window.icons,color,DT_CENTER);
+                painted=true;
             }
             if (!painted) label(dc,symbol,row.checked?L"\uE73E":row.icon,window.icons,color,DT_CENTER);
             RECT text{pad+window.px(47),y,width-pad-window.px(22),bottom};
@@ -616,6 +621,33 @@ struct Menu {
     }
 };
 
+HRESULT sendToCompressedFolder(const vector<Path>& paths) {
+    const auto sendTo=knownFolder(FOLDERID_SendTo);
+    if (sendTo.empty()) return HRESULT_FROM_WIN32(ERROR_PATH_NOT_FOUND);
+    WIN32_FIND_DATAW entry;
+    const auto search=FindFirstFileW((sendTo/L"*.ZFSendToTarget").c_str(),&entry);
+    if (search==INVALID_HANDLE_VALUE) return HRESULT_FROM_WIN32(GetLastError());
+    FindClose(search);
+
+    ComPtr<IShellItem> item;
+    HRESULT hr=SHCreateItemFromParsingName((sendTo/entry.cFileName).c_str(),nullptr,IID_PPV_ARGS(&item));
+    if (FAILED(hr)) return hr;
+    ComPtr<IDropTarget> target;
+    hr=item->BindToHandler(nullptr,BHID_SFUIObject,IID_PPV_ARGS(&target));
+    if (FAILED(hr)) return hr;
+    ComPtr<IDataObject> data;
+    hr=bindSelection(paths,BHID_DataObject,IID_PPV_ARGS(&data));
+    if (FAILED(hr)) return hr;
+    DWORD effect=DROPEFFECT_COPY;
+    hr=target->DragEnter(data.Get(),MK_LBUTTON,{},&effect);
+    if (FAILED(hr)) return hr;
+    if (!(effect&DROPEFFECT_COPY)) {
+        target->DragLeave();
+        return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
+    }
+    return target->Drop(data.Get(),0,{},&effect);
+}
+
 void Window::shellMenu(POINT point,bool extended) {
     const auto paths=pane().selected();
     const auto directory=paths.empty()?tab().path:paths.front().parent_path();
@@ -628,7 +660,7 @@ void Window::shellMenu(POINT point,bool extended) {
         if (SUCCEEDED(hr)) hr=item->BindToHandler(nullptr,BHID_SFObject,IID_PPV_ARGS(&folder));
         if (SUCCEEDED(hr)) hr=folder->CreateViewObject(hwnd,IID_PPV_ARGS(&context));
     }
-    if (!paths.empty()) hr=selectionMenu(paths,&context);
+    if (!paths.empty()) hr=bindSelection(paths,BHID_SFUIObject,IID_PPV_ARGS(&context));
     if (FAILED(hr)) return showError(hwnd,tr(Text::ShellError)+errorText(hr));
 
     const auto native=CreatePopupMenu();

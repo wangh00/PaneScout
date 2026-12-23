@@ -19,10 +19,15 @@ Edit the matching keys in [resources/locales](../resources/locales). CMake check
 
 ## Smoke check
 
+Run the same x64 executable on Windows 10 version 1607 (14393), Enterprise LTSC 2019 (17763) and Enterprise LTSC 2021 (19044). Build with a current SDK and keep the C++ target at `NTDDI_WIN10_RS1`. Link Windows Runtime JSON through `runtimeobject.lib` so desktop APIs keep their desktop imports.
+
 1. Open two sample folders. Switch panes with Tab and verify that navigation stays independent.
 2. Put a PDF in a subfolder. Search for `ext:pdf` with Ctrl+K, then compare with Ctrl+Shift+F using the extension field.
 3. Toggle preview repeatedly while switching between a small text file and a PNG. Check the address bar, filter icons and current preview.
 4. Copy a sample file to the opposite pane and run directory comparison. Check that the matching file is reported correctly.
+5. Switch between monitors at different scales. Check the toolbar and dialogs with per-monitor DPI on 1607 and per-monitor V2 on LTSC 2019 and 2021. Open and close Preview repeatedly with animations enabled.
+6. Create a ZIP containing two files, including a Chinese filename. Check the Windows compressed-folder handler when system tar is absent and the task panel when it is present. Reopen the archive and compare the file contents.
+7. Save a workspace, restart and restore it. Repeat an indexed search after renaming a file as a standard user.
 
 ## Release process
 

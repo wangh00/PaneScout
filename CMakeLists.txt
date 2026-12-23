@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(PaneScout VERSION 0.7.2 LANGUAGES CXX RC)
+project(PaneScout VERSION 0.8.0 LANGUAGES CXX RC)
 include(resources/locales/catalog.cmake)
 add_executable(PaneScout WIN32
     src/app/language.cpp
@@ -31,11 +31,12 @@ target_compile_features(PaneScout PRIVATE cxx_std_20)
 target_include_directories(PaneScout PRIVATE src resources "${CMAKE_CURRENT_BINARY_DIR}")
 target_compile_definitions(PaneScout PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00)
 target_compile_definitions(PaneScout PRIVATE
+    "$<$<COMPILE_LANGUAGE:CXX>:NTDDI_VERSION=NTDDI_WIN10_RS1>"
     "$<$<COMPILE_LANGUAGE:RC>:PANE_VERSION_MAJOR=${PROJECT_VERSION_MAJOR}>"
     "$<$<COMPILE_LANGUAGE:RC>:PANE_VERSION_MINOR=${PROJECT_VERSION_MINOR}>"
     "$<$<COMPILE_LANGUAGE:RC>:PANE_VERSION_PATCH=${PROJECT_VERSION_PATCH}>"
 )
 target_compile_options(PaneScout PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:/utf-8;/W4;/permissive-;/EHsc;/Zc:__cplusplus>")
 set_property(TARGET PaneScout PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
-target_link_libraries(PaneScout PRIVATE comctl32 shell32 shlwapi ole32 uuid uxtheme windowscodecs windowsapp gdiplus dwmapi)
+target_link_libraries(PaneScout PRIVATE comctl32 shell32 shlwapi ole32 uuid uxtheme windowscodecs runtimeobject gdiplus dwmapi)
 install(TARGETS PaneScout RUNTIME DESTINATION .)

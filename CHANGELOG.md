@@ -1,5 +1,29 @@
 # Changelog
 
+## v0.8.0
+
+**[Download / 下载 PaneScout.exe · Windows x64](https://github.com/wangh00/PaneScout/releases/download/v0.8.0/PaneScout.exe)** · [Website / 官网](https://panescout.whyyzs.de/)
+
+### English
+
+- **Color tags** bring files and folders from different locations into one view. Right-click a selection to apply one or more of seven colors. Click a color or **All tags** in the sidebar to open items or reveal their original folders. Removing a tag leaves the file intact.
+- **Tags follow moves and renames** made in PaneScout, including items inside a renamed folder. Tags are stored locally by path. If another app moves or renames an item, tag it again at its new location.
+- **Wallpaper and transparency** are under **Settings → Appearance**. Choose one image for the entire window and adjust the sidebar, top bar and content area independently. Keep the original image in place. PaneScout saves only its path.
+- **Interface** changes include a fixed Settings button at the bottom left, a collapsible tag list with more space between rows and fonts matched to the interface language. Dragging a transparency slider no longer leaves trails.
+- **Windows 10 x64** now targets version 1607 and later, with a focus on LTSC 2019 and 2021. Older systems can use per-monitor DPI scaling, standard animation timers and Windows compressed folders when system tar is missing. Testing on 1607 and both LTSC versions is still pending.
+
+**Upgrade** — Close PaneScout, replace `PaneScout.exe` and keep the adjacent `Data` folder to retain settings, workspaces and indexes.
+
+### 中文说明
+
+- **七色标签**让分散在不同目录的文件和文件夹集中显示。右键可为多个项目同时添加一种或多种颜色。点击侧栏颜色或「所有标签」，即可打开项目或定位到原目录。移除标签会保留原文件。
+- **标签跟随移动和改名**。在 PaneScout 中移动或重命名文件夹时，里面的文件标签也会更新。标签按路径保存在本机，使用其他程序移动或改名后，需要在新位置重新打标。
+- **壁纸与透明度**可在「设置 → 外观与壁纸」中调整。一张图片铺满整个窗口，侧栏、顶栏和内容区的透明度可单独调节。程序只保存图片路径，请保留原图。
+- **界面优化**。设置按钮固定在左下角，标签列表可以折叠，行距与侧栏其他项目一致。界面字体随语言切换，修复了拖动透明度滑块时留下残影的问题。
+- **Windows 10 x64** 最低兼容目标调整为 1607，重点适配 LTSC 2019 和 2021。为旧系统调整了多屏缩放和动画计时方式。缺少系统 tar 时，可使用 Windows 自带的压缩文件夹功能创建 ZIP。1607 和这两个 LTSC 版本仍需实机验证。
+
+**升级方法** — 关闭 PaneScout，替换原目录里的 `PaneScout.exe`，保留旁边的 `Data` 文件夹即可沿用设置、工作区和索引。
+
 ## v0.7.2
 
 **[Download / 下载 PaneScout.exe · Windows x64](https://github.com/wangh00/PaneScout/releases/download/v0.7.2/PaneScout.exe)**

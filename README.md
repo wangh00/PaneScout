@@ -22,11 +22,21 @@ Open a project on the left and a delivery folder on the right. Search across fol
 .\PaneScout.exe "D:\Projects"
 ```
 
-**Windows 10 22H2 or Windows 11, x64.** PaneScout runs alongside File Explorer without an installer, account or background service.
+**Windows x64.** The minimum compatibility target is Windows 10 version 1607, with a focus on Windows 10 Enterprise LTSC 2019 (1809) and LTSC 2021 (21H2). Testing on these three releases is still pending. Windows 10 22H2 or Windows 11 is recommended. PaneScout runs alongside File Explorer without an installer, account or background service.
 
 ### Language and view
 
-Starting with v0.7.0, PaneScout follows the Windows display language. It supports Simplified Chinese, Traditional Chinese and English, and uses English for other languages. Click the gear above the sidebar or press **Ctrl+,** to switch languages immediately, show hidden items or file extensions, and change list density. The selection is saved in `Data\settings.json` beside the executable. Windows dialogs and third-party commands use their own language settings.
+Starting with v0.7.0, PaneScout follows the Windows display language. It supports Simplified Chinese, Traditional Chinese and English, and uses English for other languages. Click the gear at the bottom left or press **Ctrl+,** to switch languages immediately, show hidden items or file extensions, and change list density. The selection is saved in `Data\settings.json` beside the executable. Windows dialogs and third-party commands use their own language settings.
+
+Open **Settings → Appearance** to adjust the sidebar and top bar independently. Choose a wallpaper to cover the window with one centered, cropped image and adjust the transparency of the content area. Keep the original image in place. PaneScout stores only its path.
+
+### Color tags
+
+Right-click one or more files or folders and choose a color from **Tags**. Repeat to add another color or toggle a selected color off. Click a color or **All tags** in the sidebar to open tagged items or reveal their locations. Removing a tag leaves the file intact.
+
+PaneScout stores tags by path in `Data\settings.json` beside the executable. Moving or renaming a folder in PaneScout updates tags for its contents as well. If you move or rename items in another app, tag them again at their new paths.
+
+![Files and folders from several locations grouped under the blue tag](docs/images/tags.png)
 
 ### Folder sizes and Downloads
 
@@ -73,7 +83,7 @@ Use **Ctrl+Shift+F** to combine fields. Choose the last 1, 7 or 30 days, or ente
 - **Check a backup.** Directory comparison pairs entries by relative path and compares equal-sized files byte by byte. Review missing or changed items before copying.
 - **Review a batch.** Preview images and text, then press **F2** on a selection to review a rename plan and conflicts.
 - **Inspect disk usage.** This PC shows drive capacity immediately. Space analysis reports logical sizes as it walks the folder tree. Hard links count once per path.
-- **Pack and extract.** Create ZIP archives from the context menu. Extraction of ZIP, 7z, RAR, TAR, TAR.GZ and TGZ depends on Windows archive components and the archive itself. Use **Shift+F10** for installed shell extensions.
+- **Pack and extract.** Create ZIP archives from the context menu. On systems without `tar.exe`, Windows handles naming and progress through **Send to → Compressed (zipped) folder**. Extraction of ZIP, 7z, RAR, TAR, TAR.GZ and TGZ depends on Windows archive components and the archive itself. Use **Shift+F10** for installed shell extensions.
 
 | Folder view | Image preview |
 | --- | --- |

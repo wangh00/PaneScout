@@ -2,6 +2,16 @@
 #include "search/index.h"
 #include "operations/folder_sizes.h"
 #include <unordered_set>
+#include <map>
+
+constexpr Text tagNames[]{Text::TagRed,Text::TagOrange,Text::TagYellow,Text::TagGreen,
+                          Text::TagBlue,Text::TagPurple,Text::TagGray,Text::AllTags};
+constexpr int allTags=int(std::size(tagNames))-1;
+constexpr UINT tagMenuBase=720;
+struct PathOrder {
+    bool operator()(const Path& a,const Path& b) const {return _wcsicmp(a.c_str(),b.c_str())<0;}
+};
+using TagMap=std::map<Path,unsigned,PathOrder>;
 
 enum Command {
     NewFolder = 100, Cut, Copy, Paste, Rename, Recycle, More, Dual, Preview, Tasks,
@@ -12,7 +22,7 @@ enum Command {
     TreeToggle, TreeOpen, DriveOpen, RefreshDrives, OpenWith, ChooseApp, ShellMenu, ShellAction, FolderAction,
     CompressZip, Extract, ExtractTo, Settings, MeasureFolder, ShowTool, AddBasket, PickRoot, PickRight, ScanAgain, CancelScan, FilterReport,
     LocateItem, RemoveBasket, ClearBasket, BasketCopy, BasketMove, BasketRename,
-    SpaceUp, SpaceDrill, LocateRight
+    SpaceUp, SpaceDrill, LocateRight, ShowTag, EditTags, RemoveTag, OpenTagged, ToggleTags
 };
 
 struct Tab {
@@ -159,6 +169,7 @@ struct Transfer {
     std::atomic_size_t done = 0;
 };
 void runTransfer(HWND hwnd, Job job, std::shared_ptr<Transfer> transfer);
+const Path& systemTar();
 bool canExtract(const Path& source);
 Result extractArchive(const Job& job);
 
@@ -193,6 +204,7 @@ struct Window {
     vector<Drive> drives;
     vector<TreeItem> tree;
     bool computerExpanded=true;
+    bool tagsExpanded=true;
     int computerScroll=0, computerMaxScroll=0;
     vector<Path> pins;
     vector<Workspace> spaces;
@@ -209,6 +221,12 @@ struct Window {
     FILETIME settingsModified{};
     Tool tool=Tool::Browse;
     vector<Path> basket;
+    TagMap tags;
+    int tagFilter=allTags;
+    unsigned tagMask(const Path& path) const;
+    void tagChoices(Popup& popup,const vector<Path>& paths) const;
+    void tagMenu(POINT point);
+    void changeTags(int color,bool remove=false);
     std::shared_ptr<Analysis> report;
     vector<size_t> rowIndex;
     int reportFilter=0, reportY=0;
@@ -233,11 +251,18 @@ struct Window {
     RECT backdropLayout{};
     bool backdropHome=false;
     vector<RGBQUAD> backdropPixels;
+    Path wallpaperFile;
+    std::shared_ptr<PreviewData> wallpaper;
+    static constexpr std::array<int,3> defaultTransparency{65,75,18};
+    std::array<int,3> transparency=defaultTransparency;
+    bool setWallpaper(const Path& file);
+    void refreshBackground();
+    void paintPaper(HWND child,HDC dc,RECT area);
     vector<RGBQUAD> samples;
     void glass(HDC dc,RECT rect,Material style,float opacity=1);
     void frostBackdrop(HDC dc,RECT area);
     int frameHover=0, framePressed=0;
-    bool ticking=false;
+    bool ticking=false, frameTimerChecked=false;
     HANDLE frameTimer{}, frameWait{};
     double framePeriod=0, nextFrame=0;
     void requestFrame();

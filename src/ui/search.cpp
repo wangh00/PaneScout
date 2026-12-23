@@ -1,17 +1,20 @@
 #include "glass.h"
 #include "ids.h"
 #include <windowsx.h>
+#include <commdlg.h>
 #include <objidl.h>
 #include <gdiplus.h>
 
 namespace {
 constexpr int presets[]{0,1,7,30};
 constexpr int fields[]{ID_NAME,ID_TYPES,ID_MIN,ID_MAX,ID_DAYS};
+constexpr Text regions[]{Text::SideBar,Text::TopBar,Text::MainArea};
 
 struct DialogPanel {
     Window& owner;
     Query* query=nullptr;
     bool sizes=false;
+    bool appearance=false,styleChanged=false;
     HWND dialog{};
     DialogShade shade;
     HDC background{};
@@ -75,7 +78,15 @@ struct DialogPanel {
                 button(rows[i],box(22,top,410,top+37));
             }
             button(ID_QUERY_CLOSE,box(377,15,410,48));
-            button(ID_SIZE_PAGE,box(22,404,410,441));
+            button(ID_APPEARANCE,box(22,404,212,441));
+            button(ID_WALLPAPER,box(22,103,212,142));
+            button(ID_CLEAR_WALL,box(220,103,410,142));
+            button(ID_RESET_STYLE,box(22,342,410,380));
+            for (int i=0;i<3;++i) {
+                const int y=194+i*48;
+                button(ID_SIDE_ALPHA+i,box(110,y,346,y+34));
+                SendDlgItemMessageW(dialog,ID_SIDE_ALPHA+i,TBM_SETRANGE,FALSE,MAKELONG(0,100));
+            }
             for (int i=0;i<8;++i) {
                 const int top=86+i*39;
                 button(ID_SMART+i,box(22,top,410,top+37));
@@ -145,12 +156,27 @@ struct DialogPanel {
     }
 
     void updateSettings() {
-        SetWindowTextW(dialog,tr(sizes?Text::FolderSizes:Text::Settings));
+        const bool main=!sizes && !appearance;
+        SetWindowTextW(dialog,tr(appearance?Text::Appearance:sizes?Text::FolderSizes:Text::Settings));
         for (int id=ID_SIMPLIFIED;id<=ID_COMPACT;++id)
-            ShowWindow(GetDlgItem(dialog,id),sizes?SW_HIDE:SW_SHOWNA);
+            ShowWindow(GetDlgItem(dialog,id),main?SW_SHOWNA:SW_HIDE);
         for (int id=ID_SMART;id<=ID_CLEAR_SIZE;++id)
             ShowWindow(GetDlgItem(dialog,id),sizes?SW_SHOWNA:SW_HIDE);
-        SetDlgItemTextW(dialog,ID_SIZE_PAGE,tr(sizes?Text::BackSettings:Text::FolderSizes));
+        button(ID_SIZE_PAGE,box(main?220:22,404,410,441));
+        ShowWindow(GetDlgItem(dialog,ID_APPEARANCE),main?SW_SHOWNA:SW_HIDE);
+        for (int id=ID_WALLPAPER;id<=ID_RESET_STYLE;++id)
+            ShowWindow(GetDlgItem(dialog,id),appearance?SW_SHOWNA:SW_HIDE);
+        SetDlgItemTextW(dialog,ID_SIZE_PAGE,tr(main?Text::FolderSizes:Text::BackSettings));
+        SetDlgItemTextW(dialog,ID_APPEARANCE,tr(Text::Appearance));
+        SetDlgItemTextW(dialog,ID_WALLPAPER,tr(Text::PickWallpaper));
+        SetDlgItemTextW(dialog,ID_CLEAR_WALL,tr(Text::ClearWallpaper));
+        SetDlgItemTextW(dialog,ID_RESET_STYLE,tr(Text::Reset));
+        EnableWindow(GetDlgItem(dialog,ID_CLEAR_WALL),bool(owner.wallpaper));
+        for (int i=0;i<3;++i) {
+            SetDlgItemTextW(dialog,ID_SIDE_ALPHA+i,tr(regions[i]));
+            SendDlgItemMessageW(dialog,ID_SIDE_ALPHA+i,TBM_SETPOS,TRUE,owner.transparency[i]);
+        }
+        EnableWindow(GetDlgItem(dialog,ID_CONTENT_ALPHA),bool(owner.wallpaper));
         const Text labels[]{Text::SmartSizes,Text::AutoSizes,Text::HoverSizes,Text::ManualSizes,
                             Text::OffSizes,Text::HddSizes,Text::NetworkSizes,Text::ClearSizes};
         for (int i=0;i<8;++i) SetDlgItemTextW(dialog,ID_SMART+i,tr(labels[i]));
@@ -166,9 +192,31 @@ struct DialogPanel {
     }
 
     void choose(int id) {
+        if (id==ID_APPEARANCE) {
+            appearance=true;
+        }
         if (id==ID_SIZE_PAGE) {
-            sizes=!sizes;
+            sizes=!sizes && !appearance;
+            appearance=false;
             EnableWindow(GetDlgItem(dialog,ID_CLEAR_SIZE),TRUE);
+        }
+        if (id==ID_WALLPAPER) {
+            wchar_t path[32768]{};
+            OPENFILENAMEW picker{sizeof(picker)};
+            picker.hwndOwner=dialog;
+            picker.lpstrTitle=tr(Text::PickWallpaper);
+            picker.lpstrFile=path;
+            picker.nMaxFile=ARRAYSIZE(path);
+            picker.lpstrFilter=L"PNG, JPEG, BMP, TIFF, GIF\0*.png;*.jpg;*.jpeg;*.bmp;*.tif;*.tiff;*.gif\0";
+            picker.Flags=OFN_FILEMUSTEXIST|OFN_PATHMUSTEXIST|OFN_DONTADDTORECENT|OFN_NOCHANGEDIR;
+            if (!GetOpenFileNameW(&picker)) return;
+            if (!owner.setWallpaper(path)) return showError(dialog,tr(Text::WallpaperError));
+            styleChanged=true;
+        }
+        if (id==ID_CLEAR_WALL || id==ID_RESET_STYLE) {
+            if (id==ID_RESET_STYLE) owner.transparency=Window::defaultTransparency;
+            owner.setWallpaper({});
+            styleChanged=true;
         }
         if (id>=ID_SMART && id<=ID_SIZE_NETWORK) {
             if (id<=ID_OFF) {
@@ -198,6 +246,33 @@ struct DialogPanel {
         if (id==ID_EXTENSIONS) owner.command(Extensions);
         if (id==ID_COMPACT) owner.command(Compact);
         updateSettings();
+        if (id==ID_APPEARANCE) SetFocus(GetDlgItem(dialog,ID_WALLPAPER));
+    }
+
+    void drawSlider(const NMCUSTOMDRAW& draw) {
+        const auto track=draw.hdr.hwndFrom;
+        POINT origin{};
+        MapWindowPoints(track,dialog,&origin,1);
+        RECT thumb,box;
+        GetClientRect(track,&box);
+        SendMessageW(track,TBM_GETTHUMBRECT,0,reinterpret_cast<LPARAM>(&thumb));
+        BitBlt(draw.hdc,0,0,box.right,box.bottom,background,origin.x,origin.y,SRCCOPY);
+        const int x=(thumb.left+thumb.right)/2,y=box.bottom/2;
+        const int inset=(thumb.right-thumb.left)/2+px(2);
+        const bool enabled=IsWindowEnabled(track);
+        using namespace Gdiplus;
+        Graphics g(draw.hdc);
+        g.SetSmoothingMode(SmoothingModeAntiAlias);
+        Pen rail(Color(0x30313843),float(px(5)));
+        rail.SetLineCap(LineCapRound,LineCapRound,DashCapFlat);
+        g.DrawLine(&rail,inset,y,int(box.right)-inset,y);
+        rail.SetColor(Color(enabled?0xff28292e:0xffbabcc0));
+        if (x>inset) g.DrawLine(&rail,inset,y,x,y);
+        const int radius=px(8);
+        SolidBrush knob(Color(enabled?0xffffffff:0xfff1f1f1));
+        Pen edge(Color(GetFocus()==track?0xff45464a:0x6040444a),float(px(1)));
+        g.FillEllipse(&knob,x-radius,y-radius,2*radius,2*radius);
+        g.DrawEllipse(&edge,x-radius,y-radius,2*radius,2*radius);
     }
 
     void drawButton(const DRAWITEMSTRUCT& draw) {
@@ -232,9 +307,15 @@ struct DialogPanel {
                 const auto bytes=(draw.itemState&ODS_DISABLED)?0:folderSizes.diskBytes.load();
                 label(dc,{r.left,r.top,r.right-px(16),r.bottom},formatSize(bytes),owner.captionFont,muted,DT_RIGHT);
             }
-            if (id==ID_SIZE_PAGE) {
+            if (id==ID_SIZE_PAGE || id==ID_APPEARANCE) {
                 owner.glass(dc,r,Material::Input);
-                label(dc,{r.right-px(42),r.top,r.right-px(10),r.bottom},sizes?L"\uE76B":L"\uE76C",owner.symbolSmall,ink,DT_CENTER);
+                label(dc,{r.right-px(42),r.top,r.right-px(10),r.bottom},sizes || appearance?L"\uE76B":L"\uE76C",owner.symbolSmall,ink,DT_CENTER);
+                r.right-=px(36);
+            }
+            if (id==ID_WALLPAPER || id==ID_CLEAR_WALL || id==ID_RESET_STYLE) {
+                owner.glass(dc,r,Material::Input);
+                label(dc,r,controlText(draw.hwndItem),owner.font,draw.itemState&ODS_DISABLED?muted:ink,DT_CENTER);
+                return;
             }
             if (checked) {
                 owner.glass(dc,r,Material::Active);
@@ -254,6 +335,10 @@ struct DialogPanel {
     }
 
     void close(int code) {
+        if (styleChanged) {
+            owner.saveSettings(L"appearance");
+            styleChanged=false;
+        }
         if (!owner.animate || !visibility) {
             EndDialog(dialog,code);
             return;
@@ -320,6 +405,32 @@ INT_PTR CALLBACK panelProc(HWND dialog,UINT msg,WPARAM w,LPARAM l) {
     if (!state) return FALSE;
     auto& sheet=*state;
     switch (msg) {
+    case WM_NOTIFY: {
+        const auto& header=*reinterpret_cast<NMHDR*>(l);
+        if (header.code!=NM_CUSTOMDRAW || header.idFrom<ID_SIDE_ALPHA || header.idFrom>ID_CONTENT_ALPHA)
+            return FALSE;
+        const auto& draw=*reinterpret_cast<NMCUSTOMDRAW*>(l);
+        if (draw.dwDrawStage!=CDDS_PREPAINT) return FALSE;
+        sheet.drawSlider(draw);
+        SetWindowLongPtrW(dialog,DWLP_MSGRESULT,CDRF_SKIPDEFAULT);
+        return TRUE;
+    }
+    case WM_HSCROLL: {
+        const auto track=reinterpret_cast<HWND>(l);
+        const int index=GetDlgCtrlID(track)-ID_SIDE_ALPHA;
+        if (index<0 || index>=3) return FALSE;
+        // The native thumb's dirty rectangle is narrower than the custom circle.
+        InvalidateRect(track,nullptr,FALSE);
+        const int value=int(SendMessageW(track,TBM_GETPOS,0,0));
+        if (value==sheet.owner.transparency[index]) return TRUE;
+        sheet.owner.transparency[index]=value;
+        sheet.styleChanged=true;
+        sheet.owner.refreshBackground();
+        const int y=194+index*48;
+        const auto percent=sheet.box(347,y,401,y+34);
+        InvalidateRect(dialog,&percent,FALSE);
+        return TRUE;
+    }
     case WM_TIMER:
         if (w!=1) return FALSE;
         sheet.animate();
@@ -335,7 +446,7 @@ INT_PTR CALLBACK panelProc(HWND dialog,UINT msg,WPARAM w,LPARAM l) {
         BitBlt(dc,r.left,r.top,r.right-r.left,r.bottom-r.top,sheet.background,r.left,r.top,SRCCOPY);
         if (!sheet.query) {
             SetBkMode(dc,TRANSPARENT);
-            label(dc,sheet.box(26,15,360,45),tr(sheet.sizes?Text::FolderSizes:Text::Settings),sheet.owner.titleFont,ink);
+            label(dc,sheet.box(26,15,360,45),controlText(dialog),sheet.owner.titleFont,ink);
             if (sheet.sizes) {
                 const auto mode=sheet.owner.sizeMode;
                 const auto hint=mode==SizeMode::Smart && !sheet.owner.sizeHdd?Text::SmartInfo:Text::ModeInfo;
@@ -343,7 +454,19 @@ INT_PTR CALLBACK panelProc(HWND dialog,UINT msg,WPARAM w,LPARAM l) {
                     tr(mode==SizeMode::Manual?Text::ManualInfo:hint),sheet.owner.captionFont,muted);
             }
         }
-        if (!sheet.query && !sheet.sizes) {
+        if (sheet.appearance) {
+            const auto& window=sheet.owner;
+            label(dc,sheet.box(28,51,394,74),tr(Text::Wallpaper),window.captionFont,muted);
+            label(dc,sheet.box(28,73,401,99),window.wallpaper?window.wallpaperFile.filename().wstring():tr(Text::NoWallpaper),window.font,ink);
+            label(dc,sheet.box(28,158,404,188),tr(Text::Transparency),window.captionFont,muted);
+            for (int i=0;i<3;++i) {
+                const int y=194+i*48;
+                const auto color=i==2 && !window.wallpaper?muted:ink;
+                label(dc,sheet.box(29,y,108,y+34),tr(regions[i]),window.font,color);
+                label(dc,sheet.box(347,y,401,y+34),to_wstring(window.transparency[i])+L"%",window.font,color,DT_RIGHT);
+            }
+        }
+        if (!sheet.query && !sheet.sizes && !sheet.appearance) {
             label(dc,sheet.box(29,53,410,83),tr(Text::Language),sheet.owner.captionFont,muted);
             label(dc,sheet.box(29,245,410,277),tr(Text::View),sheet.owner.captionFont,muted);
         }

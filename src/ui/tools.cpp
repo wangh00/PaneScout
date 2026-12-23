@@ -5,7 +5,7 @@
 #include <unordered_map>
 
 namespace {
-constexpr Text titles[]{Text::App,Text::Basket,Text::Compare,Text::Space,Text::Computer};
+constexpr Text titles[]{Text::App,Text::Basket,Text::Compare,Text::Space,Text::Computer,Text::Tags};
 constexpr Text differences[]{Text::Equal,Text::LeftOnly,Text::RightOnly,Text::ContentDiff,Text::TypeDiff,Text::Unreadable};
 constexpr Text columns[][4]{
     {},{Text::Name,Text::Type,Text::Size,Text::ParentFolder},
@@ -139,6 +139,10 @@ void Window::beginReport(Path root,Path right) {
     report->root=std::move(root);
     report->right=std::move(right);
     report->hidden=hidden;
+    if (tool==Tool::Tags) {
+        for (const auto& [path,mask]:tags)
+            if (tagFilter==allTags || (mask&(1u<<tagFilter))) report->rows.push_back({path});
+    }
     if (tool==Tool::Basket) {
         report->rows.reserve(basket.size());
         for (const auto& path:basket) report->rows.push_back({path});
@@ -248,6 +252,7 @@ void Window::layoutTool() {
         return;
     }
     reportY=px(tool==Tool::Space?304:tool==Tool::Basket?152:198);
+    if (tool==Tool::Tags) reportY=px(132);
     const int width=content.right-content.left-px(32);
     MoveWindow(results,content.left+px(16),reportY,width,content.bottom-reportY,TRUE);
     const int available=width-px(20);
@@ -256,7 +261,7 @@ void Window::layoutTool() {
     const int sizes[]{available-last-px(202),px(98),px(104),last};
     for (int i=0;i<4;++i) {
         LVCOLUMNW col{LVCF_TEXT|LVCF_WIDTH};
-        col.pszText=const_cast<LPWSTR>(tr(columns[int(tool)][i]));
+        col.pszText=const_cast<LPWSTR>(tr(columns[int(tool==Tool::Tags?Tool::Basket:tool)][i]));
         col.cx=sizes[i];
         ListView_SetColumn(results,i,&col);
     }
@@ -270,18 +275,22 @@ void Window::drawTool(HDC dc) {
     glass(dc,{left,px(10),left+px(116),px(48)},Material::Glass);
     button(dc,{left,px(10),left+px(116),px(48)},ShowTool,active,0,L"\uE72B",tr(Text::BackToFiles));
     const int edge=content.right-px(142);
-    label(dc,{left+px(130),0,edge-px(116),px(58)},tr(titles[int(tool)]),titleFont,ink);
+    const bool tagged=tool==Tool::Tags;
+    const bool collection=tagged || tool==Tool::Basket;
+    const bool colored=tagged && tagFilter!=allTags;
+    if (colored) tagDot(dc,left+px(140),px(29),px(18),tagFilter);
+    label(dc,{left+px(colored?158:130),0,edge-px(116),px(58)},tr(tagged?tagNames[tagFilter]:titles[int(tool)]),titleFont,ink);
     if (tool==Tool::Computer) {
         button(dc,{edge-px(108),px(10),edge,px(48)},RefreshDrives,active,0,L"\uE72C",tr(Text::Refresh));
         return drawComputer(dc);
     }
     const auto& job=*report;
     const auto selected=ListView_GetSelectedCount(results);
-    const auto scanLabel=tool==Tool::Basket?tr(Text::Refresh):tr(Text::Rescan);
+    const auto scanLabel=collection?tr(Text::Refresh):tr(Text::Rescan);
     button(dc,{edge-px(108),px(10),edge,px(48)},scanning?CancelScan:ScanAgain,active,0,
            scanning?L"\uE711":L"\uE72C",scanning?tr(Text::Stop):scanLabel);
     int y=px(66);
-    if (tool!=Tool::Basket) {
+    if (!collection) {
         const bool compare=tool==Tool::Compare;
         const int mid=left+width/2;
         const int pathEnd=compare?mid-px(4):right;
@@ -296,6 +305,12 @@ void Window::drawTool(HDC dc) {
         x+=px(size+8);
     };
     const bool ready=!scanning && !job.cancelled && job.issue.empty();
+    if (tagged) {
+        action(OpenTagged,tr(Text::Open),82,selected==1);
+        action(LocateItem,tr(Text::Reveal),148,selected==1);
+        action(EditTags,tr(Text::EditTags),110,selected);
+        action(RemoveTag,tr(colored?Text::RemoveTag:Text::ClearTags),118,selected);
+    }
     if (tool==Tool::Basket) {
         action(BasketCopy,tr(Text::CopyTo),94,selected);
         action(BasketMove,tr(Text::MoveTo),94,selected);
@@ -334,6 +349,7 @@ void Window::drawTool(HDC dc) {
     if (!scanning && job.cancelled) status=tr(Text::ScanStopped);
     if (!scanning && !job.cancelled && !job.issue.empty()) status=job.issue;
     if (ready) {
+        if (tagged && rowIndex.empty()) status=tr(Text::TagsEmpty);
         if (tool==Tool::Basket) status=basket.empty()?tr(Text::BasketEmpty):
             tr(Text::Total)+to_wstring(basket.size())+tr(Text::BasketSummary);
         if (tool==Tool::Compare) status=to_wstring(job.differences)+tr(Text::DiffCount)+
@@ -410,8 +426,14 @@ LRESULT Window::toolNotify(NMHDR* header) {
         return result;
     }
     if (header->code==LVN_ITEMCHANGED || header->code==LVN_ODSTATECHANGED) InvalidateRect(hwnd,nullptr,FALSE);
+    if (tool==Tool::Tags && header->code==NM_RCLICK) {
+        auto point=reinterpret_cast<NMITEMACTIVATE*>(header)->ptAction;
+        ClientToScreen(results,&point);
+        tagMenu(point);
+        return 0;
+    }
     if (header->code==NM_DBLCLK && reinterpret_cast<NMITEMACTIVATE*>(header)->iItem>=0)
-        toolCommand(tool==Tool::Space?SpaceDrill:LocateItem,0);
+        toolCommand(tool==Tool::Tags?OpenTagged:tool==Tool::Space?SpaceDrill:LocateItem,0);
     if (header->code!=LVN_GETDISPINFOW) return 0;
     auto& item=reinterpret_cast<NMLVDISPINFOW*>(header)->item;
     const auto& row=report->rows[rowIndex[item.iItem]];
@@ -421,6 +443,7 @@ LRESULT Window::toolNotify(NMHDR* header) {
     wstring value;
     const bool waiting=row.state==SizeState::Pending;
     const bool measuring=row.state==SizeState::Counting;
+    const bool collection=tool==Tool::Basket || tool==Tool::Tags;
     switch (item.iSubItem) {
     case 0:
         value=tool==Tool::Compare?path.lexically_relative(row.path.empty()?report->right:report->root).wstring():
@@ -428,7 +451,7 @@ LRESULT Window::toolNotify(NMHDR* header) {
         break;
     case 1:
         if (tool==Tool::Compare) value=tr(differences[int(row.difference)]);
-        if (tool==Tool::Basket) value=row.difference==Difference::Unreadable?tr(Text::Unavailable):row.directory()?tr(Text::Folder):tr(Text::File);
+        if (collection) value=row.difference==Difference::Unreadable?tr(Text::Unavailable):row.directory()?tr(Text::Folder):tr(Text::File);
         if (tool==Tool::Space) {
             value=to_wstring(row.count);
             if (waiting) value=tr(Text::Pending);
@@ -437,13 +460,14 @@ LRESULT Window::toolNotify(NMHDR* header) {
         }
         break;
     case 2:
-        if (row.path.empty() || (tool==Tool::Basket && row.difference==Difference::Unreadable)) break;
+        if (row.path.empty() || (collection && row.difference==Difference::Unreadable)) break;
+        if (tool==Tool::Tags && row.directory()) break;
         if (tool==Tool::Space && row.state!=SizeState::Complete) break;
         value=row.directory() && tool!=Tool::Space?tr(Text::Folder):formatSize(row.size);
         break;
     case 3:
         if (tool==Tool::Space) value=waiting || (measuring && !row.size)?L"—":percent(row.size,report->total);
-        if (tool==Tool::Basket) value=path.parent_path().wstring();
+        if (collection) value=path.parent_path().wstring();
         if (tool==Tool::Compare && !row.other.empty()) {
             const bool dir=row.difference==Difference::Type?!row.directory():row.directory();
             value=dir?tr(Text::Folder):formatSize(row.second);
@@ -474,29 +498,61 @@ void Window::addBasket(const vector<Path>& paths) {
 }
 
 void Window::updateBasket(const Changes& changes,bool reverse) {
-    if (basket.empty()) return;
+    if (changes.empty() || (basket.empty() && tags.empty())) return;
     std::unordered_map<wstring,Path> moved;
     for (const auto& change:changes) {
         const auto& from=reverse?change.after:change.before;
         moved.emplace(lower(from.native()),reverse?change.before:change.after);
     }
-    for (auto& path:basket) {
+    const auto relocate=[&](Path& path) {
         Path parent=path;
         while (parent.has_relative_path()) {
             const auto found=moved.find(lower(parent.native()));
             if (found!=moved.end()) {
+                if (found->second.empty()) {
+                    path.clear();
+                    return true;
+                }
                 path=parent==path?found->second:found->second/path.lexically_relative(parent);
-                break;
+                return true;
             }
             parent=parent.parent_path();
         }
+        return false;
+    };
+    if (!tags.empty()) {
+        TagMap updated;
+        bool changed=false;
+        for (const auto& [path,mask]:tags) {
+            auto next=path;
+            changed|=relocate(next);
+            if (!next.empty()) updated[std::move(next)]|=mask;
+        }
+        if (changed) {
+            tags=std::move(updated);
+            saveSettings(L"tags");
+            if (tool==Tool::Tags) beginReport(tab().path);
+        }
     }
+    if (changes.front().after.empty()) return;
+    for (auto& path:basket) relocate(path);
     std::unordered_set<wstring> seen;
     std::erase_if(basket,[&](const Path& path){return !seen.insert(lower(path.native())).second;});
     if (tool==Tool::Basket) beginReport(tab().path);
 }
 
 void Window::toolCommand(Command action,int index) {
+    if (action==ShowTag) {
+        tagFilter=index;
+        if (tool==Tool::Tags) return beginReport(tab().path);
+        return showTool(Tool::Tags);
+    }
+    if (action==RemoveTag) return changeTags(tagFilter,true);
+    if (action==EditTags) {
+        POINT point;
+        GetCursorPos(&point);
+        return tagMenu(point);
+    }
     if (action==ShowTool) return showTool(Tool(index));
     if (action==AddBasket) return addBasket(pane().selected());
     if (action==PickRoot || action==PickRight) {
@@ -526,6 +582,22 @@ void Window::toolCommand(Command action,int index) {
     }
     auto paths=toolSelection(action==LocateRight);
     if (paths.empty()) return;
+    if (action==OpenTagged) {
+        const auto& path=paths.front();
+        const auto flags=GetFileAttributesW(path.c_str());
+        if (flags==INVALID_FILE_ATTRIBUTES) return showError(hwnd,errorText(GetLastError()));
+        if (flags&FILE_ATTRIBUTE_DIRECTORY) {
+            showTool(Tool::Browse);
+            return navigate(path);
+        }
+        SHELLEXECUTEINFOW info{sizeof(info)};
+        info.hwnd=hwnd;
+        info.lpFile=path.c_str();
+        info.nShow=SW_SHOWNORMAL;
+        info.fMask=SEE_MASK_FLAG_NO_UI;
+        if (!ShellExecuteExW(&info)) showError(hwnd,errorText(GetLastError()));
+        return;
+    }
     if (action==SpaceDrill && report->rows[rowIndex[ListView_GetNextItem(results,-1,LVNI_SELECTED)]].directory())
         return beginReport(paths.front());
     if (action==LocateItem || action==LocateRight || action==SpaceDrill) {

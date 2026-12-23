@@ -180,20 +180,22 @@ void Window::insertBranches() {
 void Window::drawSidebar(HDC dc) {
     const int step=px(34), height=px(32), gap=px(10), right=sidebar.right-px(8);
     const int quick=px(39);
+    const RECT view{0,0,sidebar.right,sidebar.bottom-px(52)};
     const int computer=quick+step*(1+int(pins.size()))+gap;
     const int count=computerExpanded?int(tree.size()):0;
     const float progress=foldFrom+(float(opening)-foldFrom)*treeMotion.value;
     const int folded=treeMotion.duration?foldCount:0;
-    const int extent=std::min(folded*step,int(sidebar.bottom));
+    const int extent=std::min(folded*step,int(view.bottom));
     const int shown=int(progress*extent);
     const int hiddenHeight=folded*step-shown;
     const int foldTop=computer+(foldIndex+2)*step;
-    const int tools=computer+(1+count)*step+gap+height-hiddenHeight;
+    const int tagsTop=computer+(1+count)*step+gap+height-hiddenHeight;
+    const int tools=tagsTop+(tagsExpanded?(allTags+1)*step:0)+gap+height;
     const int workspaces=tools+3*step+gap+height;
-    maxScroll=std::max(0,workspaces+(1+int(spaces.size()))*step+gap-int(sidebar.bottom));
+    maxScroll=std::max(0,workspaces+(1+int(spaces.size()))*step+gap-int(view.bottom));
     scroll=std::min(scroll,maxScroll);
     const int begin=std::max(0,(scroll-computer-step)/step);
-    const int end=std::min(count,(scroll+int(sidebar.bottom)-computer+hiddenHeight)/step);
+    const int end=std::min(count,(scroll+int(view.bottom)-computer+hiddenHeight)/step);
     const auto treeY=[&](int i) {
         return computer+(1+i)*step-(i>foldIndex+folded?hiddenHeight:0);
     };
@@ -204,10 +206,11 @@ void Window::drawSidebar(HDC dc) {
     };
     const int saved=SaveDC(dc);
     const auto first=hits.size();
-    IntersectClipRect(dc,0,0,sidebar.right,sidebar.bottom);
+    IntersectClipRect(dc,0,0,sidebar.right,view.bottom);
     int selected=-1;
     if (tool==Tool::Computer) selected=computer;
-    if (tool!=Tool::Computer && tool!=Tool::Browse) selected=tools+(int(tool)-1)*step;
+    if (tool==Tool::Tags && tagsExpanded) selected=tagsTop+tagFilter*step;
+    if (tool>=Tool::Basket && tool<=Tool::Space) selected=tools+(int(tool)-1)*step;
     if (tool==Tool::Browse) {
         const auto current=[&](const Path& path) {return !_wcsicmp(path.c_str(),tab().path.c_str());};
         if (current(places[0].path)) selected=quick;
@@ -243,13 +246,15 @@ void Window::drawSidebar(HDC dc) {
         if (y+height<=0 || y>=sidebar.bottom) return;
         button(dc,{left,y,right,y+height},cmd,active,index,icon,name,top==selected);
     };
-    const auto arrow=[&](int top,int left,int index,bool expanded) {
+    const auto arrow=[&](int top,int left,int index,bool expanded,Command command=TreeToggle) {
         const int y=top-scroll;
         if (y+height<=0 || y>=sidebar.bottom) return;
         RECT box{left-px(20),y,left,y+height};
         const bool hot=hover==int(hits.size());
-        hits.push_back({box,TreeToggle,active,index,true});
-        const float amount=index==foldIndex?progress:float(expanded);
+        auto target=box;
+        if (command==ToggleTags) target.left=gap;
+        hits.push_back({target,command,active,index,true});
+        const float amount=command==TreeToggle && index==foldIndex?progress:float(expanded);
         Gdiplus::Graphics g(dc);
         g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
         g.TranslateTransform((box.left+box.right)*.5f,(box.top+box.bottom)*.5f);
@@ -261,7 +266,6 @@ void Window::drawSidebar(HDC dc) {
         g.DrawLines(&pen,shape,3);
     };
     group(quick,tr(Text::QuickAccess));
-    button(dc,{right-px(32),px(6)-scroll,right,px(38)-scroll},Settings,active,0,L"\uE713",L"");
     row(quick,Place,0,places[0].icon,tr(places[0].name),gap);
     for (int i=0;i<int(pins.size());++i) {
         const auto& path=pins[i];
@@ -297,6 +301,12 @@ void Window::drawSidebar(HDC dc) {
         row(top,TreeOpen,i,L"\uE8B7",item.path.filename().native(),left);
     }
 
+    group(tagsTop,tr(Text::Tags));
+    arrow(tagsTop-height,right-px(4),0,tagsExpanded,ToggleTags);
+    if (tagsExpanded) {
+        for (int i=0;i<=allTags;++i)
+            row(tagsTop+i*step,ShowTag,i,L"\uE8EC",tr(tagNames[i]),gap);
+    }
     group(tools,tr(Text::Tools));
     row(tools,ShowTool,int(Tool::Basket),L"\uE7BF",basket.empty()?tr(Text::Basket):tr(Text::BasketCount)+to_wstring(basket.size()),gap);
     row(tools+step,ShowTool,int(Tool::Compare),L"\uE8AB",tr(Text::Compare),gap);
@@ -305,13 +315,15 @@ void Window::drawSidebar(HDC dc) {
     for (int i=0;i<int(spaces.size());++i)
         row(workspaces+step*i,LoadSpace,i,L"\uE8B7",spaces[i].name,gap);
     row(workspaces+step*int(spaces.size()),SaveSpace,0,L"\uE74E",tr(Text::SaveWorkspace),gap);
-    for (size_t n=first;n<hits.size();++n) IntersectRect(&hits[n].rect,&hits[n].rect,&sidebar);
+    for (size_t n=first;n<hits.size();++n) IntersectRect(&hits[n].rect,&hits[n].rect,&view);
     if (maxScroll>0) {
-        const int length=MulDiv(sidebar.bottom,sidebar.bottom,sidebar.bottom+maxScroll);
-        const int top=MulDiv(scroll,sidebar.bottom-length,maxScroll);
+        const int length=MulDiv(view.bottom,view.bottom,view.bottom+maxScroll);
+        const int top=MulDiv(scroll,view.bottom-length,maxScroll);
         fill(dc,{sidebar.right-px(4),top,sidebar.right-px(1),top+length},RGB(192,192,192));
     }
     RestoreDC(dc,saved);
+    fill(dc,{px(16),view.bottom,sidebar.right-px(16),view.bottom+1},line);
+    button(dc,{gap,view.bottom+px(8),right,sidebar.bottom-px(8)},Settings,active,0,L"\uE713",tr(Text::Settings));
 }
 
 void Window::drawComputer(HDC dc) {

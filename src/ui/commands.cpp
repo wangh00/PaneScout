@@ -74,6 +74,50 @@ static void clipboard(HWND owner,Command action,const vector<Path>& sources) {
     CloseClipboard();
 }
 
+unsigned Window::tagMask(const Path& path) const {
+    const auto item=tags.find(path);
+    return item==tags.end()?0:item->second;
+}
+
+void Window::tagChoices(Popup& popup,const vector<Path>& paths) const {
+    unsigned common=(1u<<allTags)-1, present=0;
+    for (const auto& path:paths) {
+        const auto mask=tagMask(path);
+        common&=mask;
+        present|=mask;
+    }
+    for (int i=0;i<allTags;++i)
+        popup.add(tagMenuBase+i,tr(tagNames[i]),L"",L"",common&(1u<<i));
+    if (present) {
+        popup.divider();
+        popup.add(tagMenuBase+allTags,tr(Text::ClearTags),L"\uE711");
+    }
+}
+
+void Window::tagMenu(POINT point) {
+    const auto paths=toolSelection(false);
+    if (paths.empty()) return;
+    Popup popup;
+    tagChoices(popup,paths);
+    openMenu(std::move(popup),point,EditTags);
+}
+
+void Window::changeTags(int color,bool remove) {
+    const auto paths=tool==Tool::Tags?toolSelection(false):pane().selected();
+    if (paths.empty()) return;
+    const unsigned bit=1u<<color;
+    const bool clear=remove || std::ranges::all_of(paths,[&](const Path& path){return tagMask(path)&bit;});
+    for (const auto& path:paths) {
+        const auto mask=tagMask(path);
+        const auto next=color==allTags?0u:clear?mask&~bit:mask|bit;
+        if (next) tags[path]=next;
+        if (!next) tags.erase(path);
+    }
+    saveSettings(L"tags");
+    if (tool==Tool::Tags) return beginReport(tab().path);
+    for (auto& p:panes) InvalidateRect(p.list,nullptr,FALSE);
+}
+
 void Window::menu(POINT point,bool context) {
     if (context && GetKeyState(VK_SHIFT)<0) return shellMenu(point,true);
     Popup popup;
@@ -89,6 +133,7 @@ void Window::menu(POINT point,bool context) {
         }
         popup.add(Preview,tr(Text::QuickPreview),L"\uE8A1",L"Space",preview);
         popup.add(Reveal,tr(Text::Reveal),L"\uE838");
+        tagChoices(popup.group(tr(Text::Tags),L"\uE8EC"),pane().selected());
         const auto& first=*pane().visible[ListView_GetNextItem(pane().list,-1,LVNI_SELECTED)];
         if (first.directory() && !tab().searching() && sizeMode!=SizeMode::Off) {
             const bool known=folderSizes.get(first.path(),hidden).measured!=0;
@@ -164,6 +209,8 @@ void Window::chooseMenu(Command source,int result,POINT point) {
         if (result==202) return navigate(tab().path);
         return command(Fast,result-1);
     }
+    if (result>=int(tagMenuBase) && result<=int(tagMenuBase)+allTags)
+        return changeTags(result-tagMenuBase);
     if (result==ShellMenu) return shellMenu(point,false);
     if (result>=10000) return workspace(RemoveSpace,result-10000);
     if (result>=1000) return workspace(LoadSpace,result-1000);
@@ -199,6 +246,13 @@ void Window::command(Command action,int index) {
         return navigate(id<places.size()?places[id].path:pins[id-places.size()]);
     }
     if (action==TreeToggle) return toggleBranch(index);
+    if (action==ToggleTags) {
+        tagsExpanded=!tagsExpanded;
+        hits.clear();
+        previousHover=hover=-1;
+        InvalidateRect(hwnd,&sidebar,FALSE);
+        return;
+    }
     if (action==RefreshDrives) return refreshDrives();
     if (action==Settings) return settings();
     if (action==Hidden) {
@@ -435,6 +489,11 @@ void Window::command(Command action,int index) {
         }
         if (action==Reveal) return navigate(first.parent_path(),false,first);
         if (action==CompressZip) {
+            if (systemTar().empty()) {
+                const auto hr=sendToCompressedFolder(paths);
+                if (FAILED(hr) && hr!=HRESULT_FROM_WIN32(ERROR_CANCELLED)) showError(hwnd,errorText(hr));
+                return;
+            }
             const bool folder=p.visible[ListView_GetNextItem(p.list,-1,LVNI_SELECTED)]->directory();
             const auto name=folder?first.filename():first.stem();
             const auto target=first.parent_path()/(paths.size()==1?name.native()+L".zip":tr(Text::ZipName));
@@ -498,7 +557,8 @@ bool Window::key(MSG& msg) {
     if (tool!=Tool::Browse) {
         if (key==VK_ESCAPE) {showTool(Tool::Browse);return true;}
         if (key==VK_F5) {command(ScanAgain);return true;}
-        if (key==VK_RETURN) {command(tool==Tool::Space?SpaceDrill:LocateItem);return true;}
+        if (key==VK_RETURN) {command(tool==Tool::Tags?OpenTagged:tool==Tool::Space?SpaceDrill:LocateItem);return true;}
+        if (key==VK_DELETE && tool==Tool::Tags) {command(RemoveTag);return true;}
         if (key==VK_DELETE && tool==Tool::Basket) {command(RemoveBasket);return true;}
         if (key==VK_F2 && tool==Tool::Basket) {command(BasketRename);return true;}
         if (ctrl && key=='A') {

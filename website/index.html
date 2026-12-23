@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title data-en="PaneScout — A lightweight dual-pane file manager for Windows">PaneScout — 轻量双栏 Windows 文件管理器</title>
-  <meta name="description" content="PaneScout 是一款轻量便携的 Windows 双栏文件管理器，支持本地索引搜索、快速预览和目录对比。A portable Windows file manager with indexed search, previews and two independent panes.">
+  <meta name="description" content="PaneScout 是一款轻量便携的 Windows 双栏文件管理器，支持七色标签、本地索引搜索、快速预览和自定义壁纸。A portable dual-pane Windows file manager with color tags, indexed search, previews and custom wallpaper.">
   <link rel="icon" href="PaneScout.ico">
   <link rel="stylesheet" href="style.css">
   <script src="site.js" defer></script>
@@ -22,6 +22,7 @@
     <symbol id="moon" viewBox="0 0 24 24"><path d="M21 14A9.2 9.2 0 0 1 10 3a9.2 9.2 0 1 0 11 11Z"/></symbol>
     <symbol id="sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4.2"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></symbol>
     <symbol id="panes" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="M12 4v16"/></symbol>
+    <symbol id="tag" viewBox="0 0 24 24"><path d="M3 4a1 1 0 0 1 1-1h8l9 9-9 9-9-9Z"/><circle cx="8" cy="8" r="1.5"/></symbol>
     <symbol id="find" viewBox="0 0 24 24"><circle cx="10" cy="10" r="7.5"/><path d="m16 16 5 5"/></symbol>
     <symbol id="preview" viewBox="0 0 24 24"><path d="M1.5 12S5 4.5 12 4.5 22.5 12 22.5 12 19 19.5 12 19.5 1.5 12 1.5 12Z"/><circle cx="12" cy="12" r="3.3"/></symbol>
     <symbol id="computer" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M12 17v4m-4 0h8"/></symbol>
@@ -68,12 +69,14 @@
         </button>
         <div class="tabs glass" role="group" aria-label="界面预览" data-label="Screenshots">
           <button data-shot="dual-pane" aria-pressed="true"><svg><use href="#panes"/></svg><span data-en="Dual pane">双栏浏览</span></button>
+          <button data-shot="tags" aria-pressed="false"><svg><use href="#tag"/></svg><span data-en="Color tags">颜色标签</span></button>
           <button data-shot="search" aria-pressed="false"><svg><use href="#find"/></svg><span data-en="Search">极速搜索</span></button>
           <button data-shot="preview" aria-pressed="false"><svg><use href="#preview"/></svg><span data-en="Preview">快速预览</span></button>
           <button data-shot="home" aria-pressed="false"><svg><use href="#computer"/></svg><span data-en="Single pane">单栏浏览</span></button>
         </div>
         <div class="descriptions" aria-live="polite">
           <p data-en="Open two folders side by side. Press Ctrl + Shift + C to copy selected files across.">左右各打开一个目录，按 Ctrl + Shift + C 将选中的文件复制到对侧。</p>
+          <p hidden data-en="Tag files and folders in different locations with the same color. Click that color in the sidebar to see them together.">给不同目录里的文件和文件夹打上同一种颜色，点击侧栏颜色就能集中查看。</p>
           <p hidden data-en="Press Ctrl + K to search indexed names as you type. Narrow results by extension, size or date.">按 Ctrl + K 边输入边查找文件，按扩展名、大小或日期缩小范围。</p>
           <p hidden data-en="Select an image or text file and press Space to preview it while you browse.">选中图片或文本，按空格键预览。切换文件时，预览随之更新。</p>
           <p hidden data-en="Use a single pane for a wider view. Press Ctrl + F to filter the current list.">单栏模式下留出更多空间查看文件名，按 Ctrl + F 筛选当前列表。</p>
@@ -96,11 +99,20 @@
       <div>
         <details open>
           <summary data-en="How do I get started?">下载后怎么用？</summary>
-          <p data-en="Save PaneScout.exe to its own writable folder and double-click it. No installation or account is required. Supports Windows 10 22H2 and Windows 11 on x64.">将 PaneScout.exe 放进单独的可写文件夹，双击运行。无需安装或登录，支持 Windows 10 22H2 和 Windows 11 x64。</p>
+          <p data-en="Save PaneScout.exe to its own writable folder and double-click it. No installation or account is required. Windows 10 22H2 or Windows 11 on x64 is recommended. We target Windows 10 1607 and later, including LTSC 2019 and 2021. Testing on these older releases is pending.">将 PaneScout.exe 放进单独的可写文件夹，双击运行，无需安装或登录。推荐 Windows 10 22H2 或 Windows 11 x64。最低兼容目标为 Windows 10 1607 x64，重点适配 LTSC 2019 和 2021，这三个版本仍需实机验证。</p>
         </details>
         <details>
-          <summary data-en="How do I keep my settings when updating?">升级时如何保留设置和索引？</summary>
-          <p data-en="Close PaneScout and replace just PaneScout.exe. Leave the Data folder next to it in place to keep your settings, workspaces and indexes.">关闭程序，只替换原目录里的 PaneScout.exe。保留旁边的 Data 文件夹，就能继续使用原来的设置、工作区和搜索索引。</p>
+          <summary data-en="Can I give one file several colors?">一个文件能打多个颜色标签吗？</summary>
+          <p data-en="Yes. Right-click one or more items, choose Tags and pick a color. Repeat to add more colors. Pick a checked color again to remove it. Tags follow moves and renames made in PaneScout. If you move a file in another app, tag it again at its new path.">可以。选中一个或多个项目，右键打开「标签」，每次选一种颜色。再次点击已勾选的颜色就能移除它。在 PaneScout 里移动或改名时标签会跟随，在其他应用里移动后需要重新打标。</p>
+        </details>
+        <details>
+          <summary data-en="How do I change the wallpaper and transparency?">壁纸和透明度在哪里调？</summary>
+          <p data-en="Open Settings at the bottom left and choose Appearance. Adjust the sidebar and top bar separately. Choose a wallpaper to cover the window and adjust the content area too. Keep the original image in place.">点击左下角「设置」，打开「外观与壁纸」，分别调整侧栏和顶栏的透明度。选择图片后，壁纸会铺满整个窗口，内容区也能单独调节。请保留原图。</p>
+          <img class="appearance" src="appearance.png" loading="lazy" width="432" height="512" alt="PaneScout">
+        </details>
+        <details>
+          <summary data-en="How do I keep my tags and settings when updating?">升级时如何保留标签、设置和索引？</summary>
+          <p data-en="Close PaneScout and replace just PaneScout.exe. Keep the Data folder beside it to retain your tags, settings, workspaces and indexes.">关闭程序，只替换原目录里的 PaneScout.exe。保留旁边的 Data 文件夹，就能继续使用原来的标签、设置、工作区和搜索索引。</p>
         </details>
         <details>
           <summary data-en="How do I find out what's taking up space?">怎么找出占用空间的文件夹？</summary>

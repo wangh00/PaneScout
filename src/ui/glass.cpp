@@ -3,6 +3,7 @@
 #include <objidl.h>
 #include <gdiplus.h>
 #include <cmath>
+#include <bit>
 #include <chrono>
 #include <uxtheme.h>
 
@@ -89,6 +90,11 @@ RECT centerDialog(HWND dialog,int width,int height) {
 void DialogShade::open(HWND dialog,float opacity) {
     owner=GetWindow(dialog,GW_OWNER);
     if (!(GetWindowLongPtrW(dialog,GWL_EXSTYLE)&WS_EX_LAYERED)) {
+        const auto window=reinterpret_cast<Window*>(GetWindowLongPtrW(owner,GWLP_USERDATA));
+        EnumChildWindows(dialog,[](HWND control,LPARAM font) -> BOOL {
+            SendMessageW(control,WM_SETFONT,font,FALSE);
+            return TRUE;
+        },reinterpret_cast<LPARAM>(window->font));
         RECT bounds;
         GetWindowRect(dialog,&bounds);
         centerDialog(dialog,bounds.right-bounds.left,bounds.bottom-bounds.top);
@@ -255,7 +261,8 @@ void Window::glass(HDC dc,RECT rect,Material style,float opacity) {
             return;
         }
         if (panelLayer) {
-            SolidBrush paper(Color(tool==Tool::Computer?0xfff4f5f6:0xffffffff));
+            const BYTE alpha=wallpaper?BYTE(255-transparency[2]*115/100):255;
+            SolidBrush paper(Color(alpha,tool==Tool::Computer?244:255,tool==Tool::Computer?245:255,tool==Tool::Computer?246:255));
             Pen shade(Color(0x18000000),2.f);
             Pen highlight(Color(0xdbffffff),1.f);
             g.DrawPath(&shade,&path);
@@ -475,6 +482,16 @@ static void drawSymbol(HDC dc,RECT box,Command cmd,int index,COLORREF color,int 
     g.DrawArc(&pen,6,1,13,13,270,90);
 }
 
+void tagDot(HDC dc,int x,int y,int diameter,int color) {
+    constexpr DWORD colors[]{0xffea423a,0xfffa8b17,0xffefbf17,0xff39b955,0xff2284ed,0xffab58d2,0xff8b8d94};
+    Graphics g(dc);
+    g.SetSmoothingMode(SmoothingModeAntiAlias);
+    SolidBrush brush{Color(colors[color])};
+    Pen rim(Color(0xeaffffff),1.2f);
+    g.FillEllipse(&brush,x-diameter/2,y-diameter/2,diameter,diameter);
+    g.DrawEllipse(&rim,x-diameter/2,y-diameter/2,diameter,diameter);
+}
+
 void Window::button(HDC dc,RECT r,Command cmd,int side,int index,const wstring& icon,
                     const wstring& name,bool selected,bool enabled) {
     const int id=int(hits.size());
@@ -487,11 +504,11 @@ void Window::button(HDC dc,RECT r,Command cmd,int side,int index,const wstring& 
         std::sin(3.141593f*pressMotion.value):0.f;
     const int inset=int(px(2)*pulse+.5f);
     InflateRect(&r,-inset,-inset);
-    const bool toolAction=cmd==SpaceDrill || cmd==PickRoot || cmd==PickRight || cmd==RefreshDrives || cmd==ScanAgain || cmd==CancelScan ||
+    const bool toolAction=cmd==OpenTagged || cmd==EditTags || cmd==RemoveTag || cmd==SpaceDrill || cmd==PickRoot || cmd==PickRight || cmd==RefreshDrives || cmd==ScanAgain || cmd==CancelScan ||
         cmd==BasketMove || cmd==RemoveBasket || cmd==ClearBasket || cmd==BasketRename ||
         cmd==SpaceUp || cmd==LocateItem || cmd==LocateRight;
     const bool utility=cmd==ShowTool && index>0;
-    const bool sideItem=cmd==DriveOpen || cmd==TreeOpen || cmd==Place || cmd==LoadSpace || cmd==SaveSpace || utility;
+    const bool sideItem=cmd==ShowTag || cmd==DriveOpen || cmd==TreeOpen || cmd==Place || cmd==LoadSpace || cmd==SaveSpace || utility;
     if (primary && enabled) glass(dc,r,Material::Primary);
     if (toolAction || (primary && !enabled))
         glass(dc,r,r.top<px(56)?Material::Glass:Material::Input);
@@ -517,7 +534,9 @@ void Window::button(HDC dc,RECT r,Command cmd,int side,int index,const wstring& 
             const int size=px(19)-inset;
             DrawIconEx(dc,(box.left+box.right-size)/2,(box.top+box.bottom-size)/2,disk,size,size,0,nullptr,DI_NORMAL);
         }
-        if (!folder && !vectorIcon && !disk) label(dc,box,icon,tiny?symbolSmall:icons,iconColor,DT_CENTER);
+        const bool dot=cmd==ShowTag && index<allTags;
+        if (dot) tagDot(dc,(box.left+box.right)/2,(box.top+box.bottom)/2,px(16)-inset,index);
+        if (!dot && !folder && !vectorIcon && !disk) label(dc,box,icon,tiny?symbolSmall:icons,iconColor,DT_CENTER);
         r.left+=px(36);
     }
     if (name.empty()) return;
@@ -606,6 +625,9 @@ static void paintListTransition(Window& window,HWND list) {
 
 static LRESULT CALLBACK listProcedure(HWND list,UINT msg,WPARAM w,LPARAM l,UINT_PTR id,DWORD_PTR data) {
     auto& window=*reinterpret_cast<Window*>(data);
+    if (window.wallpaper && (msg==WM_MOUSEWHEEL || msg==WM_VSCROLL || msg==WM_HSCROLL ||
+        msg==LVM_SCROLL || msg==LVM_ENSUREVISIBLE || msg==WM_KEYDOWN))
+        InvalidateRect(list,nullptr,FALSE);
     if (msg==WM_NCDESTROY) RemoveWindowSubclass(list,listProcedure,id);
     if ((msg==WM_SIZE || msg==WM_MOUSEWHEEL || msg==WM_VSCROLL || msg==LVM_ENSUREVISIBLE || msg==LVM_SCROLL) &&
         (list==window.panes[0].list || list==window.panes[1].list))
@@ -648,6 +670,8 @@ static LRESULT CALLBACK listProcedure(HWND list,UINT msg,WPARAM w,LPARAM l,UINT_
     auto r=draw.rc;
     const int pad=MulDiv(9,GetDpiForWindow(list),96);
     fill(draw.hdc,r,(draw.uItemState&CDIS_HOT)?pale:white);
+    if (window.wallpaper && window.backdropLayout.right && !(draw.uItemState&CDIS_HOT))
+        window.paintPaper(header->hwndFrom,draw.hdc,r);
     fill(draw.hdc,{r.left,r.bottom-1,r.right,r.bottom},line);
     wchar_t title[80]{};
     HDITEMW item{HDI_TEXT|HDI_FORMAT};
@@ -687,7 +711,8 @@ void Window::play(Transition& motion,int milliseconds) {
     motion={animationTime(),milliseconds,0};
     if (ticking) return;
     ticking=true;
-    if (!frameTimer) {
+    if (!frameTimerChecked) {
+        frameTimerChecked=true;
         frameTimer=CreateWaitableTimerExW(nullptr,nullptr,CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,TIMER_ALL_ACCESS);
         if (frameTimer) RegisterWaitForSingleObject(&frameWait,frameTimer,[](void* context,BOOLEAN) {
             PostMessageW(static_cast<HWND>(context),AnimationFrame,0,0);
@@ -792,10 +817,16 @@ void Window::enterList(HWND list,bool returning) {
 
 LRESULT Window::styleRows(NMLVCUSTOMDRAW& drawing) {
     const auto& paint=drawing.nmcd;
+    const auto list=paint.hdr.hwndFrom;
+    const bool paper=wallpaper && backdropLayout.right && transparency[2];
+    const bool mark=!tags.empty() && (list==panes[0].list || list==panes[1].list ||
+                    (list==results && (tool==Tool::Tags || tool==Tool::Basket)));
     const bool tracking=paint.hdr.hwndFrom==hoverList && hoverRow>=0;
     constexpr COLORREF hoverShade=RGB(229,233,238),selectedHover=RGB(197,202,208);
-    if (tracking && paint.dwDrawStage==CDDS_PREPAINT)
-        return CDRF_NOTIFYITEMDRAW|CDRF_NOTIFYPOSTPAINT;
+    if (paint.dwDrawStage==CDDS_PREPAINT) {
+        if (paper) paintPaper(list,paint.hdc,paint.rc);
+        return CDRF_NOTIFYITEMDRAW|((tracking || mark || paper)?CDRF_NOTIFYPOSTPAINT:0);
+    }
     RECT row;
     if (tracking && paint.dwDrawStage==CDDS_POSTPAINT && ListView_GetItemRect(hoverList,hoverRow,&row,LVIR_BOUNDS)) {
         const bool selected=ListView_GetItemState(hoverList,hoverRow,LVIS_SELECTED)!=0;
@@ -814,14 +845,39 @@ LRESULT Window::styleRows(NMLVCUSTOMDRAW& drawing) {
         }
         fill(paint.hdc,{0,row.top+px(5),px(3),row.bottom-px(5)},RGB(65,70,78));
     }
+    if ((mark || paper) && list!=log && paint.dwDrawStage==CDDS_POSTPAINT) {
+        const int first=ListView_GetTopIndex(list);
+        const int end=std::min(ListView_GetItemCount(list),first+ListView_GetCountPerPage(list)+2);
+        const auto& entries=panes[list==panes[1].list].visible;
+        for (int i=first;i<end;++i) {
+            RECT icon;
+            if (!ListView_GetItemRect(list,i,&icon,LVIR_ICON) || !RectVisible(paint.hdc,&icon)) continue;
+            if (paper && (!tracking || i!=hoverRow) && !ListView_GetItemState(list,i,LVIS_SELECTED)) {
+                paintPaper(list,paint.hdc,{0,icon.top,icon.right,icon.bottom});
+                LVITEMW item{LVIF_IMAGE};
+                item.iItem=i;
+                ListView_GetItem(list,&item);
+                ImageList_Draw(images,item.iImage,paint.hdc,icon.left,icon.top,ILD_TRANSPARENT);
+            }
+            if (!mark) continue;
+            const auto mask=list==results?tagMask(report->rows[rowIndex[i]].path):tagMask(entries[i]->path());
+            const bool stacked=std::popcount(mask)>4;
+            int dot=0;
+            for (int color=0;color<allTags;++color) {
+                if (!(mask&(1u<<color))) continue;
+                const int x=icon.right-px(4+dot%4*7);
+                const int y=icon.bottom-px(7+dot/4*7);
+                tagDot(paint.hdc,x,y,px(stacked?8:10),color);
+                ++dot;
+            }
+        }
+    }
     switch (drawing.nmcd.dwDrawStage) {
-    case CDDS_PREPAINT: return CDRF_NOTIFYITEMDRAW;
     case CDDS_ITEMPREPAINT: {
         const int index=int(paint.dwItemSpec);
-        const auto list=paint.hdr.hwndFrom;
         const bool selected=ListView_GetItemState(list,index,LVIS_SELECTED)!=0;
         drawing.nmcd.uItemState&=~(CDIS_SELECTED|CDIS_HOT);
-        drawing.clrTextBk=index%2?RGB(249,249,249):white;
+        drawing.clrTextBk=paper?CLR_NONE:index%2?RGB(249,249,249):white;
         if (selected) drawing.clrTextBk=RGB(211,214,218);
         if (tracking && index==hoverRow) drawing.clrTextBk=selected?selectedHover:hoverShade;
         return CDRF_NOTIFYSUBITEMDRAW;

@@ -45,6 +45,10 @@ void loadLanguage(std::wstring_view code) {
     selectLanguage(Language::System);
 }
 
+Language displayLanguage() {
+    return current.load(std::memory_order_relaxed);
+}
+
 const wchar_t* tr(Text key) {
-    return catalog[int(key)][int(current.load(std::memory_order_relaxed))];
+    return catalog[int(key)][int(displayLanguage())];
 }

@@ -290,6 +290,7 @@ void Window::create(const Path& initial) {
 }
 
 void Window::updateLanguage() {
+    setFonts();
     const auto headers=[](HWND list,const auto& titles) {
         int i=0;
         for (auto title:titles) {
@@ -333,12 +334,23 @@ void Window::setFonts() {
         return CreateFontW(-px(size), 0,0,0, weight, FALSE,FALSE,FALSE, DEFAULT_CHARSET,
             OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, family);
     };
-    font = make(15, FW_NORMAL, L"Microsoft YaHei UI");
-    strong = make(15, FW_SEMIBOLD, L"Microsoft YaHei UI");
-    captionFont = make(13, FW_NORMAL, L"Microsoft YaHei UI");
+    const auto dc=GetDC(hwnd);
+    const auto installed=[dc](LPCWSTR face) {
+        return EnumFontFamiliesW(dc,face,[](const LOGFONTW*,const TEXTMETRICW*,DWORD,LPARAM){return 0;},0)==0;
+    };
+    LPCWSTR family=L"Segoe UI";
+    const auto language=displayLanguage();
+    if (language==Language::Simplified)
+        family=installed(L"Noto Sans SC")?L"Noto Sans SC":L"DengXian";
+    if (language==Language::Traditional && installed(L"Microsoft JhengHei UI"))
+        family=L"Microsoft JhengHei UI";
+    ReleaseDC(hwnd,dc);
+    font = make(15, FW_NORMAL, family);
+    strong = make(15, FW_SEMIBOLD, family);
+    captionFont = make(13, FW_NORMAL, family);
     icons = make(16, FW_NORMAL, L"Segoe MDL2 Assets");
     mono = make(14, FW_NORMAL, L"Consolas");
-    titleFont=make(19,FW_BOLD,L"Microsoft YaHei UI");
+    titleFont=make(19,FW_BOLD,family);
     symbolSmall=make(12,FW_NORMAL,L"Segoe MDL2 Assets");
     auto old = images;
     images = makeImages(px(22), px(compact ? 24 : 36));
@@ -349,9 +361,11 @@ void Window::setFonts() {
         p.width = 0;
     }
     SendMessageW(results,WM_SETFONT,reinterpret_cast<WPARAM>(font),TRUE);
+    SendMessageW(ListView_GetHeader(results),WM_SETFONT,reinterpret_cast<WPARAM>(font),TRUE);
     ListView_SetImageList(results,images,LVSIL_SMALL);
     if (old) ImageList_Destroy(old);
     SendMessageW(log, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
+    SendMessageW(ListView_GetHeader(log),WM_SETFONT,reinterpret_cast<WPARAM>(font),TRUE);
     SendMessageW(previewText, WM_SETFONT, reinterpret_cast<WPARAM>(mono), TRUE);
 }
 
@@ -472,6 +486,25 @@ void Window::layout() {
 }
 
 
+void Window::refreshBackground() {
+    backdropLayout={};
+    clearListFrame();
+    if (panes[0].list) RedrawWindow(hwnd,nullptr,nullptr,RDW_INVALIDATE|RDW_ALLCHILDREN);
+}
+
+void Window::paintPaper(HWND child,HDC dc,RECT area) {
+    POINT origin{};
+    MapWindowPoints(child,hwnd,&origin,1);
+    const int width=backdropLayout.right;
+    const RECT available{-origin.x,-origin.y,width-origin.x,backdropLayout.bottom-origin.y};
+    if (!IntersectRect(&area,&area,&available)) return;
+    const int w=area.right-area.left,h=area.bottom-area.top;
+    BITMAPINFO info{};
+    info.bmiHeader={sizeof(BITMAPINFOHEADER),width,-h,1,32,BI_RGB};
+    const auto pixels=backdropPixels.data()+(area.top+origin.y)*width;
+    StretchDIBits(dc,area.left,area.top,w,h,area.left+origin.x,0,w,h,pixels,&info,DIB_RGB_COLORS,SRCCOPY);
+}
+
 void Window::paint(HDC dc) {
     RECT client;
     GetClientRect(hwnd, &client);
@@ -482,24 +515,46 @@ void Window::paint(HDC dc) {
     int x=sidebar.right+px(12);
     const int sheet=px(tool==Tool::Browse?98:57);
     const int left=std::min(width,int(sidebar.right)+px(24));
-    const int top=std::min(int(client.bottom),sheet+px(24));
-    const RECT layoutKey{left,top,width,client.bottom};
+    const int top=wallpaper?int(client.bottom):std::min(int(client.bottom),sheet+px(24));
+    const RECT layoutKey{sidebar.right,sheet,width,client.bottom};
     const bool home=tool==Tool::Computer;
     const bool cached=surface && home==backdropHome && EqualRect(&layoutKey,&backdropLayout);
     if (!cached) {
         fill(dc,client,white);
-        backdrop(dc,client,left,top);
+        if (!wallpaper) backdrop(dc,client,left,top);
+        if (wallpaper) {
+            const int w=wallpaper->width,h=wallpaper->height;
+            Gdiplus::Bitmap image(w,h,w*4,PixelFormat32bppPARGB,reinterpret_cast<BYTE*>(wallpaper->pixels.data()));
+            const double scale=std::max(double(width)/w,double(client.bottom)/h);
+            const int sw=std::max(1,int(width/scale)),sh=std::max(1,int(client.bottom/scale));
+            Gdiplus::Graphics g(dc);
+            g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
+            g.DrawImage(&image,Gdiplus::Rect(0,0,width,client.bottom),(w-sw)/2,(h-sh)/2,sw,sh,Gdiplus::UnitPixel);
+        }
+        {
+            Gdiplus::Graphics g(dc);
+            const auto tint=[&](int part,int x,int w,int h) {
+                const int strength=wallpaper?transparency[part]*65/100:transparency[part];
+                Gdiplus::SolidBrush veil(Gdiplus::Color(BYTE(255-strength*255/100),255,255,255));
+                g.FillRectangle(&veil,x,0,w,h);
+            };
+            tint(0,0,sidebar.right,client.bottom);
+            tint(1,sidebar.right,width-sidebar.right,sheet);
+        }
         glass(dc,{sidebar.right,sheet,width+px(24),client.bottom+px(24)},Material::Panel);
     }
     if (surface) {
-        // 只缓存顶栏和侧栏，两块区域以外的内容区是纯色。
+        // 无壁纸时只缓存顶栏和侧栏，有壁纸时各子窗口共用整幅底图。
         if (!cached) {
-            backdropPixels.resize(width*top+left*(client.bottom-top));
+            const size_t pixels=width*top+left*(client.bottom-top);
+            if (backdropPixels.capacity()>pixels*2) vector<RGBQUAD>().swap(backdropPixels);
+            backdropPixels.resize(pixels);
             backdropLayout=layoutKey;
             backdropHome=home;
         }
         GdiFlush();
-        for (int y=bounds.top;y<bounds.bottom;++y) {
+        const int lastRow=cached?bounds.bottom:client.bottom;
+        for (int y=cached?bounds.top:0;y<lastRow;++y) {
             const int span=y<top?width:left;
             const int start=y<top?y*width:width*top+(y-top)*left;
             const int end=std::min(span,int(bounds.right));
@@ -1170,6 +1225,15 @@ LRESULT Window::message(UINT msg, WPARAM w, LPARAM l) {
             color=RGB(shade,shade,shade);
         }
         SetTextColor(reinterpret_cast<HDC>(w),color);
+        if (wallpaper && backdropLayout.right && msg==WM_CTLCOLORSTATIC) {
+            const auto child=reinterpret_cast<HWND>(l);
+            const auto dc=reinterpret_cast<HDC>(w);
+            RECT area;
+            GetClientRect(child,&area);
+            paintPaper(child,dc,area);
+            SetBkMode(dc,TRANSPARENT);
+            return reinterpret_cast<LRESULT>(GetStockObject(NULL_BRUSH));
+        }
         SetBkColor(reinterpret_cast<HDC>(w),white);
         return reinterpret_cast<LRESULT>(GetStockObject(WHITE_BRUSH));
     }

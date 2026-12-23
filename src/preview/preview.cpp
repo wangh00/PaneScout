@@ -14,7 +14,8 @@ struct PreviewQueue {
 
 using PreviewTarget=std::weak_ptr<PreviewData>;
 
-static HRESULT decode(const Path& path,int width,int height,PreviewData& result,PreviewTarget& target) {
+static HRESULT decode(const Path& path,int width,int height,PreviewData& result,PreviewTarget& target,
+                      REFWICPixelFormatGUID format=GUID_WICPixelFormat32bppBGR) {
     ComPtr<IWICImagingFactory> factory;
     HRESULT hr=CoCreateInstance(CLSID_WICImagingFactory,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&factory));
     if (FAILED(hr)) return hr;
@@ -42,7 +43,7 @@ static HRESULT decode(const Path& path,int width,int height,PreviewData& result,
     hr=scaler->Initialize(frame.Get(),outW,outH,WICBitmapInterpolationModeFant);
     if (FAILED(hr)) return hr;
     ComPtr<IWICBitmapSource> converted;
-    hr=WICConvertBitmapSource(GUID_WICPixelFormat32bppBGR,scaler.Get(),&converted);
+    hr=WICConvertBitmapSource(format,scaler.Get(),&converted);
     if (FAILED(hr)) return hr;
     if (target.expired()) return E_ABORT;
     vector<DWORD> pixels(outW*outH);
@@ -52,6 +53,19 @@ static HRESULT decode(const Path& path,int width,int height,PreviewData& result,
     result.height=outH;
     result.pixels=std::move(pixels);
     return S_OK;
+}
+
+bool Window::setWallpaper(const Path& file) {
+    std::shared_ptr<PreviewData> image;
+    if (!file.empty()) {
+        image=std::make_shared<PreviewData>();
+        PreviewTarget target=image;
+        if (FAILED(decode(file,1600,1600,*image,target,GUID_WICPixelFormat32bppPBGRA))) return false;
+    }
+    wallpaper=std::move(image);
+    wallpaperFile=file;
+    refreshBackground();
+    return true;
 }
 
 static wstring readText(const Entry& entry) {
