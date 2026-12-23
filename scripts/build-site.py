@@ -16,6 +16,8 @@ exe = next(asset for asset in release["assets"] if asset["name"] == "PaneScout.e
 page = (site / "index.html").read_text(encoding="utf-8")
 page = page.replace("{{version}}", escape(release["tagName"]))
 page = page.replace("{{size}}", f"{exe['size'] / 1024**2:.1f}")
+page = page.replace("{{asset_url}}", escape(exe["url"]))
+page = page.replace("{{sha256}}", exe["digest"].removeprefix("sha256:"))
 (output / "index.html").write_text(page, encoding="utf-8")
 for filename in ("style.css", "site.js", "ribbon.svg"):
     shutil.copyfile(site / filename, output / filename)

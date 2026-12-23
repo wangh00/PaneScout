@@ -87,7 +87,12 @@ h1 {
 .pill:hover { transform: translateY(-2px); box-shadow: 0 9px 24px #2337632b }
 .pill:active, .tabs button:active { transform: scale(.97) }
 .meta { margin: 16px auto 0; font-size: 13px; color: var(--muted); word-spacing: 3px }
-.gallery { margin: clamp(42px,4.1vw,72px) auto 0; width: min(78%,1080px); scroll-margin-top: 24px; animation: rise .8s .08s ease-out both }
+#mirror:not([hidden]) { display: inline-flex; align-items: center; gap: 5px; min-height: 40px; padding: 0 10px; font-size: 14px; color: var(--soft) }
+#mirror svg { width: 16px; height: 16px }
+#mirror:hover span { text-decoration: underline; text-underline-offset: 3px }
+#mirror:disabled { cursor: progress; opacity: .6 }
+#download-status { min-height: 1.6em; font-size: 13px; color: var(--soft) }
+.gallery { margin: clamp(6px,1vw,24px) auto 0; width: min(78%,1080px); scroll-margin-top: 24px; animation: rise .8s .08s ease-out both }
 .frame {
   display: block; width: 100%; padding: 10px; border-radius: 26px; cursor: zoom-in;
   background: linear-gradient(130deg,#ffffffa6,#ffffff36 42%,#ffffff84);
@@ -161,7 +166,7 @@ footer .brand { margin-right: auto; font-size: 18px }
   .pill, .pill.glass { font-size: 14px; height: 46px; gap: 8px; padding: 0 17px }
   .pill svg, .pill.glass svg:first-child { width: 17px; height: 17px }
   .meta { font-size: 12px; word-spacing: 1px; margin-top: 14px }
-  .gallery { margin-top: 40px; width: 94% }
+  .gallery { margin-top: 6px; width: 94% }
   .frame { border-radius: 15px; padding: 5px }
   .frame img { border-radius: 10px }
   .tabs { margin: 24px auto 14px; gap: 0; border-radius: 18px; padding: 4px }

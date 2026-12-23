@@ -11,6 +11,44 @@ const examples = document.querySelectorAll(".examples button");
 const results = document.querySelector(".sample ul");
 const motion = matchMedia("(prefers-reduced-motion: reduce)");
 
+const mirror = document.querySelector("#mirror");
+const downloadStatus = document.querySelectorAll("#download-status span");
+function showDownloadStatus(state) {
+  for (const message of downloadStatus) message.hidden = message.dataset.state !== state;
+}
+mirror.hidden = false;
+mirror.onclick = async () => {
+  mirror.disabled = true;
+  showDownloadStatus("loading");
+  try {
+    const response = await fetch(mirror.dataset.url, {
+      referrerPolicy: "no-referrer",
+      signal: AbortSignal.timeout(60000),
+    });
+    if (!response.ok) {
+      showDownloadStatus("unavailable");
+      return;
+    }
+    const file = await response.blob();
+    const digest = await crypto.subtle.digest("SHA-256", await file.arrayBuffer());
+    const hash = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
+    if (hash !== mirror.dataset.sha256) {
+      showDownloadStatus("mismatch");
+      return;
+    }
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(file);
+    link.download = "PaneScout.exe";
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+    showDownloadStatus("verified");
+  } catch {
+    showDownloadStatus("unavailable");
+  } finally {
+    mirror.disabled = false;
+  }
+};
+
 function setDark(dark) {
   root.classList.toggle("dark", dark);
   theme.querySelector("use").setAttribute("href", dark ? "#sun" : "#moon");
