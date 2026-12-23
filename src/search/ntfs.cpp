@@ -92,15 +92,10 @@ bool enumerateMft(HANDLE volume,Catalog& index,const Path& excluded,const Pulse&
     return true;
 }
 
-bool journalChanges(HANDLE volume,Catalog& index,std::unordered_set<Bytes>& modified,const Pulse& pulse) {
+bool readJournal(HANDLE volume,Catalog& index,const JournalVisitor& visit,const Pulse& pulse) {
     USN_JOURNAL_DATA_V0 state{};
     if (!journalState(volume,state) || state.UsnJournalID!=index.journal ||
         index.cursor<state.FirstUsn || index.cursor>state.NextUsn) return false;
-    std::unordered_set<Bytes> parents;
-    for (const auto& folder:index.folders) {
-        if (!folder.id) return false;
-        parents.insert(folder.id);
-    }
     const DWORD operation=index.mft ? FSCTL_READ_USN_JOURNAL : FSCTL_READ_UNPRIVILEGED_USN_JOURNAL;
     READ_USN_JOURNAL_DATA_V1 read{index.cursor,0xffffffff,0,0,0,index.journal,2,2};
     vector<BYTE> buffer(256*1024);
@@ -111,13 +106,24 @@ bool journalChanges(HANDLE volume,Catalog& index,std::unordered_set<Bytes>& modi
         const auto previous=read.StartUsn;
         memcpy(&read.StartUsn,buffer.data(),sizeof(USN));
         if (read.StartUsn<=previous) return false;
-        // 普通用户的日志记录不含名称，按父目录文件 ID 重读受影响的目录。
         const auto note=[&](const USN_RECORD_V2& record,std::wstring_view) {
-            if (parents.contains(record.ParentFileReferenceNumber)) modified.insert(record.ParentFileReferenceNumber);
-            if (parents.contains(record.FileReferenceNumber)) modified.insert(record.FileReferenceNumber);
+            visit(record.ParentFileReferenceNumber,record.FileReferenceNumber,record.Usn);
         };
         if (!visitRecords(buffer.data(),bytes,note) || !pulse(index.count)) return false;
     }
     index.cursor=read.StartUsn;
     return true;
+}
+
+bool journalChanges(HANDLE volume,Catalog& index,std::unordered_set<Bytes>& modified,const Pulse& pulse) {
+    std::unordered_set<Bytes> parents;
+    for (const auto& folder:index.folders) {
+        if (!folder.id) return false;
+        parents.insert(folder.id);
+    }
+    // Unprivileged records omit names, so match directory IDs.
+    return readJournal(volume,index,[&](Bytes parent,Bytes id,LONGLONG) {
+        if (parents.contains(parent)) modified.insert(parent);
+        if (parents.contains(id)) modified.insert(id);
+    },pulse);
 }

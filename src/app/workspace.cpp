@@ -5,16 +5,82 @@
 
 using namespace winrt::Windows::Data::Json;
 
-void Window::loadSettings() {
-    wchar_t exe[32768];
-    GetModuleFileNameW(nullptr,exe,ARRAYSIZE(exe));
-    data=Path(exe).parent_path()/L"Data";
-    const auto file=data/L"settings.json";
+namespace {
+void readLists(const JsonObject& config,Window& window) {
+    vector<Path> pins;
+    vector<Workspace> spaces;
+    for (auto pin:config.GetNamedArray(L"pins")) pins.emplace_back(pin.GetString().c_str());
+    for (auto item:config.GetNamedArray(L"workspaces")) {
+        const auto object=item.GetObject();
+        Workspace space;
+        space.name=object.GetNamedString(L"name").c_str();
+        space.dual=object.GetNamedBoolean(L"dual");
+        space.split=std::clamp(int(object.GetNamedNumber(L"split")),35,65);
+        for (int i=0;i<2;++i) {
+            for (auto record:object.GetNamedArray(i?L"right":L"left")) {
+                const auto t=record.GetObject();
+                Tab saved(t.GetNamedString(L"path").c_str());
+                saved.filter=t.GetNamedString(L"filter").c_str();
+                saved.sort=std::clamp(int(t.GetNamedNumber(L"sort")),0,3);
+                saved.descending=t.GetNamedBoolean(L"descending");
+                saved.normalSort=std::clamp(int(t.GetNamedNumber(L"normalSort",0)),0,3);
+                saved.normalDescending=t.GetNamedBoolean(L"normalDescending",false);
+                space.tabs[i].push_back(std::move(saved));
+            }
+            if (space.tabs[i].empty()) throw winrt::hresult_invalid_argument();
+            space.index[i]=std::clamp(int(object.GetNamedNumber(i?L"rightIndex":L"leftIndex")),0,int(space.tabs[i].size())-1);
+        }
+        spaces.push_back(std::move(space));
+    }
+    window.pins=std::move(pins);
+    window.spaces=std::move(spaces);
+}
+
+JsonObject readConfig(const Path& file) {
     std::ifstream input(file,std::ios::binary);
-    if (!input) return;
+    if (!input && errno==ENOENT) return nullptr;
+    if (!input) throw winrt::hresult_error(E_FAIL);
     const std::string bytes{std::istreambuf_iterator<char>(input),{}};
+    return JsonObject::Parse(winrt::to_hstring(bytes));
+}
+
+void mergeItem(JsonObject& latest,const JsonObject& changes,std::wstring_view key,const wstring& name) {
+    const auto target=latest.GetNamedArray(key);
+    const auto matches=[&](const auto& item) {
+        if (key==L"pins") return item.GetString()==name;
+        return item.GetObject().GetNamedString(L"name")==name;
+    };
+    const auto source=changes.GetNamedArray(key);
+    const auto updated=std::find_if(source.begin(),source.end(),matches);
+    for (uint32_t i=0;i<target.Size();++i) {
+        if (!matches(target.GetAt(i))) continue;
+        if (updated==source.end()) return target.RemoveAt(i);
+        return target.SetAt(i,*updated);
+    }
+    if (updated!=source.end()) target.Append(*updated);
+}
+}
+
+void Window::loadSettings(bool listsOnly) {
+    if (!listsOnly) {
+        wchar_t exe[32768];
+        GetModuleFileNameW(nullptr,exe,ARRAYSIZE(exe));
+        data=Path(exe).parent_path()/L"Data";
+    }
+    const auto file=data/L"settings.json";
+    WIN32_FILE_ATTRIBUTE_DATA info{};
+    if (!GetFileAttributesExW(file.c_str(),GetFileExInfoStandard,&info) && GetLastError()==ERROR_FILE_NOT_FOUND) return;
+    if (listsOnly && CompareFileTime(&settingsModified,&info.ftLastWriteTime)==0) return;
     try {
-        const auto config=JsonObject::Parse(winrt::to_hstring(bytes));
+        const auto config=readConfig(file);
+        if (!config) return;
+        readLists(config,*this);
+        settingsModified=info.ftLastWriteTime;
+        if (listsOnly) {
+            hits.clear();
+            RedrawWindow(hwnd,nullptr,nullptr,RDW_INVALIDATE|RDW_UPDATENOW);
+            return;
+        }
         loadLanguage(config.GetNamedString(L"language",L"system").c_str());
         sizeMode=SizeMode(std::clamp(int(config.GetNamedNumber(L"folderSizes",0)),0,4));
         sizeHdd=config.GetNamedBoolean(L"sizeHdd",false);
@@ -22,33 +88,12 @@ void Window::loadSettings() {
         hidden=config.GetNamedBoolean(L"hidden");
         extensions=config.GetNamedBoolean(L"extensions");
         compact=config.GetNamedBoolean(L"compact");
-        for (auto pin:config.GetNamedArray(L"pins")) pins.emplace_back(pin.GetString().c_str());
-        for (auto item:config.GetNamedArray(L"workspaces")) {
-            const auto object=item.GetObject();
-            Workspace space;
-            space.name=object.GetNamedString(L"name").c_str();
-            space.dual=object.GetNamedBoolean(L"dual");
-            space.split=std::clamp(int(object.GetNamedNumber(L"split")),35,65);
-            for (int i=0;i<2;++i) {
-                for (auto record:object.GetNamedArray(i?L"right":L"left")) {
-                    const auto t=record.GetObject();
-                    Tab saved(t.GetNamedString(L"path").c_str());
-                    saved.filter=t.GetNamedString(L"filter").c_str();
-                    saved.sort=std::clamp(int(t.GetNamedNumber(L"sort")),0,3);
-                    saved.descending=t.GetNamedBoolean(L"descending");
-                    space.tabs[i].push_back(std::move(saved));
-                }
-                if (space.tabs[i].empty()) throw winrt::hresult_invalid_argument();
-                space.index[i]=std::clamp(int(object.GetNamedNumber(i?L"rightIndex":L"leftIndex")),0,int(space.tabs[i].size())-1);
-            }
-            spaces.push_back(std::move(space));
-        }
     } catch (const winrt::hresult_error&) {
         configError=tr(Text::SettingsRead)+file.wstring();
     }
 }
 
-void Window::saveSettings() {
+void Window::saveSettings(std::wstring_view key,const wstring& name) {
     if (!configError.empty()) return;
     JsonObject config;
     config.SetNamedValue(L"language",JsonValue::CreateStringValue(languageCodes[int(preference())]));
@@ -75,6 +120,10 @@ void Window::saveSettings() {
                 t.SetNamedValue(L"filter",JsonValue::CreateStringValue(tab.filter));
                 t.SetNamedValue(L"sort",JsonValue::CreateNumberValue(tab.sort));
                 t.SetNamedValue(L"descending",JsonValue::CreateBooleanValue(tab.descending));
+                if (tab.downloads) {
+                    t.SetNamedValue(L"normalSort",JsonValue::CreateNumberValue(tab.normalSort));
+                    t.SetNamedValue(L"normalDescending",JsonValue::CreateBooleanValue(tab.normalDescending));
+                }
                 tabs.Append(t);
             }
             object.SetNamedValue(i?L"right":L"left",tabs);
@@ -83,13 +132,36 @@ void Window::saveSettings() {
         list.Append(object);
     }
     config.SetNamedValue(L"workspaces",list);
-    CreateDirectoryW(data.c_str(),nullptr);
-    const auto tmp=data/L"settings.tmp";
-    std::ofstream output(tmp,std::ios::binary);
-    output<<winrt::to_string(config.Stringify());
-    output.close();
-    if (!output || !MoveFileExW(tmp.c_str(),(data/L"settings.json").c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH))
-        showError(hwnd,tr(Text::SettingsWrite)+data.wstring());
+    const auto file=data/L"settings.json";
+    const auto write=[&] {
+        const auto mutex=CreateMutexW(nullptr,FALSE,L"Local\\PaneScout.Settings");
+        const auto close=[](HANDLE handle){CloseHandle(handle);};
+        const std::unique_ptr<void,decltype(close)> handle(mutex,close);
+        const auto wait=WaitForSingleObject(mutex,2000);
+        if (wait!=WAIT_OBJECT_0 && wait!=WAIT_ABANDONED) return false;
+        const auto unlock=[](HANDLE handle){ReleaseMutex(handle);};
+        const std::unique_ptr<void,decltype(unlock)> owner(mutex,unlock);
+        CreateDirectoryW(data.c_str(),nullptr);
+        try {
+            auto latest=readConfig(file);
+            if (latest) {
+                const bool listKey=key==L"pins" || key==L"workspaces";
+                if (listKey) mergeItem(latest,config,key,name);
+                if (!listKey) latest.SetNamedValue(key,config.GetNamedValue(key));
+                readLists(latest,*this);
+                config=std::move(latest);
+            }
+        } catch (const winrt::hresult_error&) {
+            return false;
+        }
+        const auto tmp=data/L"settings.tmp";
+        std::ofstream output(tmp,std::ios::binary);
+        output<<winrt::to_string(config.Stringify());
+        output.close();
+        return output && MoveFileExW(tmp.c_str(),file.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH);
+    };
+    if (!write()) showError(hwnd,tr(Text::SettingsWrite)+data.wstring());
+    InvalidateRect(hwnd,nullptr,FALSE);
 }
 
 void Window::workspace(Command action,int index) {
@@ -110,8 +182,10 @@ void Window::workspace(Command action,int index) {
         return;
     }
     if (action==RemoveSpace) {
+        const auto name=spaces[index].name;
         spaces.erase(spaces.begin()+index);
         scroll=0;
+        return saveSettings(L"workspaces",name);
     }
     if (action==SaveSpace) {
         Workspace space;
@@ -126,6 +200,8 @@ void Window::workspace(Command action,int index) {
                 saved.filter=t.filter;
                 saved.sort=t.sort==4?0:t.sort;
                 saved.descending=t.descending;
+                saved.normalSort=t.normalSort;
+                saved.normalDescending=t.normalDescending;
                 space.tabs[i].push_back(std::move(saved));
             }
         }
@@ -133,7 +209,6 @@ void Window::workspace(Command action,int index) {
         if (same!=spaces.end() && MessageBoxW(hwnd,tr(Text::UpdateWorkspace),space.name.c_str(),MB_YESNO)!=IDYES) return;
         auto& target=same==spaces.end()?spaces.emplace_back():*same;
         target=std::move(space);
+        saveSettings(L"workspaces",target.name);
     }
-    saveSettings();
-    InvalidateRect(hwnd,nullptr,FALSE);
 }

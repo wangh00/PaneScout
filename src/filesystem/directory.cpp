@@ -93,7 +93,8 @@ static Bytes ticks(FILETIME time) {
 void readDirectory(HWND window, int side, std::shared_ptr<Scan> scan, Path root,
                    bool hidden, int column, bool descending, bool recursive, Query query, bool downloads) {
     Watch watch;
-    if (!recursive && !PathIsNetworkPathW(root.c_str()))
+    scan->network=PathIsNetworkPathW(root.c_str())!=FALSE;
+    if (!recursive && !scan->network)
         watch.open(root,!scan->sizeCache.empty());
     std::unordered_set<wstring> extensions;
     for (auto& c : query.extensions)

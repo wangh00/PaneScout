@@ -174,10 +174,18 @@ struct DialogPanel {
             EnableWindow(GetDlgItem(dialog,ID_CLEAR_SIZE),TRUE);
         }
         if (id>=ID_SMART && id<=ID_SIZE_NETWORK) {
-            if (id<=ID_OFF) owner.sizeMode=SizeMode(id-ID_SMART);
-            if (id==ID_SIZE_HDD) owner.sizeHdd=!owner.sizeHdd;
-            if (id==ID_SIZE_NETWORK) owner.sizeNetwork=!owner.sizeNetwork;
-            owner.saveSettings();
+            if (id<=ID_OFF) {
+                owner.sizeMode=SizeMode(id-ID_SMART);
+                owner.saveSettings(L"folderSizes");
+            }
+            if (id==ID_SIZE_HDD) {
+                owner.sizeHdd=!owner.sizeHdd;
+                owner.saveSettings(L"sizeHdd");
+            }
+            if (id==ID_SIZE_NETWORK) {
+                owner.sizeNetwork=!owner.sizeNetwork;
+                owner.saveSettings(L"sizeNetwork");
+            }
             owner.resetSizes(false);
         }
         if (id==ID_CLEAR_SIZE) {
@@ -186,7 +194,7 @@ struct DialogPanel {
         }
         if (id>=ID_SIMPLIFIED && id<=ID_SYSTEM) {
             selectLanguage(Language(id-ID_SIMPLIFIED));
-            owner.saveSettings();
+            owner.saveSettings(L"language");
             updateWindowsLanguage();
         }
         if (id==ID_HIDDEN) owner.command(Hidden);

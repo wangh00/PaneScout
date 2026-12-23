@@ -204,7 +204,7 @@ void Window::command(Command action,int index) {
     if (action==Hidden) {
         hidden=!hidden;
         resetTree();
-        saveSettings();
+        saveSettings(L"hidden");
         if (tool==Tool::Browse)
             for (int i=0;i<=int(dual);++i) refresh(i);
         InvalidateRect(hwnd,nullptr,FALSE);
@@ -212,7 +212,7 @@ void Window::command(Command action,int index) {
     }
     if (action==Extensions) {
         extensions=!extensions;
-        saveSettings();
+        saveSettings(L"extensions");
         for (auto& side:panes) InvalidateRect(side.list,nullptr,TRUE);
         return;
     }
@@ -220,7 +220,7 @@ void Window::command(Command action,int index) {
         compact=!compact;
         setFonts();
         layout();
-        saveSettings();
+        saveSettings(L"compact");
         return;
     }
     if (action>=ShowTool) return toolCommand(action,index);
@@ -277,11 +277,11 @@ void Window::command(Command action,int index) {
         const auto pos=std::find(pins.begin(),pins.end(),t.path);
         if (pos==pins.end()) {
             pins.push_back(t.path);
-            saveSettings();
+            saveSettings(L"pins",t.path.native());
             break;
         }
         pins.erase(pos);
-        saveSettings();
+        saveSettings(L"pins",t.path.native());
         break;
     }
     case SaveSpace:

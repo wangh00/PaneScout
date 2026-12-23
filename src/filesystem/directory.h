@@ -32,6 +32,7 @@ constexpr UINT PreviewReady = WM_APP + 3;
 constexpr UINT TransferReady = WM_APP + 4;
 constexpr UINT TransferProgress = WM_APP + 5;
 
+bool identity(const Path& path,DWORD& volume,Bytes& id);
 wstring errorText(DWORD code);
 wstring formatSize(Bytes bytes);
 wstring formatTime(FILETIME time);
@@ -74,6 +75,7 @@ struct Scan {
     ChangedPaths changes;
     bool overflow=false;
     ULONGLONG opened=GetTickCount64();
+    bool network=false;
     HANDLE cancelled = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     std::atomic_bool stopSearch = false;
     std::mutex lock;

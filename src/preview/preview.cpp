@@ -2,16 +2,32 @@
 #include <wincodec.h>
 #include <wrl/client.h>
 #include <fstream>
+#include <utility>
 
 using Microsoft::WRL::ComPtr;
 
-static HRESULT decode(const Path& path, int width, int height, PreviewData& result) {
+struct PreviewQueue {
+    std::mutex lock;
+    std::function<void()> next;
+    bool running=false;
+};
+
+using PreviewTarget=std::weak_ptr<PreviewData>;
+
+static HRESULT decode(const Path& path,int width,int height,PreviewData& result,PreviewTarget& target) {
     ComPtr<IWICImagingFactory> factory;
     HRESULT hr=CoCreateInstance(CLSID_WICImagingFactory,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&factory));
     if (FAILED(hr)) return hr;
     ComPtr<IWICBitmapDecoder> decoder;
     hr=factory->CreateDecoderFromFilename(path.c_str(),nullptr,GENERIC_READ,WICDecodeMetadataCacheOnDemand,&decoder);
     if (FAILED(hr)) return hr;
+    if (target.expired()) return E_ABORT;
+    ComPtr<IWICBitmapCodecProgressNotification> progress;
+    if (SUCCEEDED(decoder.As(&progress))) {
+        progress->RegisterProgressNotification([](void* context,ULONG,WICProgressOperation,double) -> HRESULT {
+            return static_cast<PreviewTarget*>(context)->expired()?E_ABORT:S_OK;
+        },&target,DWORD(WICProgressOperationCopyPixels)|DWORD(WICProgressNotificationFrequent));
+    }
     ComPtr<IWICBitmapFrameDecode> frame;
     hr=decoder->GetFrame(0,&frame);
     if (FAILED(hr)) return hr;
@@ -28,6 +44,7 @@ static HRESULT decode(const Path& path, int width, int height, PreviewData& resu
     ComPtr<IWICBitmapSource> converted;
     hr=WICConvertBitmapSource(GUID_WICPixelFormat32bppBGR,scaler.Get(),&converted);
     if (FAILED(hr)) return hr;
+    if (target.expired()) return E_ABORT;
     vector<DWORD> pixels(outW*outH);
     hr=converted->CopyPixels(nullptr,outW*4,outW*outH*4,reinterpret_cast<BYTE*>(pixels.data()));
     if (FAILED(hr)) return hr;
@@ -67,7 +84,8 @@ static wstring readText(const Entry& entry) {
     return lines;
 }
 
-void loadPreview(HWND hwnd,std::shared_ptr<PreviewData> data,Entry item,int width,int height) {
+static void loadPreview(HWND hwnd,PreviewTarget target,const Entry& item,int width,int height) {
+    if (target.expired()) return;
     PreviewData result;
     const auto ext=lower(item.extension());
     if (item.attributes & (FILE_ATTRIBUTE_OFFLINE | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS | FILE_ATTRIBUTE_RECALL_ON_OPEN))
@@ -76,12 +94,12 @@ void loadPreview(HWND hwnd,std::shared_ptr<PreviewData> data,Entry item,int widt
     if (result.text.empty() && ext==L".pdf") result.text=tr(Text::Pdf)+item.path().wstring();
     const bool image=ext==L".png" || ext==L".jpeg" || ext==L".jpg" || ext==L".gif" || ext==L".bmp" || ext==L".tif" || ext==L".ico";
     if (result.text.empty() && image) {
-        CoInitializeEx(nullptr,COINIT_MULTITHREADED);
-        const auto status=decode(item.path(),width,height,result);
+        const auto status=decode(item.path(),width,height,result,target);
         if (FAILED(status)) result.text=tr(Text::DecodeError)+errorText(status);
-        CoUninitialize();
     }
     if (result.text.empty() && !image) result.text=readText(item);
+    const auto data=target.lock();
+    if (!data) return;
     std::lock_guard guard(data->lock);
     data->text=std::move(result.text);
     data->pixels=std::move(result.pixels);
@@ -108,8 +126,29 @@ void Window::showPreview() {
         previewName=item.name;
         previewInfo=(item.directory()?tr(Text::Folder):formatSize(item.size))+L"    "+formatTime(item.modified);
         detail=std::make_shared<PreviewData>();
-        std::thread(loadPreview,hwnd,detail,item,previewRect.right-previewRect.left-px(28),
-                    previewRect.bottom-px(181)).detach();
+        if (!previews) previews=std::make_shared<PreviewQueue>();
+        const auto width=previewRect.right-previewRect.left-px(28);
+        const auto height=previewRect.bottom-px(181);
+        std::lock_guard guard(previews->lock);
+        previews->next=[window=hwnd,target=PreviewTarget(detail),item,width,height] {
+            loadPreview(window,target,item,width,height);
+        };
+        if (!previews->running) {
+            previews->running=true;
+            std::thread([queue=previews] {
+                const auto status=CoInitializeEx(nullptr,COINIT_MULTITHREADED);
+                std::unique_lock lock(queue->lock);
+                while (queue->next) {
+                    const auto task=std::exchange(queue->next,{});
+                    lock.unlock();
+                    task();
+                    lock.lock();
+                }
+                queue->running=false;
+                lock.unlock();
+                if (SUCCEEDED(status)) CoUninitialize();
+            }).detach();
+        }
     }
     InvalidateRect(hwnd,nullptr,FALSE);
 }

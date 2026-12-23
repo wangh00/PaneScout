@@ -1,5 +1,27 @@
 # Changelog
 
+## v0.7.1
+
+### English
+
+- **Multiple windows** now merge changes to pinned folders, workspaces and preferences. Returning to a window refreshes its pins and workspaces.
+- **Folder sizes** can survive a restart on local NTFS drives. PaneScout checks the Windows change journal before reusing a total. Changed or unverifiable folders follow your usual calculation mode. The first calculation after upgrading rebuilds the size cache.
+- **Quick Preview** runs one task per window and keeps only the latest pending selection. Supported image decoders can stop work when you switch files.
+- **Network folders** drop totals after 60 seconds. Visible folders refresh automatically if you enable network calculation in Smart or Automatic mode. Manual calculation remains the default for network locations.
+- **Workspaces** saved in Downloads now remember how you sorted regular folders. Leaving Downloads restores that order even after restarting.
+
+**Windows x64 update** — Close PaneScout, extract `PaneScout-v0.7.1-win-x64.zip` into the existing directory and keep `Data` to retain settings and search indexes.
+
+### 中文说明
+
+- **多窗口设置**按本次改动合并保存，避免覆盖其他窗口的固定目录、工作区和偏好设置。切回窗口时会同步固定目录和工作区。
+- **文件夹大小**支持在本地 NTFS 磁盘上跨重启复用。PaneScout 会先核对 Windows 变更日志，目录有变化或无法核实时按原设置重新统计。升级后首次统计会重建大小缓存。
+- **快速预览**每个窗口最多同时处理一个任务，只保留最后一次待处理的选择。切换文件时，支持取消的图片解码器会提前停止。
+- **网络目录**的大小在 60 秒后过期，默认仍需手动计算。在智能或自动模式下启用网络目录统计后，可见目录会自动更新。
+- **工作区排序**会同时记住“下载”和普通目录的排序方式。保存并重新打开工作区后，离开“下载”即可恢复原来的排序。
+
+**Windows x64 升级方法** — 关闭 PaneScout，将 `PaneScout-v0.7.1-win-x64.zip` 解压到原目录，保留 `Data` 文件夹即可沿用设置和搜索索引。
+
 ## v0.7.0
 
 ### English

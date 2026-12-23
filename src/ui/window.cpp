@@ -732,6 +732,8 @@ void Window::start(int side, bool rebuildIndex) {
     KillTimer(hwnd,10+side);
     KillTimer(hwnd,40+side);
     KillTimer(hwnd,50+side);
+    KillTimer(hwnd,56+side);
+    p.nextExpiry=0;
     const bool reuse=t.fast && p.engine && !rebuildIndex;
     p.stop(reuse);
     p.summary.clear();
@@ -856,7 +858,15 @@ wstring Window::sizeText(Pane& p,const Entry& entry) {
         if (index && p.sizing->rows[index-1].path==path) return {};
     }
     const auto total=folderSizes.get(path,hidden);
-    if (!total.completeAt(p.scan->opened)) return {};
+    const auto now=p.scan->network?GetTickCount64():p.scan->opened;
+    if (!total.completeAt(now)) return {};
+    if (p.scan->network) {
+        const auto expiry=total.measured+60000;
+        if (!p.nextExpiry || expiry<p.nextExpiry) {
+            p.nextExpiry=expiry;
+            SetTimer(hwnd,56+(&p-panes),UINT(expiry-now),nullptr);
+        }
+    }
     return formatSize(total.bytes);
 }
 
@@ -1144,6 +1154,9 @@ LRESULT Window::message(UINT msg, WPARAM w, LPARAM l) {
             for (auto& p:panes) if (p.sizing && !p.manualSize) p.sizing->cancelled=true;
         if (w!=SIZE_MINIMIZED && log) layout();
         return 0;
+    case WM_ACTIVATE:
+        if (LOWORD(w)!=WA_INACTIVE && !popupMenu) loadSettings(true);
+        break;
     case WM_SETFOCUS:
         if (tool!=Tool::Computer) SetFocus(tool==Tool::Browse?pane().list:results);
         return 0;
@@ -1346,6 +1359,15 @@ LRESULT Window::message(UINT msg, WPARAM w, LPARAM l) {
         tick();
         return 0;
     case WM_TIMER:
+        if (w==56 || w==57) {
+            KillTimer(hwnd,w);
+            const int side=int(w)-56;
+            auto& p=panes[side];
+            p.nextExpiry=0;
+            InvalidateRect(p.list,nullptr,FALSE);
+            if (sizeNetwork) scheduleSizes(side);
+            return 0;
+        }
         if (w==54 || w==55) {
             KillTimer(hwnd,w);
             const auto side=int(w)-54;

@@ -47,6 +47,7 @@ struct Pane {
     std::shared_ptr<Analysis> sizing;
     bool manualSize=false;
     size_t lastSizeRow=0;
+    ULONGLONG nextExpiry=0;
     std::shared_ptr<FastSearch> engine;
     vector<const Entry*> order, visible;
     bool loading = false, rebuilding = false, failed = false, entering = true;
@@ -129,7 +130,7 @@ struct PreviewData {
     vector<DWORD> pixels;
     int width = 0, height = 0;
 };
-void loadPreview(HWND hwnd, std::shared_ptr<PreviewData> data, Entry item, int width, int height);
+struct PreviewQueue;
 
 struct Change {
     Path before, after;
@@ -137,7 +138,6 @@ struct Change {
     Bytes id;
 };
 using Changes = vector<Change>;
-bool identity(const Path& path, DWORD& volume, Bytes& id);
 
 struct Job {
     Command action;
@@ -197,6 +197,7 @@ struct Window {
     vector<Path> pins;
     vector<Workspace> spaces;
     vector<Hit> hits;
+    std::shared_ptr<PreviewQueue> previews;
     std::shared_ptr<PreviewData> detail;
     wstring previewName, previewInfo;
     std::deque<Job> jobs;
@@ -205,6 +206,7 @@ struct Window {
     vector<Changes> undo;
     Path data;
     wstring configError;
+    FILETIME settingsModified{};
     Tool tool=Tool::Browse;
     vector<Path> basket;
     std::shared_ptr<Analysis> report;
@@ -319,10 +321,10 @@ struct Window {
     void queue(Job job);
     void runNext();
     void finishJob();
-    void loadSettings();
+    void loadSettings(bool listsOnly=false);
     void settings();
     void updateLanguage();
-    void saveSettings();
+    void saveSettings(std::wstring_view key,const wstring& name={});
     void workspace(Command action, int index);
     ~Window();
 };

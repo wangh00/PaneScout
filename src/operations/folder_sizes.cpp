@@ -1,4 +1,5 @@
 #include "folder_sizes.h"
+#include "search/index.h"
 #include "filesystem/watch.h"
 #include <winioctl.h>
 #include <fstream>
@@ -6,8 +7,8 @@
 FolderSizes folderSizes;
 
 namespace {
-constexpr size_t maxEntries=4096, maxCharacters=1024*1024;
-constexpr DWORD version=0x31535a46;
+constexpr size_t maxEntries=4096, maxCacheBytes=2*1024*1024;
+constexpr DWORD version=0x32535a46;
 
 enum class Policy { Visible, Hover, Manual };
 
@@ -73,16 +74,19 @@ FolderTotal FolderSizes::get(const Path& path,bool hidden) {
 }
 
 void FolderSizes::put(const Path& path,FolderTotal total) {
-    const auto [it,inserted]=totals.insert_or_assign(path,total);
-    if (inserted) characters+=it->first.native().size();
-    if (totals.size()<=maxEntries && characters<=maxCharacters) return;
+    auto [it,inserted]=totals.try_emplace(path);
+    if (inserted) cacheBytes+=path.native().size()*sizeof(wchar_t);
+    cacheBytes-=it->second.idBytes();
+    cacheBytes+=total.idBytes();
+    it->second=std::move(total);
+    if (totals.size()<=maxEntries && cacheBytes<=maxCacheBytes) return;
     vector<ULONGLONG> ages;
     for (const auto& pair:totals) ages.push_back(pair.second.measured);
     const auto cutoff=ages.begin()+ages.size()/4;
     std::nth_element(ages.begin(),cutoff,ages.end());
-    for (auto i=totals.begin();i!=totals.end() && (totals.size()>maxEntries*3/4 || characters>maxCharacters*3/4);) {
+    for (auto i=totals.begin();i!=totals.end() && (totals.size()>maxEntries*3/4 || cacheBytes>maxCacheBytes*3/4);) {
         if (i->second.measured>*cutoff) { ++i; continue; }
-        characters-=i->first.native().size();
+        cacheBytes-=i->first.native().size()*sizeof(wchar_t)+i->second.idBytes();
         i=totals.erase(i);
     }
 }
@@ -98,7 +102,7 @@ void FolderSizes::invalidate(const Path& path) {
     std::lock_guard guard(lock);
     for (auto i=totals.begin();i!=totals.end();) {
         if (!under(path,i->first) && !under(i->first,path)) { ++i; continue; }
-        characters-=i->first.native().size();
+        cacheBytes-=i->first.native().size()*sizeof(wchar_t)+i->second.idBytes();
         i=totals.erase(i);
         dirty=true;
     }
@@ -111,7 +115,7 @@ void FolderSizes::clear() {
     for (auto& request:requests) request.job->cancelled=true;
     requests.clear();
     totals.clear();
-    characters=0;
+    cacheBytes=0;
     dirty=true;
     wake.notify_one();
 }
@@ -120,26 +124,38 @@ void FolderSizes::load() {
     std::ifstream input(file,std::ios::binary|std::ios::ate);
     if (!input) return;
     diskBytes=Bytes(input.tellg());
+    if (diskBytes>maxCacheBytes+maxEntries*64) return;
     input.seekg(0);
     DWORD magic;
     if (!input.read(reinterpret_cast<char*>(&magic),sizeof(magic)) || magic!=version) return;
     for (size_t i=0;i<maxEntries;++i) {
         DWORD length;
-        Bytes bytes;
+        FolderTotal total;
+        auto folders=std::make_shared<FolderIds>();
+        DWORD count;
         BYTE hidden;
         if (!input.read(reinterpret_cast<char*>(&length),sizeof(length)) || !length || length>32767) break;
         wstring name(length,0);
         if (!input.read(reinterpret_cast<char*>(name.data()),length*sizeof(wchar_t)) ||
-            !input.read(reinterpret_cast<char*>(&bytes),sizeof(bytes)) ||
-            !input.read(reinterpret_cast<char*>(&hidden),sizeof(hidden))) break;
+            !input.read(reinterpret_cast<char*>(&total.bytes),sizeof(total.bytes)) ||
+            !input.read(reinterpret_cast<char*>(&hidden),sizeof(hidden)) ||
+            !input.read(reinterpret_cast<char*>(&total.journal),sizeof(total.journal)) ||
+            !input.read(reinterpret_cast<char*>(&total.cursor),sizeof(total.cursor)) ||
+            !input.read(reinterpret_cast<char*>(&folders->volume),sizeof(folders->volume)) ||
+            !input.read(reinterpret_cast<char*>(&count),sizeof(count)) || !count || count>FolderIds::limit) break;
+        folders->ids.resize(count);
+        if (!input.read(reinterpret_cast<char*>(folders->ids.data()),count*sizeof(Bytes))) break;
+        total.measured=1;
+        total.hidden=hidden!=0;
+        total.folders=std::move(folders);
         std::lock_guard guard(lock);
         if (dirty) return;
-        put(name,{bytes,1,bool(hidden)});
+        put(name,std::move(total));
     }
 }
 
 void FolderSizes::save(const Totals& snapshot) {
-    if (snapshot.empty()) {
+    if (std::none_of(snapshot.begin(),snapshot.end(),[](const auto& item){return bool(item.second.folders);})) {
         if (DeleteFileW(file.c_str())) diskBytes=0;
         return;
     }
@@ -150,13 +166,19 @@ void FolderSizes::save(const Totals& snapshot) {
     std::ofstream output(tmp,std::ios::binary|std::ios::trunc);
     output.write(reinterpret_cast<const char*>(&version),sizeof(version));
     for (const auto& [path,total]:snapshot) {
-        if (total.partial || !path.is_absolute()) continue;
+        if (!total.folders) continue;
         const DWORD length=DWORD(path.native().size());
         const BYTE hidden=total.hidden;
         output.write(reinterpret_cast<const char*>(&length),sizeof(length));
         output.write(reinterpret_cast<const char*>(path.c_str()),length*sizeof(wchar_t));
         output.write(reinterpret_cast<const char*>(&total.bytes),sizeof(total.bytes));
         output.write(reinterpret_cast<const char*>(&hidden),sizeof(hidden));
+        output.write(reinterpret_cast<const char*>(&total.journal),sizeof(total.journal));
+        output.write(reinterpret_cast<const char*>(&total.cursor),sizeof(total.cursor));
+        output.write(reinterpret_cast<const char*>(&total.folders->volume),sizeof(total.folders->volume));
+        const auto count=DWORD(total.folders->ids.size());
+        output.write(reinterpret_cast<const char*>(&count),sizeof(count));
+        output.write(reinterpret_cast<const char*>(total.folders->ids.data()),total.idBytes());
     }
     const auto size=output.tellp();
     output.close();
@@ -165,6 +187,45 @@ void FolderSizes::save(const Totals& snapshot) {
         return;
     }
     DeleteFileW(tmp.c_str());
+}
+
+void FolderSizes::verify(HANDLE volume,const Analysis& job,int hovered,Bytes journal,LONGLONG cursor) {
+    Catalog changes{job.root};
+    changes.journal=journal;
+    changes.cursor=cursor;
+    std::unordered_map<Bytes,LONGLONG> changed;
+    Totals candidates;
+    for (size_t i=0;i<job.rows.size();++i) {
+        if (hovered>=0 && int(i)!=hovered) continue;
+        const auto& row=job.rows[i];
+        const auto total=get(row.path,job.hidden);
+        if (!total.folders || total.journal!=journal || total.cursor>cursor ||
+            total.cursor<cursor-16*1024*1024 || total.completeAt(GetTickCount64())) continue;
+        candidates.emplace(row.path,total);
+        changes.cursor=std::min(changes.cursor,total.cursor);
+        for (const auto id:total.folders->ids) changed.emplace(id,-1);
+    }
+    if (candidates.empty()) return;
+    const auto note=[&](Bytes parent,Bytes fileId,LONGLONG usn) {
+        for (const auto id:{parent,fileId}) {
+            const auto it=changed.find(id);
+            if (it!=changed.end()) it->second=usn;
+        }
+    };
+    if (!readJournal(volume,changes,note,[&](size_t){return !job.cancelled;})) return;
+    for (const auto& [path,total]:candidates) {
+        if (job.cancelled) return;
+        const auto& ids=total.folders->ids;
+        if (std::any_of(ids.begin(),ids.end(),[&](Bytes id){return changed.at(id)>=total.cursor;})) continue;
+        DWORD serial;
+        Bytes id;
+        if (!identity(path,serial,id) || serial!=total.folders->volume || id!=ids.front()) continue;
+        std::lock_guard guard(lock);
+        const auto it=totals.find(path);
+        if (job.cancelled || it==totals.end() || it->second.folders!=total.folders) continue;
+        it->second.measured=GetTickCount64();
+        it->second.cursor=changes.cursor;
+    }
 }
 
 void FolderSizes::run() {
@@ -190,6 +251,18 @@ void FolderSizes::run() {
         auto& job=*active;
         guard.unlock();
         const auto plan=job.cancelled?Policy::Manual:policy(request);
+        const auto root=job.root.root_path();
+        Catalog checkpoint{root};
+        if (plan!=Policy::Manual && (plan!=Policy::Hover || request.hovered>=0) &&
+            root.root_name().native().size()==2 && GetDriveTypeW(root.c_str())==DRIVE_FIXED) {
+            const auto volume=CreateFileW(root.c_str(),FILE_READ_ATTRIBUTES,
+                FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,nullptr,OPEN_EXISTING,FILE_FLAG_BACKUP_SEMANTICS,nullptr);
+            if (volume!=INVALID_HANDLE_VALUE) {
+                if (beginJournal(volume,checkpoint) && !request.manual)
+                    verify(volume,job,plan==Policy::Hover?request.hovered:-1,checkpoint.journal,checkpoint.cursor);
+                CloseHandle(volume);
+            }
+        }
         const auto yieldToTransfer=[&] {
             std::unique_lock pause(lock);
             while (transfers && !job.cancelled) wake.wait_for(pause,std::chrono::milliseconds(200));
@@ -204,10 +277,17 @@ void FolderSizes::run() {
             if (!request.manual && previous.measured>1 && GetTickCount64()-previous.measured<60000) continue;
             job.checked=i+1;
             SpaceUpdate update{i};
-            job.measure(path,update,yieldToTransfer);
+            auto folders=checkpoint.journal?std::make_shared<FolderIds>():nullptr;
+            job.measure(path,update,yieldToTransfer,folders.get());
+            FolderTotal total{update.bytes,GetTickCount64(),job.hidden,update.skipped!=0};
+            if (!total.partial && folders && !folders->ids.empty()) {
+                total.journal=checkpoint.journal;
+                total.cursor=checkpoint.cursor;
+                total.folders=std::move(folders);
+            }
             std::lock_guard result(lock);
             if (job.cancelled) break;
-            put(path,{update.bytes,GetTickCount64(),job.hidden,update.skipped!=0});
+            put(path,std::move(total));
             dirty=true;
         }
         job.ready=true;

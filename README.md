@@ -34,6 +34,8 @@ Open **Settings → Folder sizes** to choose Smart, Automatic, On hover, Manual 
 
 Sizes sum logical file lengths and follow the hidden items setting. The Size column stays blank for unknown, pending, unverified or partial totals. Confirmed empty folders show `0 B`. Clear the `Data\FolderSize` cache in Settings. Disk usage and complete size information from a current-folder search index can also populate the cache.
 
+On local NTFS drives, PaneScout checks cached totals against the Windows change journal after a restart. A missing or incomplete history triggers a fresh calculation under the selected policy. Network totals expire after 60 seconds. With network calculation enabled in Smart or Automatic mode, visible folders refresh on demand.
+
 The Windows Downloads folder shows files and folders together, most recently modified first. Click a column header to change the order. Leaving Downloads restores the previous sort for regular folders.
 
 ## Find files
