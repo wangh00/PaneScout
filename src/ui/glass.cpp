@@ -521,7 +521,7 @@ void Window::button(HDC dc,RECT r,Command cmd,int side,int index,const wstring& 
     const int inset=int(px(2)*pulse+.5f);
     InflateRect(&r,-inset,-inset);
     const bool toolAction=cmd==OpenTagged || cmd==EditTags || cmd==RemoveTag || cmd==SpaceDrill || cmd==PickRoot || cmd==PickRight || cmd==RefreshDrives || cmd==ScanAgain || cmd==CancelScan ||
-        cmd==SpaceUp || cmd==LocateItem || cmd==LocateRight;
+        cmd==SpaceUp || cmd==SpaceSkipped || cmd==LocateItem || cmd==LocateRight;
     const bool utility=cmd==ShowTool && index>0;
     const bool sideItem=cmd==ShowTag || cmd==DriveOpen || cmd==TreeOpen || cmd==Place || cmd==LoadSpace || cmd==SaveSpace || utility;
     if (primary && enabled) glass(dc,r,Material::Primary);
@@ -811,7 +811,7 @@ void Window::tick() {
             }
             continue;
         }
-        const RECT header{sidebar.right,0,content.right,px(motion==&graphMotion?326:198)};
+        const RECT header{sidebar.right,0,content.right,tool==Tool::Space?reportY:px(198)};
         InvalidateRect(hwnd,&header,FALSE);
     }
     if (resizing && tool==Tool::Browse) layout();
@@ -835,7 +835,7 @@ LRESULT Window::styleRows(NMLVCUSTOMDRAW& drawing) {
     const auto list=paint.hdr.hwndFrom;
     const bool paper=wallpaper && backdropLayout.right && transparency[2];
     const bool mark=!tags.empty() && (list==panes[0].list || list==panes[1].list ||
-                    (list==results && tool==Tool::Tags));
+                    (list==results && (tool==Tool::Tags || (tool==Tool::Space && fileRanking()))));
     const bool tracking=paint.hdr.hwndFrom==hoverList && hoverRow>=0;
     constexpr COLORREF hoverShade=RGB(229,233,238),selectedHover=RGB(197,202,208);
     if (paint.dwDrawStage==CDDS_PREPAINT) {
@@ -875,7 +875,9 @@ LRESULT Window::styleRows(NMLVCUSTOMDRAW& drawing) {
                 ImageList_Draw(images,item.iImage,paint.hdc,icon.left,icon.top,ILD_TRANSPARENT);
             }
             if (!mark) continue;
-            const auto mask=list==results?tagMask(report->rows[rowIndex[i]].path):tagMask(entries[i]->path());
+            const auto& path=list==results && tool==Tool::Space?spaceFiles[i]->path:
+                list==results?report->rows[rowIndex[i]].path:entries[i]->path();
+            const auto mask=tagMask(path);
             const bool stacked=std::popcount(mask)>4;
             int dot=0;
             for (int color=0;color<allTags;++color) {

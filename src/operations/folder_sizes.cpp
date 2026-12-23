@@ -186,17 +186,21 @@ Policy policy(const SizeRequest& request) {
     if (drive!=DRIVE_FIXED) return Policy::Manual;
     if (request.mode==SizeMode::Hover) return Policy::Hover;
     if (request.mode==SizeMode::Automatic || request.allowHdd) return Policy::Visible;
+    return lowSeekCost(root)?Policy::Visible:Policy::Hover;
+}
+}
+
+bool lowSeekCost(const Path& root) {
     const auto volume=CreateFileW((L"\\\\.\\"+root.root_name().wstring()).c_str(),0,
         FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,nullptr,OPEN_EXISTING,0,nullptr);
-    if (volume==INVALID_HANDLE_VALUE) return Policy::Hover;
+    if (volume==INVALID_HANDLE_VALUE) return false;
     STORAGE_PROPERTY_QUERY query{StorageDeviceSeekPenaltyProperty,PropertyStandardQuery};
     DEVICE_SEEK_PENALTY_DESCRIPTOR info{};
     DWORD bytes;
     const auto ok=DeviceIoControl(volume,IOCTL_STORAGE_QUERY_PROPERTY,&query,sizeof(query),
                                   &info,sizeof(info),&bytes,nullptr);
     CloseHandle(volume);
-    return ok && bytes>=sizeof(info) && !info.IncursSeekPenalty?Policy::Visible:Policy::Hover;
-}
+    return ok && bytes>=sizeof(info) && !info.IncursSeekPenalty;
 }
 
 void FolderSizes::open(const Path& data) {

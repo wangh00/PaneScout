@@ -279,12 +279,14 @@ void Window::create(const Path& initial) {
         column(log,i,tr(taskHeaders[i]),px(i?400:140));
     setFonts();
     DragAcceptFiles(hwnd, TRUE);
-    if (initial.empty()) showTool(Tool::Computer);
-    if (!initial.empty()) {
+    const bool browse=!initial.empty() || (resume && restoreSession());
+    resume=false;
+    if (!browse) showTool(Tool::Computer);
+    if (browse) {
         refreshDrives();
         layout();
-        start(0);
-        focus(0);
+        for (int side=0;side<=int(dual);++side) start(side);
+        focus(active);
     }
     if (!configError.empty()) showError(hwnd, configError);
 }
@@ -922,6 +924,7 @@ wstring Window::sizeText(Pane& p,const Entry& entry) {
 }
 
 void Window::resetSizes(bool clear) {
+    if (clear) spaceHistory.clear();
     if (clear || sizeMode!=SizeMode::Off) folderSizes.open(data);
     if (clear) folderSizes.clear();
     if (tool!=Tool::Browse) return;

@@ -1,7 +1,5 @@
 #include "glass.h"
 #include <wrl.h>
-#include <objidl.h>
-#include <gdiplus.h>
 #include <unordered_map>
 
 namespace {
@@ -10,7 +8,7 @@ constexpr Text differences[]{Text::Equal,Text::LeftOnly,Text::RightOnly,Text::Co
 constexpr Text columns[][4]{
     {},
     {Text::RelativePath,Text::Comparison,Text::LeftSize,Text::RightSize},
-    {Text::Name,Text::Files,Text::LogicalSize,Text::Share},
+    {Text::Name,Text::SpaceMeasured,Text::SpaceShare,Text::SpaceChart},
     {},
     {Text::Name,Text::Type,Text::Size,Text::ParentFolder}
 };
@@ -43,15 +41,6 @@ Path chooseFolder(HWND owner,LPCWSTR title,const Path& initial) {
     Path result=path;
     CoTaskMemFree(path);
     return result;
-}
-
-namespace {
-wstring percent(Bytes part,Bytes total) {
-    if (!part || !total) return L"0%";
-    const int tenth=int(1000.*part/total+.5);
-    if (!tenth) return L"<0.1%";
-    return to_wstring(tenth/10)+L"."+to_wstring(tenth%10)+L"%";
-}
 }
 
 void Window::hint(Command action) {
@@ -99,6 +88,13 @@ void Window::showTool(Tool next) {
     hover=-1;
     hits.clear();
     hint(ShowTool);
+    if (tool==Tool::Space) {
+        ListView_SetItemCount(results,0);
+        spaceHistory.clear();
+        spaceFiles.clear();
+        spaceGroup=-1;
+        threshold=0;
+    }
     tool=next;
     reportFilter=0;
     filterFrom=0;
@@ -131,9 +127,27 @@ void Window::showTool(Tool next) {
 }
 
 void Window::beginReport(Path root,Path right) {
-    if (report) report->cancelled=true;
+    if (report && scanning) report->cancelled=true;
+    KillTimer(hwnd,30);
     ListView_SetItemCount(results,0);
     rowIndex.clear();
+    spaceFiles.clear();
+    cachedSpace=false;
+    countedFolders=totalFolders=0;
+    if (tool==Tool::Space) {
+        const auto now=GetTickCount64();
+        std::erase_if(spaceHistory,[&](const auto& previous) {
+            return previous->hidden!=hidden || now-previous->measured>300000;
+        });
+        for (const auto& previous:spaceHistory) {
+            if (previous->root!=root) continue;
+            report=previous;
+            scanning=false;
+            cachedSpace=true;
+            displaySpace(true);
+            return;
+        }
+    }
     report=std::make_shared<Analysis>();
     report->tool=tool;
     report->root=std::move(root);
@@ -144,9 +158,6 @@ void Window::beginReport(Path root,Path right) {
             if (tagFilter==allTags || (mask&(1u<<tagFilter))) report->rows.push_back({path});
     }
     scanning=true;
-    largest.clear();
-    activeFolders.clear();
-    countedFolders=totalFolders=0;
     scanStarted=GetTickCount64();
     std::thread(&Analysis::run,report).detach();
     SetTimer(hwnd,30,100,nullptr);
@@ -169,77 +180,6 @@ void Window::displayRows() {
     InvalidateRect(hwnd,nullptr,FALSE);
 }
 
-void Window::updateSpace() {
-    auto& job=*report;
-    const bool finished=job.ready || job.cancelled;
-    SpaceBatch batch;
-    {
-        std::lock_guard guard(job.batchLock);
-        std::swap(batch,job.pending);
-    }
-    const bool first=rowIndex.empty();
-    const bool startGraph=job.total==0;
-    job.skipped+=batch.skipped;
-    for (auto& row:batch.added) {
-        if (row.directory()) ++totalFolders;
-        job.files+=row.count;
-        job.total+=row.size;
-        rowIndex.push_back(job.rows.size());
-        job.rows.push_back(std::move(row));
-    }
-    for (const auto& change:batch.changes) {
-        auto& row=job.rows[change.index];
-        job.total+=change.bytes-row.size;
-        job.files+=change.files-row.count;
-        if (row.state==SizeState::Pending) activeFolders.push_back(change.index);
-        row.size=change.bytes;
-        row.count=change.files;
-        row.state=change.state;
-        if (change.state==SizeState::Counting) continue;
-        std::erase(activeFolders,change.index);
-        if (sizeMode!=SizeMode::Off && !job.cancelled)
-            folderSizes.remember(row.path,{row.size,GetTickCount64(),job.hidden,row.state==SizeState::Partial});
-        ++countedFolders;
-        job.skipped+=change.skipped;
-    }
-    const auto bigger=[&](size_t a,size_t b) {
-        if (job.rows[a].size!=job.rows[b].size) return job.rows[a].size>job.rows[b].size;
-        return job.rows[a].path<job.rows[b].path;
-    };
-    if (finished) {
-        KillTimer(hwnd,30);
-        scanning=false;
-        // 扫描过程中行位置保持稳定，排序后按原始行号恢复选择。
-        std::unordered_set<size_t> selected;
-        for (int i=ListView_GetNextItem(results,-1,LVNI_SELECTED);i>=0;i=ListView_GetNextItem(results,i,LVNI_SELECTED))
-            selected.insert(rowIndex[i]);
-        const int focus=ListView_GetNextItem(results,-1,LVNI_FOCUSED);
-        const size_t focused=focus<0?SIZE_MAX:rowIndex[focus];
-        ListView_SetItemState(results,-1,0,LVIS_SELECTED|LVIS_FOCUSED);
-        std::sort(rowIndex.begin(),rowIndex.end(),bigger);
-        ListView_SetItemCountEx(results,int(rowIndex.size()),LVSICF_NOSCROLL);
-        if (!selected.empty() || focus>=0) {
-            for (int i=0;i<int(rowIndex.size());++i) {
-                const UINT state=(selected.contains(rowIndex[i])?LVIS_SELECTED:0) |
-                                 (rowIndex[i]==focused?LVIS_FOCUSED:0);
-                if (state) ListView_SetItemState(results,i,state,state);
-                if (state&LVIS_FOCUSED) ListView_EnsureVisible(results,i,FALSE);
-            }
-        }
-    }
-    if (!finished && !batch.added.empty())
-        ListView_SetItemCountEx(results,int(rowIndex.size()),LVSICF_NOSCROLL);
-    if (finished || !batch.changes.empty() || !batch.added.empty()) {
-        largest.resize(std::min<size_t>(5,rowIndex.size()));
-        if (finished) std::copy_n(rowIndex.begin(),largest.size(),largest.begin());
-        if (!finished) std::partial_sort_copy(rowIndex.begin(),rowIndex.end(),largest.begin(),largest.end(),bigger);
-        InvalidateRect(results,nullptr,FALSE);
-    }
-    if (first && !rowIndex.empty() && finished) enterList(results);
-    if (startGraph && job.total) play(graphMotion,370);
-    InvalidateRect(hwnd,nullptr,FALSE);
-}
-
 void Window::layoutTool() {
     const auto title=wstring(tr(titles[int(tool)]))+L"  —  PaneScout";
     if (controlText(hwnd)!=title) SetWindowTextW(hwnd,title.c_str());
@@ -247,20 +187,35 @@ void Window::layoutTool() {
         ShowWindow(results,SW_HIDE);
         return;
     }
-    reportY=px(tool==Tool::Space?304:198);
+    reportY=px(tool==Tool::Space?264:198);
     if (tool==Tool::Tags) reportY=px(132);
     const int width=content.right-content.left-px(32);
     MoveWindow(results,content.left+px(16),reportY,width,content.bottom-reportY,TRUE);
     const int available=width-px(20);
     const bool stats=tool==Tool::Compare || tool==Tool::Space;
     const int last=stats?px(110):std::max(px(132),available*40/100);
-    const int sizes[]{available-last-px(202),px(98),px(104),last};
+    int sizes[]{available-last-px(202),px(98),px(104),last};
+    const auto* headers=columns[int(tool)];
+    if (tool==Tool::Space) {
+        static constexpr Text files[]{Text::Name,Text::Size,Text::Modified,Text::ParentFolder};
+        static constexpr Text types[]{Text::Type,Text::SpaceMeasured,Text::SpaceShare,Text::SpaceLargestName};
+        static constexpr Text review[]{Text::SpaceReview,Text::SpaceMeasured,Text::SpaceShare,Text::SpaceRule};
+        if (reportFilter==2) headers=types;
+        if (reportFilter==3) headers=review;
+        if (fileRanking()) headers=files;
+        sizes[1]=px(114);
+        sizes[2]=px(fileRanking()?165:86);
+        if (reportFilter>=2 && !fileRanking() && available>=px(700)) sizes[2]=px(160);
+        sizes[3]=(available-sizes[1]-sizes[2])*(reportFilter==3 && !fileRanking()?55:45)/100;
+        sizes[0]=available-sizes[1]-sizes[2]-sizes[3];
+    }
     for (int i=0;i<4;++i) {
         LVCOLUMNW col{LVCF_TEXT|LVCF_WIDTH};
-        col.pszText=const_cast<LPWSTR>(tr(columns[int(tool)][i]));
+        col.pszText=const_cast<LPWSTR>(tr(headers[i]));
         col.cx=sizes[i];
         ListView_SetColumn(results,i,&col);
     }
+    ListView_SetExtendedListViewStyleEx(results,LVS_EX_INFOTIP,tool==Tool::Space?LVS_EX_INFOTIP:0);
     ShowWindow(results,SW_SHOWNA);
 }
 
@@ -323,11 +278,7 @@ void Window::drawTool(HDC dc) {
         action(LocateItem,tr(Text::LocateLeft),wide?84:75,row && !row->path.empty());
         action(LocateRight,tr(Text::LocateRight),wide?84:75,row && !row->other.empty());
     }
-    if (tool==Tool::Space) {
-        action(SpaceUp,tr(Text::Up),82,job.root.has_relative_path());
-        action(SpaceDrill,tr(Text::Enter),90,selected==1 && job.rows[rowIndex[ListView_GetNextItem(results,-1,LVNI_SELECTED)]].directory());
-        action(LocateItem,tr(Text::Locate),64,selected==1);
-    }
+    if (tool==Tool::Space) return drawSpace(dc);
     wstring status;
     if (scanning) {
         status=job.cancelled?tr(Text::Stopping):tr(Text::Scanned)+to_wstring(job.scanned.load())+tr(Text::Items);
@@ -341,66 +292,14 @@ void Window::drawTool(HDC dc) {
             to_wstring(job.rows.size()-job.differences)+tr(Text::SameCount);
         if (job.skipped) status+=tr(Text::SkippedCount)+to_wstring(job.skipped)+tr(Text::Items);
     }
-    const bool spaceChart=tool==Tool::Space && (scanning || job.cancelled || job.issue.empty());
-    if (spaceChart) {
-        const DWORD colors[]{0xff171717,0xff474747,0xff717171,0xff949494,0xffb4b4b4,0xffd6d6d6};
-        const int top=px(172), size=px(96);
-        const int n=int(largest.size());
-        const int graphX=left+px(118);
-        const int step=(right-graphX)/2;
-        float angle=-90.f;
-        Bytes remaining=job.total;
-        for (int i=0;i<=n;++i) {
-            const auto bytes=i==n?remaining:job.rows[largest[i]].size;
-            if (!bytes) break;
-            const auto sweep=float(360.*bytes/job.total);
-            const int colX=graphX+i%2*step, rowY=top+i/2*px(32);
-            const Gdiplus::Color color(colors[i]);
-            {
-                Gdiplus::Graphics g(dc);
-                g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
-                Gdiplus::Pen pen(color,float(px(15)));
-                const float visible=std::clamp(360.f*graphMotion.value-90.f-angle,0.f,sweep);
-                g.DrawArc(&pen,left+px(8),top+px(8),size-px(16),size-px(16),angle,visible);
-                Gdiplus::SolidBrush dot(color);
-                g.FillEllipse(&dot,colX,rowY+px(11),px(10),px(10));
-            }
-            angle+=sweep;
-            remaining-=bytes;
-            label(dc,{colX+px(18),rowY,colX+step-px(66),rowY+px(32)},
-                i==n?tr(Text::Other):job.rows[largest[i]].path.filename().wstring(),font,ink);
-            label(dc,{colX+step-px(66),rowY,colX+step-px(12),rowY+px(32)},percent(bytes,job.total),captionFont,muted,DT_RIGHT);
-        }
-        if (job.total) label(dc,{left,top,left+size,top+size},formatSize(job.total),captionFont,ink,DT_CENTER);
-        if (!job.total) {
-            const auto message=scanning?tr(Text::Measuring):job.cancelled?tr(Text::ScanStopped):tr(Text::NoUsage);
-            label(dc,{left,top,right,top+size},message,font,muted,DT_CENTER);
-        }
-        if (scanning || job.cancelled) {
-            const auto state=scanning?tr(Text::Scanning):tr(Text::StoppedTotal);
-            status=state+formatSize(job.total)+L"    "+to_wstring(job.files)+tr(Text::FilesSpace)+
-                to_wstring(countedFolders)+L" / "+to_wstring(totalFolders)+tr(Text::FoldersDone);
-            if (scanning) status+=L"    "+to_wstring((GetTickCount64()-scanStarted)/1000)+tr(Text::Seconds);
-            wstring current;
-            for (const auto i:activeFolders) {
-                if (!current.empty()) current+=L"、";
-                current+=job.rows[i].path.filename().wstring();
-            }
-            const auto note=job.cancelled?tr(Text::PartialInfo):
-                tr(Text::Scanned)+to_wstring(job.scanned.load())+tr(Text::CountingItems)+(current.empty()?job.root.wstring():current);
-            label(dc,{left,top+size,right,reportY},note,captionFont,muted);
-        }
-        if (ready) status=tr(Text::FolderTotal)+formatSize(job.total)+L"    "+to_wstring(job.files)+tr(Text::FileCount)+status;
-        if (ready && job.capacity) label(dc,{x,y,right,y+px(34)},tr(Text::Free)+formatSize(job.free)+L" / "+formatSize(job.capacity),captionFont,muted,DT_RIGHT);
-    }
-    if (!spaceChart)
-        label(dc,{left,y+px(36),right,reportY},status,font,muted);
+    label(dc,{left,y+px(36),right,reportY},status,font,muted);
     fill(dc,{content.left,content.bottom,content.right,content.bottom+1},line);
-    const auto footer=spaceChart?status:to_wstring(rowIndex.size())+tr(Text::ItemsSelected)+to_wstring(selected)+tr(Text::Items);
+    const auto footer=to_wstring(rowIndex.size())+tr(Text::ItemsSelected)+to_wstring(selected)+tr(Text::Items);
     label(dc,{left,content.bottom,right,content.bottom+px(32)},footer,captionFont,muted);
 }
 
 LRESULT Window::toolNotify(NMHDR* header) {
+    if (tool==Tool::Space) return spaceNotify(header);
     if (header->code==NM_CUSTOMDRAW) {
         auto& draw=*reinterpret_cast<NMLVCUSTOMDRAW*>(header);
         const auto result=styleRows(draw);
@@ -418,7 +317,7 @@ LRESULT Window::toolNotify(NMHDR* header) {
         return 0;
     }
     if (header->code==NM_DBLCLK && reinterpret_cast<NMITEMACTIVATE*>(header)->iItem>=0)
-        toolCommand(tool==Tool::Tags?OpenTagged:tool==Tool::Space?SpaceDrill:LocateItem,0);
+        toolCommand(tool==Tool::Tags?OpenTagged:LocateItem,0);
     if (header->code!=LVN_GETDISPINFOW) return 0;
     auto& item=reinterpret_cast<NMLVDISPINFOW*>(header)->item;
     const auto& row=report->rows[rowIndex[item.iItem]];
@@ -426,8 +325,6 @@ LRESULT Window::toolNotify(NMHDR* header) {
     if (item.mask&LVIF_IMAGE) item.iImage=row.directory()?0:fileImage(PathFindExtensionW(path.c_str()));
     if (!(item.mask&LVIF_TEXT)) return 0;
     wstring value;
-    const bool waiting=row.state==SizeState::Pending;
-    const bool measuring=row.state==SizeState::Counting;
     const bool tagged=tool==Tool::Tags;
     switch (item.iSubItem) {
     case 0:
@@ -437,21 +334,13 @@ LRESULT Window::toolNotify(NMHDR* header) {
     case 1:
         if (tool==Tool::Compare) value=tr(differences[int(row.difference)]);
         if (tagged) value=row.difference==Difference::Unreadable?tr(Text::Unavailable):row.directory()?tr(Text::Folder):tr(Text::File);
-        if (tool==Tool::Space) {
-            value=to_wstring(row.count);
-            if (waiting) value=tr(Text::Pending);
-            if (measuring) value=scanning?tr(Text::Counting):tr(Text::Stopped);
-            if (row.state==SizeState::Partial) value+=tr(Text::Partial);
-        }
         break;
     case 2:
         if (row.path.empty() || (tagged && row.difference==Difference::Unreadable)) break;
         if (tool==Tool::Tags && row.directory()) break;
-        if (tool==Tool::Space && row.state!=SizeState::Complete) break;
-        value=row.directory() && tool!=Tool::Space?tr(Text::Folder):formatSize(row.size);
+        value=row.directory()?tr(Text::Folder):formatSize(row.size);
         break;
     case 3:
-        if (tool==Tool::Space) value=waiting || (measuring && !row.size)?L"—":percent(row.size,report->total);
         if (tagged) value=path.parent_path().wstring();
         if (tool==Tool::Compare && !row.other.empty()) {
             const bool dir=row.difference==Difference::Type?!row.directory():row.directory();
@@ -467,6 +356,11 @@ LRESULT Window::toolNotify(NMHDR* header) {
 vector<Path> Window::toolSelection(bool right) const {
     vector<Path> paths;
     for (int i=ListView_GetNextItem(results,-1,LVNI_SELECTED);i>=0;i=ListView_GetNextItem(results,i,LVNI_SELECTED)) {
+        if (tool==Tool::Space && fileRanking()) {
+            paths.push_back(spaceFiles[i]->path);
+            continue;
+        }
+        if (tool==Tool::Space && reportFilter!=0) continue;
         const auto& row=report->rows[rowIndex[i]];
         paths.push_back(right || row.path.empty()?row.other:row.path);
     }
@@ -518,7 +412,10 @@ void Window::toolCommand(Command action,int index) {
         if (path.empty()) return;
         return beginReport(action==PickRoot?path:report->root,action==PickRight?path:report->right);
     }
-    if (action==ScanAgain) return beginReport(report->root,report->right);
+    if (action==ScanAgain) {
+        spaceHistory.clear();
+        return beginReport(report->root,report->right);
+    }
     if (action==CancelScan) {
         if (!scanning) return;
         if (tool==Tool::Space && report->ready) return updateSpace();
@@ -526,12 +423,35 @@ void Window::toolCommand(Command action,int index) {
         if (tool==Tool::Space) updateSpace();
         return;
     }
-    if (action==SpaceUp) return beginReport(report->root.parent_path());
+    if (action==SpaceUp) {
+        if (spaceGroup>=0) {
+            spaceGroup=-1;
+            return displaySpace(true);
+        }
+        if (reportFilter!=0) return toolCommand(FilterReport,0);
+        if (report->root.has_relative_path()) beginReport(report->root.parent_path());
+        return;
+    }
+    if (action==SpaceThreshold) {
+        threshold=index;
+        return displaySpace(true);
+    }
+    if (action==SpaceSkipped) return skippedItems();
+    if (action==SpaceDrill && reportFilter>=2 && spaceGroup<0) {
+        const int selected=ListView_GetNextItem(results,-1,LVNI_SELECTED);
+        if (selected<0) return;
+        spaceGroup=int(rowIndex[selected]);
+        return displaySpace(true);
+    }
     if (action==FilterReport) {
-        if (scanning) return;
+        if (scanning && tool!=Tool::Space) return;
         filterFrom+=(reportFilter-filterFrom)*filterMotion.value;
         reportFilter=index;
-        play(filterMotion,400);
+        play(filterMotion,350);
+        if (tool==Tool::Space) {
+            spaceGroup=-1;
+            return displaySpace(true);
+        }
         return displayRows();
     }
     auto paths=toolSelection(action==LocateRight);
@@ -552,12 +472,18 @@ void Window::toolCommand(Command action,int index) {
         if (!ShellExecuteExW(&info)) showError(hwnd,errorText(GetLastError()));
         return;
     }
-    if (action==SpaceDrill && report->rows[rowIndex[ListView_GetNextItem(results,-1,LVNI_SELECTED)]].directory())
+    if (action==SpacePreview) {
+        navigate(paths.front().parent_path(),false,paths.front());
+        if (!preview) command(Preview);
+        return;
+    }
+    if (action==SpaceDrill && !fileRanking() && report->rows[rowIndex[ListView_GetNextItem(results,-1,LVNI_SELECTED)]].directory())
         return beginReport(paths.front());
     if (action==LocateItem || action==LocateRight || action==SpaceDrill) {
         const bool compare=tool==Tool::Compare && dual;
         const auto& path=paths.front();
         const bool right=compare && path==report->rows[rowIndex[ListView_GetNextItem(results,-1,LVNI_SELECTED)]].other;
+        if (tool==Tool::Space) return navigate(path.parent_path(),false,path);
         showTool(Tool::Browse);
         if (compare) focus(int(right));
         return navigate(path.parent_path(),false,path);

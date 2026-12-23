@@ -246,9 +246,7 @@ bool applyNames(HWND parent,Changes& changes,bool reverse) {
         CoCreateGuid(&guid);
         wchar_t key[40];
         StringFromGUID2(guid,key,40);
-        wchar_t exe[32768];
-        GetModuleFileNameW(nullptr,exe,ARRAYSIZE(exe));
-        const auto data=Path(exe).parent_path()/L"Data";
+        const auto& data=Window::data;
         CreateDirectoryW(data.c_str(),nullptr);
         CreateDirectoryW((data/L"Recovery").c_str(),nullptr);
         journal=data/L"Recovery"/(wstring(key)+L".tsv");

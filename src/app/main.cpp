@@ -1,4 +1,5 @@
 #include "ui/glass.h"
+#include "update.h"
 #include "ids.h"
 #include <objidl.h>
 #include <gdiplus.h>
@@ -17,6 +18,7 @@ void showError(HWND owner, const wstring& message) {
 
 static constexpr wchar_t windowClass[] = L"PaneScout.Window";
 static int windows = 0;
+bool lastWindow() { return windows==1; }
 
 void updateWindowsLanguage() {
     EnumThreadWindows(GetCurrentThreadId(),[](HWND hwnd,LPARAM) -> BOOL {
@@ -91,12 +93,34 @@ LRESULT CALLBACK windowProcedure(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
         if (--windows == 0) PostQuitMessage(0);
         return DefWindowProcW(hwnd, msg, w, l);
     }
+    if (msg==WM_CLOSE && window && lastWindow() && !window->transfer && !window->shellWorkers &&
+        updates.onExit && updates.ready && !updates.busy && updates.notify())
+        updates.install(*window,false);
     if (window) return window->message(msg, w, l);
     return DefWindowProcW(hwnd, msg, w, l);
 }
 
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     OleInitialize(nullptr);
+    const auto profile=knownFolder(FOLDERID_Profile);
+    if (profile.empty()) {
+        showError(nullptr,tr(Text::ProfileUnavailable));
+        OleUninitialize();
+        return 1;
+    }
+    Window::initializeData(profile);
+    int argc;
+    const auto args=CommandLineToArgvW(GetCommandLineW(),&argc);
+    const wstring arg=argc>1?args[1]:L"";
+    const DWORD pid=argc==3?wcstoul(args[2],nullptr,10):0;
+    LocalFree(args);
+    if (pid && (arg==L"--update-restart" || arg==L"--update-exit")) {
+        const auto code=applyUpdate(pid,arg==L"--update-restart");
+        OleUninitialize();
+        return code;
+    }
+    Window::resume=pid && arg==L"--updated";
+    updates.start();
     INITCOMMONCONTROLSEX controls{sizeof(controls), ICC_LISTVIEW_CLASSES | ICC_STANDARD_CLASSES | ICC_BAR_CLASSES};
     InitCommonControlsEx(&controls);
     BufferedPaintInit();
@@ -111,10 +135,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     LoadIconMetric(instance,MAKEINTRESOURCEW(ID_APP_ICON),LIM_SMALL,&wc.hIconSm);
     wc.lpszClassName = windowClass;
     RegisterClassExW(&wc);
-    int argc;
-    const auto args = CommandLineToArgvW(GetCommandLineW(), &argc);
-    launch(argc > 1 ? absolutePath(args[1], std::filesystem::current_path()) : Path{});
-    LocalFree(args);
+    launch(!arg.empty() && !Window::resume?absolutePath(arg,std::filesystem::current_path()):Path{});
+    if (windows && pid && arg==L"--updated") updateStarted(pid);
     MSG msg;
     while (windows && GetMessageW(&msg, nullptr, 0, 0) > 0) {
         if (msg.message == WM_KEYDOWN || msg.message == WM_SYSKEYDOWN) {

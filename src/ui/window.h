@@ -22,7 +22,7 @@ enum Command {
     TreeToggle, TreeOpen, DriveOpen, RefreshDrives, OpenWith, ChooseApp, ShellMenu, ShellAction, FolderAction,
     CompressZip, Extract, ExtractTo, Settings, MeasureFolder, ShowTool, PickRoot, PickRight, ScanAgain, CancelScan, FilterReport,
     LocateItem, CopyTagged, MoveTagged, RenameTagged,
-    SpaceUp, SpaceDrill, LocateRight, ShowTag, EditTags, RemoveTag, OpenTagged, ToggleTags
+    SpaceUp, SpaceDrill, SpaceThreshold, SpacePreview, SpaceSkipped, LocateRight, ShowTag, EditTags, RemoveTag, OpenTagged, ToggleTags
 };
 
 struct Tab {
@@ -216,7 +216,12 @@ struct Window {
     std::shared_ptr<Transfer> transfer;
     vector<Result> history;
     vector<Changes> undo;
-    Path data;
+    inline static Path data;
+    inline static bool resume=false;
+    Workspace captureSpace() const;
+    bool saveSession() const;
+    bool restoreSession();
+    static void initializeData(const Path& profile);
     wstring configError;
     FILETIME settingsModified{};
     Tool tool=Tool::Browse;
@@ -230,7 +235,11 @@ struct Window {
     vector<size_t> rowIndex;
     int reportFilter=0, reportY=0;
     bool scanning=false;
-    vector<size_t> largest, activeFolders;
+    std::deque<std::shared_ptr<Analysis>> spaceHistory;
+    RankedFiles spaceFiles;
+    int spaceGroup=-1, threshold=0;
+    bool cachedSpace=false;
+    bool fileRanking() const { return reportFilter==1 || spaceGroup>=0; }
     size_t countedFolders=0, totalFolders=0;
     ULONGLONG scanStarted=0;
     wstring tip;
@@ -315,6 +324,11 @@ struct Window {
     void beginReport(Path root, Path right={});
     void displayRows();
     void updateSpace();
+    void skippedItems();
+    void applySpaceRetry(const Analysis& retry,const vector<size_t>& indices);
+    void displaySpace(bool reset);
+    void drawSpace(HDC dc);
+    LRESULT spaceNotify(NMHDR* header);
     void refreshDrives();
     void resetTree();
     void toggleBranch(int index);
@@ -353,6 +367,7 @@ struct Window {
 };
 
 wstring controlText(HWND control);
+bool clipboard(HWND owner,Command action,const vector<Path>& sources);
 Path chooseFolder(HWND owner,LPCWSTR title,const Path& initial={});
 void showError(HWND owner, const wstring& message);
 void updateWindowsLanguage();

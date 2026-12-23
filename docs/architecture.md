@@ -4,7 +4,7 @@ PaneScout is a native C++20 application. Each top-level Win32 window owns a `Win
 
 | Directory | Responsibility |
 | --- | --- |
-| [app](../src/app) | Process startup, window lifetime, portable JSON settings and workspaces |
+| [app](../src/app) | Process startup, window lifetime, per-user JSON settings and workspaces |
 | [ui](../src/ui) | Window layout, glass rendering, commands, Shell menus, search dialog and tool views |
 | [filesystem](../src/filesystem) | Directory enumeration, recursive search, sorting and change notifications |
 | [search](../src/search) | Indexed name matching, query parsing, volume enumeration and change tracking |
@@ -20,8 +20,12 @@ A pane starts a scan for its current tab. Workers queue batches and notify the w
 
 - **Filter** matches the names already held by the pane.
 - **Conditional search** enumerates the directory tree on demand. It can filter by name, extension, size and modification date.
-- **Indexed search** keeps a catalog per root, persists it under `Data/Index` and checks cached data against the volume. Full-volume NTFS enumeration and journal updates depend on access and volume support. Directory walking and change notifications cover other cases.
+- **Indexed search** keeps a catalog per root, persists it under `%USERPROFILE%/.panescout/Index` and checks cached data against the volume. Full-volume NTFS enumeration and journal updates depend on access and volume support. Directory walking and change notifications cover other cases.
 
 ## Local files
 
-The executable location determines the data directory. `Data/settings.json` holds view settings, pins and workspaces. `Data/Index/*.mfi` contains the search catalog. Batch rename can write a recovery record in `Data/Recovery` before renaming items. These files can include private file names and paths. The release workflow uploads only `PaneScout.exe`, which embeds the license.
+The data directory is `.panescout` under the Windows profile folder (`FOLDERID_Profile`). On creation, PaneScout imports recognized files from the legacy `Data` directory beside the executable. `settings.json` holds preferences, tags, pins and workspaces. `Index/*.mfi` contains search catalogs and `FolderSize/totals.bin` stores folder totals. Batch rename can write a recovery record in `Recovery` before renaming items. These files can include private file names and paths. The release workflow publishes the license-bearing `PaneScout.exe` and a signed `update.json` manifest.
+
+## Software updates
+
+WinHTTP runs on demand on a worker thread. Windows CNG verifies the ECDSA P-256 signature and SHA-256 digest. The client derives the download path from a numeric version and the fixed release repository. `Updates` holds options, the manifest, the staged executable and one previous copy. For installation, that copy checks the parent image and package, waits for the app to exit and replaces the original. An explicit restart restores the saved tabs and pane layout. A failed launch restores the previous executable.

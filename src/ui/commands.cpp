@@ -27,7 +27,7 @@ void Window::drop(HDROP files) {
     queue({move?Cut:Copy,std::move(items),target});
 }
 
-static void clipboard(HWND owner,Command action,const vector<Path>& sources) {
+bool clipboard(HWND owner,Command action,const vector<Path>& sources) {
     const bool text=action==CopyPath;
     wstring paths;
     for (const auto& path:sources) {
@@ -41,8 +41,9 @@ static void clipboard(HWND owner,Command action,const vector<Path>& sources) {
     const auto memory=GlobalAlloc(GHND,offset+size);
     const auto block=static_cast<BYTE*>(GlobalLock(memory));
     if (!block) {
+        GlobalFree(memory);
         showError(owner,tr(Text::ClipboardMemory));
-        return;
+        return false;
     }
     if (!text) {
         auto header=reinterpret_cast<DROPFILES*>(block);
@@ -54,12 +55,14 @@ static void clipboard(HWND owner,Command action,const vector<Path>& sources) {
     if (!OpenClipboard(owner)) {
         GlobalFree(memory);
         showError(owner,tr(Text::ClipboardBusy));
-        return;
+        return false;
     }
     EmptyClipboard();
     if (!SetClipboardData(text?CF_UNICODETEXT:CF_HDROP,memory)) {
         GlobalFree(memory);
+        CloseClipboard();
         showError(owner,tr(Text::ClipboardError));
+        return false;
     }
     if (!text) {
         auto effect=GlobalAlloc(GHND,sizeof(DWORD));
@@ -71,6 +74,7 @@ static void clipboard(HWND owner,Command action,const vector<Path>& sources) {
         }
     }
     CloseClipboard();
+    return true;
 }
 
 unsigned Window::tagMask(const Path& path) const {
@@ -108,7 +112,7 @@ void Window::tagMenu(POINT point,bool context) {
 }
 
 void Window::changeTags(int color,bool remove) {
-    const auto paths=tool==Tool::Tags?toolSelection(false):pane().selected();
+    const auto paths=tool==Tool::Tags || tool==Tool::Space?toolSelection(false):pane().selected();
     if (paths.empty()) return;
     const unsigned bit=1u<<color;
     const bool clear=remove || std::ranges::all_of(paths,[&](const Path& path){return tagMask(path)&bit;});
@@ -120,6 +124,10 @@ void Window::changeTags(int color,bool remove) {
     }
     saveSettings(L"tags");
     if (tool==Tool::Tags) return beginReport(tab().path);
+    if (tool==Tool::Space) {
+        InvalidateRect(results,nullptr,FALSE);
+        return;
+    }
     for (auto& p:panes) InvalidateRect(p.list,nullptr,FALSE);
 }
 
@@ -285,6 +293,19 @@ void Window::command(Command action,int index) {
         return;
     }
     if (action>=ShowTool) return toolCommand(action,index);
+    if ((action==CopyPath || action==Recycle) && (tool==Tool::Space || tool==Tool::Browse)) {
+        const auto paths=tool==Tool::Space?toolSelection():pane().selected();
+        if (paths.empty()) return;
+        if (action==CopyPath) {
+            clipboard(hwnd,action,paths);
+            return;
+        }
+        const auto question=tr(Text::RecyclePrompt)+to_wstring(paths.size())+tr(Text::RecycleSuffix);
+        if (MessageBoxW(hwnd,question.c_str(),tr(Text::Recycle),MB_YESNO|MB_DEFBUTTON2|MB_ICONQUESTION)!=IDYES) return;
+        if (tool==Tool::Space) showTool(Tool::Browse);
+        queue({Recycle,paths,{}});
+        return;
+    }
     if (tool!=Tool::Browse) showTool(Tool::Browse);
     auto& p=pane();
     auto& t=tab();
@@ -506,7 +527,10 @@ void Window::command(Command action,int index) {
             const auto target=first.parent_path()/(paths.size()==1?name.native()+L".zip":tr(Text::ZipName));
             return queue({CompressZip,paths,target});
         }
-        if (action==Copy || action==Cut || action==CopyPath) return clipboard(hwnd,action,paths);
+        if (action==Copy || action==Cut) {
+            clipboard(hwnd,action,paths);
+            return;
+        }
         if (action==Rename) {
             Changes changes;
             editing=true;
@@ -519,12 +543,6 @@ void Window::command(Command action,int index) {
             updateTagPaths(changes,false);
             undo.push_back(std::move(changes));
             start(active);
-            return;
-        }
-        if (action==Recycle) {
-            const auto question=tr(Text::RecyclePrompt)+to_wstring(paths.size())+tr(Text::RecycleSuffix);
-            if (MessageBoxW(hwnd,question.c_str(),tr(Text::Recycle),MB_YESNO|MB_DEFBUTTON2|MB_ICONQUESTION)==IDYES)
-                queue({Recycle,paths,{}});
             return;
         }
         if (dual && (action==CopyAcross || action==MoveAcross)) {
@@ -557,6 +575,8 @@ bool Window::key(MSG& msg) {
         return false;
     }
     if (tool!=Tool::Browse) {
+        if (tool==Tool::Space && (key==VK_BACK || (alt && key==VK_LEFT))) {command(SpaceUp);return true;}
+        if (tool==Tool::Space && fileRanking() && key==VK_SPACE) {command(SpacePreview);return true;}
         if (key==VK_ESCAPE) {showTool(Tool::Browse);return true;}
         if (key==VK_F5) {command(ScanAgain);return true;}
         if (key==VK_RETURN) {command(tool==Tool::Tags?OpenTagged:tool==Tool::Space?SpaceDrill:LocateItem);return true;}

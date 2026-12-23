@@ -16,7 +16,8 @@ jobs:
           persist-credentials: false
       - name: Build x64
         run: .\scripts\build.cmd
-      - name: Verify tag and publish PaneScout.exe
+      - name: Verify tag and prepare release notes
+        id: prepare
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -29,4 +30,17 @@ jobs:
           $notes = ((Get-Content CHANGELOG.md -Raw) -split '(?m)^## ')[1]
           if (-not $notes.StartsWith("$tag`n") -and -not $notes.StartsWith("$tag`r`n")) { throw "Update CHANGELOG.md for $tag" }
           $notes.Substring($tag.Length).Trim() | Set-Content .cache/notes.md -Encoding utf8
-          gh release create $tag $exe.FullName --repo $env:GITHUB_REPOSITORY --verify-tag --title "PaneScout $tag" --notes-file .cache/notes.md
+          "publish=true" >> $env:GITHUB_OUTPUT
+          exit 0
+      - name: Sign the update manifest
+        if: steps.prepare.outputs.publish == 'true'
+        env:
+          PANESCOUT_UPDATE_KEY: ${{ secrets.PANESCOUT_UPDATE_KEY }}
+        run: .\scripts\sign-update.ps1
+      - name: Publish PaneScout and the signed manifest
+        if: steps.prepare.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          gh release create $tag dist/PaneScout.exe dist/update.json --repo $env:GITHUB_REPOSITORY --verify-tag --title "PaneScout $tag" --notes-file .cache/notes.md

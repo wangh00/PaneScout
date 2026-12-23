@@ -1,9 +1,10 @@
 cmake_minimum_required(VERSION 3.24)
-project(PaneScout VERSION 0.8.1 LANGUAGES CXX RC)
+project(PaneScout VERSION 0.9.0 LANGUAGES CXX RC)
 include(resources/locales/catalog.cmake)
 add_executable(PaneScout WIN32
     src/app/language.cpp
     src/app/main.cpp
+    src/app/update.cpp
     src/app/workspace.cpp
     src/ui/window.cpp
     src/ui/computer.cpp
@@ -11,6 +12,7 @@ add_executable(PaneScout WIN32
     src/ui/menu.cpp
     src/ui/search.cpp
     src/ui/tools.cpp
+    src/ui/space.cpp
     src/ui/glass.cpp
     src/operations/analysis.cpp
     src/operations/folder_sizes.cpp
@@ -26,7 +28,8 @@ add_executable(PaneScout WIN32
     resources/app.manifest
 )
 set_source_files_properties(resources/app.rc PROPERTIES OBJECT_DEPENDS
-    "${CMAKE_CURRENT_SOURCE_DIR}/resources/icons/PaneScout.ico;${CMAKE_CURRENT_SOURCE_DIR}/LICENSE")
+    "${CMAKE_CURRENT_SOURCE_DIR}/resources/icons/PaneScout.ico;${CMAKE_CURRENT_SOURCE_DIR}/resources/update-key.bin;${CMAKE_CURRENT_SOURCE_DIR}/LICENSE")
+set_source_files_properties(src/app/update.cpp PROPERTIES COMPILE_DEFINITIONS "PANE_VERSION=L\"${PROJECT_VERSION}\"")
 target_compile_features(PaneScout PRIVATE cxx_std_20)
 target_include_directories(PaneScout PRIVATE src resources "${CMAKE_CURRENT_BINARY_DIR}")
 target_compile_definitions(PaneScout PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00)
@@ -38,5 +41,5 @@ target_compile_definitions(PaneScout PRIVATE
 )
 target_compile_options(PaneScout PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:/utf-8;/W4;/permissive-;/EHsc;/Zc:__cplusplus>")
 set_property(TARGET PaneScout PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
-target_link_libraries(PaneScout PRIVATE comctl32 shell32 shlwapi ole32 uuid uxtheme windowscodecs runtimeobject gdiplus dwmapi)
+target_link_libraries(PaneScout PRIVATE comctl32 shell32 shlwapi ole32 uuid uxtheme windowscodecs runtimeobject gdiplus dwmapi winhttp bcrypt crypt32)
 install(TARGETS PaneScout RUNTIME DESTINATION .)

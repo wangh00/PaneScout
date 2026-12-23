@@ -14,7 +14,7 @@ Open a project on the left and a delivery folder on the right. Search across fol
 
 ## Get started
 
-1. Download [PaneScout.exe](https://github.com/wangh00/PaneScout/releases/latest/download/PaneScout.exe) to a writable folder of its own.
+1. Download [PaneScout.exe](https://github.com/wangh00/PaneScout/releases/latest/download/PaneScout.exe) to a convenient location.
 2. Double-click **PaneScout.exe** to run it. The [license](LICENSE) is embedded in the executable.
 3. Open a drive from **This PC**, or pass a folder to the executable.
 
@@ -26,7 +26,7 @@ Open a project on the left and a delivery folder on the right. Search across fol
 
 ### Language and view
 
-Starting with v0.7.0, PaneScout follows the Windows display language. It supports Simplified Chinese, Traditional Chinese and English, and uses English for other languages. Click the gear at the bottom left or press **Ctrl+,** to switch languages immediately, show hidden items or file extensions, and change list density. The selection is saved in `Data\settings.json` beside the executable. Windows dialogs and third-party commands use their own language settings.
+Starting with v0.7.0, PaneScout follows the Windows display language. It supports Simplified Chinese, Traditional Chinese and English, and uses English for other languages. Click the gear at the bottom left or press **Ctrl+,** to switch languages immediately, show hidden items or file extensions, and change list density. The selection is saved in `%USERPROFILE%\.panescout\settings.json`. Windows dialogs and third-party commands use their own language settings.
 
 Open **Settings → Appearance** to adjust the sidebar and top bar independently. Choose a wallpaper to cover the window with one centered, cropped image and adjust the transparency of the content area. Keep the original image in place. PaneScout stores only its path.
 
@@ -34,7 +34,7 @@ Open **Settings → Appearance** to adjust the sidebar and top bar independently
 
 Right-click one or more files or folders and choose a color from **Tags**. Repeat to add another color or toggle a selected color off. Click a color or **All tags** in the sidebar to open tagged items or reveal their locations. Removing a tag leaves the file intact.
 
-PaneScout stores tags by path in `Data\settings.json` beside the executable. Moving or renaming a folder in PaneScout updates tags for its contents as well. If you move or rename items in another app, tag them again at their new paths.
+PaneScout stores tags by path in `%USERPROFILE%\.panescout\settings.json`. Moving or renaming a folder in PaneScout updates tags for its contents as well. If you move or rename items in another app, tag them again at their new paths.
 
 ![Files and folders from several locations grouped under the blue tag](docs/images/tags.png)
 
@@ -42,7 +42,7 @@ PaneScout stores tags by path in `Data\settings.json` beside the executable. Mov
 
 Open **Settings → Folder sizes** to choose Smart, Automatic, On hover, Manual only or Off. Smart scans visible folders on SSDs after scrolling stops. On hard disks and unidentified fixed drives, hover over a folder to measure it. Network and removable drives default to manual calculation. Right-click a folder to calculate or refresh its size.
 
-Sizes sum logical file lengths and follow the hidden items setting. The Size column stays blank for unknown, pending, unverified or partial totals. Confirmed empty folders show `0 B`. Clear the `Data\FolderSize` cache in Settings. Disk usage and complete size information from a current-folder search index can also populate the cache.
+Sizes sum logical file lengths and follow the hidden items setting. The Size column stays blank for unknown, pending, unverified or partial totals. Confirmed empty folders show `0 B`. Clear the `%USERPROFILE%\.panescout\FolderSize` cache in Settings. Disk usage and complete size information from a current-folder search index can also populate the cache.
 
 On local NTFS drives, PaneScout checks cached totals against the Windows change journal after a restart. A missing or incomplete history triggers a fresh calculation under the selected policy. Network totals expire after 60 seconds. With network calculation enabled in Smart or Automatic mode, visible folders refresh on demand.
 
@@ -82,7 +82,7 @@ Use **Ctrl+Shift+F** to combine fields. Choose the last 1, 7 or 30 days, or ente
 - **Organize files across folders.** Open a color in the sidebar, select the items you need and right-click to copy, move or rename them. Press **Delete** in a color view to remove just that tag. In **All tags**, it clears all colors from the selection.
 - **Check a backup.** Directory comparison pairs entries by relative path and compares equal-sized files byte by byte. Review missing or changed items before copying.
 - **Review a batch.** Preview images and text, then press **F2** on a selection to review a rename plan and conflicts.
-- **Inspect disk usage.** This PC shows drive capacity immediately. Space analysis reports logical sizes as it walks the folder tree. Hard links count once per path.
+- **Inspect disk usage.** One scan shows folder sizes, the 200 largest files, file types and items to review. Switch views without rescanning. Select the skipped count to see paths and reasons or retry unreadable folders. Totals cover measured logical sizes and count hard links once per path.
 - **Pack and extract.** Create ZIP archives from the context menu. On systems without `tar.exe`, Windows handles naming and progress through **Send to → Compressed (zipped) folder**. Extraction of ZIP, 7z, RAR, TAR, TAR.GZ and TGZ depends on Windows archive components and the archive itself. Use **Shift+F10** for installed shell extensions.
 
 | Folder view | Image preview |
@@ -91,7 +91,15 @@ Use **Ctrl+Shift+F** to combine fields. Choose the last 1, 7 or 30 days, or ente
 
 ## Local data and updates
 
-PaneScout stores settings, file indexes and rename recovery records in `Data\` beside the executable. These files can contain local paths. Keep that folder when updating and leave it out of shared packages. To update, close PaneScout and replace only `PaneScout.exe` in the same directory.
+The version beside **Settings** identifies the running build. Starting with v0.9.0, PaneScout can update itself. Users of v0.8.1 and earlier need to replace the EXE once.
+
+Open **Settings → Software update** to check for releases, read the notes, download and restart. By default, PaneScout checks daily and marks Settings with a red dot when an update is available. Skip a release, defer the reminder or enable **Download and install on exit** to update without reopening the app. No background service is required.
+
+PaneScout checks the website first, then GitHub. Downloads go directly to GitHub unless you select the third-party gh-proxy.com route. The built-in public key verifies the signed manifest before the app checks the EXE size and SHA-256. The cache and previous executable stay in `%USERPROFILE%\.panescout\Updates`. Use manual updates when running elevated or from a read-only directory.
+
+PaneScout stores settings, tags, workspaces, search indexes, folder size caches and rename recovery records in `%USERPROFILE%\.panescout`. Copies of the app running under the same Windows account share this folder. Distribute only the executable.
+
+To upgrade from an older version, close PaneScout, replace `PaneScout.exe` in its original directory and launch it there. When creating `.panescout` for the first time, PaneScout imports data from the adjacent `Data` folder. It keeps the original files and leaves existing profiles intact.
 
 ## Build
 

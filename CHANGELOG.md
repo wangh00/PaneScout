@@ -1,5 +1,29 @@
 # Changelog
 
+## v0.9.0
+
+**[Download / 下载 PaneScout.exe · Windows x64](https://github.com/wangh00/PaneScout/releases/download/v0.9.0/PaneScout.exe)** · [Website / 官网](https://panescout.whyyzs.de/)
+
+### English
+
+- **Find what takes up space.** One scan shows folder sizes, the 200 largest files, file types and cleanup suggestions. Filter large files by size or open a category to inspect individual files. Nothing is deleted automatically.
+- **Reuse recent results.** Switch views without another scan. Return to a recently analyzed folder to reuse its results, or press F5 to refresh.
+- **See what was skipped.** Review full paths and reasons, copy paths, retry selected unreadable folders or rescan everything. Links and reparse points are listed separately to avoid double counting.
+- **Update in place.** The sidebar shows your installed version. PaneScout checks daily by default and shows a red dot when an update is available. Under Settings → Software update, read the notes, skip a version, download and restart, or opt into installation on exit. PaneScout verifies the signed manifest and the EXE's SHA-256 before installation.
+- **Keep your data across upgrades.** Settings, tags, workspaces, indexes, recovery records and update files now live under `%USERPROFILE%\.panescout`. Copies of PaneScout run by the same Windows user share this folder.
+
+**Upgrading from v0.8.1 or earlier** — Close PaneScout and replace only `PaneScout.exe` in its original folder. Leave `Data` beside it for the first launch. PaneScout imports your data when it creates the new profile and keeps the originals. Future updates are available in Settings. The app reads `update.json` automatically.
+
+### 中文说明
+
+- **重做空间分析**。一次扫描就能查看目录占用、最大的 200 个文件、文件类型和清理建议。可按大小筛选，双击分类查看具体文件。清理建议只列出待检查的文件，不会自动删除。
+- **减少重复扫描**。切换分析视图无需重扫，返回刚分析过的目录时可复用近期结果。需要最新数据时按 F5 刷新。
+- **查看跳过的项目**。明细列出完整路径和跳过原因，可复制路径、重试选中且无法读取的目录，或重新扫描全部。链接与重解析点单独列出，避免重复统计。
+- **新增软件更新**。左下角「设置」旁显示当前版本。默认每天检查一次，发现新版时显示红点。打开「设置 → 软件更新」可查看更新说明、跳过此版、下载并重启，也可开启「自动下载，退出时安装」。安装前会验证更新清单签名和 EXE 的 SHA-256。
+- **统一保存用户数据**。设置、标签、工作区、索引、恢复记录和更新缓存都放在 `%USERPROFILE%\.panescout` 下。同一 Windows 用户运行不同位置的 PaneScout 时共用这些数据。
+
+**从 v0.8.1 或更早版本升级** — 关闭程序，在原目录只替换 `PaneScout.exe`，首次启动时保留旁边的 `Data` 文件夹。程序首次创建用户目录时会导入旧数据并保留原文件。后续可在设置中更新，无需手动下载 `update.json`。
+
 ## v0.8.1
 
 **[Download / 下载 PaneScout.exe · Windows x64](https://github.com/wangh00/PaneScout/releases/download/v0.8.1/PaneScout.exe)** · [Website / 官网](https://panescout.whyyzs.de/)

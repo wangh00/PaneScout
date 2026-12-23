@@ -1,4 +1,5 @@
 #include "glass.h"
+#include "app/update.h"
 #include <objidl.h>
 #include <gdiplus.h>
 
@@ -324,6 +325,10 @@ void Window::drawSidebar(HDC dc) {
     RestoreDC(dc,saved);
     fill(dc,{px(16),view.bottom,sidebar.right-px(16),view.bottom+1},line);
     button(dc,{gap,view.bottom+px(8),right,sidebar.bottom-px(8)},Settings,active,0,L"\uE713",tr(Text::Settings));
+    static const wstring version=L"v"+wstring(currentVersion());
+    const bool hasUpdate=updates.notify();
+    label(dc,{px(106),view.bottom,right-px(hasUpdate?30:14),sidebar.bottom},version,captionFont,muted,DT_RIGHT);
+    if (hasUpdate) tagDot(dc,right-px(18),(view.bottom+sidebar.bottom)/2,px(9),0);
 }
 
 void Window::drawComputer(HDC dc) {

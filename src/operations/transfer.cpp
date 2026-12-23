@@ -254,6 +254,7 @@ static Path chooseArchiveTarget(HWND owner,const Job& job) {
 }
 
 void Window::finishJob() {
+    spaceHistory.clear();
     {
         std::unique_lock guard(transfer->lock);
         auto& job=jobs.front();

@@ -6,31 +6,60 @@
 using namespace winrt::Windows::Data::Json;
 
 namespace {
+Workspace readSpace(const JsonObject& object) {
+    Workspace space;
+    space.name=object.GetNamedString(L"name").c_str();
+    space.dual=object.GetNamedBoolean(L"dual");
+    space.split=std::clamp(int(object.GetNamedNumber(L"split")),35,65);
+    for (int i=0;i<2;++i) {
+        for (auto record:object.GetNamedArray(i?L"right":L"left")) {
+            const auto t=record.GetObject();
+            Tab saved(t.GetNamedString(L"path").c_str());
+            saved.filter=t.GetNamedString(L"filter").c_str();
+            saved.sort=std::clamp(int(t.GetNamedNumber(L"sort")),0,3);
+            saved.descending=t.GetNamedBoolean(L"descending");
+            saved.normalSort=std::clamp(int(t.GetNamedNumber(L"normalSort",0)),0,3);
+            saved.normalDescending=t.GetNamedBoolean(L"normalDescending",false);
+            space.tabs[i].push_back(std::move(saved));
+        }
+        if (space.tabs[i].empty()) throw winrt::hresult_invalid_argument();
+        space.index[i]=std::clamp(int(object.GetNamedNumber(i?L"rightIndex":L"leftIndex")),0,int(space.tabs[i].size())-1);
+    }
+    return space;
+}
+
+JsonObject writeSpace(const Workspace& space) {
+    JsonObject object;
+    object.SetNamedValue(L"name",JsonValue::CreateStringValue(space.name));
+    object.SetNamedValue(L"dual",JsonValue::CreateBooleanValue(space.dual));
+    object.SetNamedValue(L"split",JsonValue::CreateNumberValue(space.split));
+    for (int i=0;i<2;++i) {
+        JsonArray tabs;
+        for (const auto& tab:space.tabs[i]) {
+            JsonObject t;
+            t.SetNamedValue(L"path",JsonValue::CreateStringValue(tab.path.c_str()));
+            t.SetNamedValue(L"filter",JsonValue::CreateStringValue(tab.filter));
+            t.SetNamedValue(L"sort",JsonValue::CreateNumberValue(tab.sort));
+            t.SetNamedValue(L"descending",JsonValue::CreateBooleanValue(tab.descending));
+            if (tab.downloads) {
+                t.SetNamedValue(L"normalSort",JsonValue::CreateNumberValue(tab.normalSort));
+                t.SetNamedValue(L"normalDescending",JsonValue::CreateBooleanValue(tab.normalDescending));
+            }
+            tabs.Append(t);
+        }
+        object.SetNamedValue(i?L"right":L"left",tabs);
+        object.SetNamedValue(i?L"rightIndex":L"leftIndex",JsonValue::CreateNumberValue(space.index[i]));
+    }
+    return object;
+}
+
 void readLists(const JsonObject& config,Window& window) {
     vector<Path> pins;
     vector<Workspace> spaces;
     for (auto pin:config.GetNamedArray(L"pins")) pins.emplace_back(pin.GetString().c_str());
     for (auto item:config.GetNamedArray(L"workspaces")) {
         const auto object=item.GetObject();
-        Workspace space;
-        space.name=object.GetNamedString(L"name").c_str();
-        space.dual=object.GetNamedBoolean(L"dual");
-        space.split=std::clamp(int(object.GetNamedNumber(L"split")),35,65);
-        for (int i=0;i<2;++i) {
-            for (auto record:object.GetNamedArray(i?L"right":L"left")) {
-                const auto t=record.GetObject();
-                Tab saved(t.GetNamedString(L"path").c_str());
-                saved.filter=t.GetNamedString(L"filter").c_str();
-                saved.sort=std::clamp(int(t.GetNamedNumber(L"sort")),0,3);
-                saved.descending=t.GetNamedBoolean(L"descending");
-                saved.normalSort=std::clamp(int(t.GetNamedNumber(L"normalSort",0)),0,3);
-                saved.normalDescending=t.GetNamedBoolean(L"normalDescending",false);
-                space.tabs[i].push_back(std::move(saved));
-            }
-            if (space.tabs[i].empty()) throw winrt::hresult_invalid_argument();
-            space.index[i]=std::clamp(int(object.GetNamedNumber(i?L"rightIndex":L"leftIndex")),0,int(space.tabs[i].size())-1);
-        }
-        spaces.push_back(std::move(space));
+        spaces.push_back(readSpace(object));
     }
     window.pins=std::move(pins);
     window.spaces=std::move(spaces);
@@ -72,12 +101,56 @@ void mergeItem(JsonObject& latest,const JsonObject& changes,std::wstring_view ke
 }
 }
 
-void Window::loadSettings(bool listsOnly) {
-    if (!listsOnly) {
-        wchar_t exe[32768];
-        GetModuleFileNameW(nullptr,exe,ARRAYSIZE(exe));
-        data=Path(exe).parent_path()/L"Data";
+void Window::initializeData(const Path& profile) {
+    data=profile/L".panescout";
+    if (!CreateDirectoryW(data.c_str(),nullptr)) {
+        if (GetLastError()!=ERROR_ALREADY_EXISTS) showError(nullptr,tr(Text::SettingsWrite)+data.wstring());
+        return;
     }
+
+    wchar_t exe[32768];
+    GetModuleFileNameW(nullptr,exe,ARRAYSIZE(exe));
+    const auto legacy=Path(exe).parent_path()/L"Data";
+    const auto local=[](const Path& path) {
+        const auto flags=GetFileAttributesW(path.c_str());
+        return flags!=INVALID_FILE_ATTRIBUTES && !(flags&FILE_ATTRIBUTE_REPARSE_POINT);
+    };
+    if (!local(legacy)) return;
+    namespace fs=std::filesystem;
+    const auto copy=[&](const Path& relative) {
+        const auto target=data/relative;
+        fs::create_directories(target.parent_path());
+        fs::copy_file(legacy/relative,target,fs::copy_options::skip_existing);
+    };
+    try {
+        const auto settings=legacy/L"settings.json";
+        if (local(settings)) {
+            const auto config=readConfig(settings);
+            if (config && config.HasKey(L"pins") && config.HasKey(L"workspaces"))
+                copy(L"settings.json");
+        }
+        if (local(legacy/L"FolderSize") && local(legacy/L"FolderSize"/L"totals.bin"))
+            copy(Path(L"FolderSize")/L"totals.bin");
+        for (const Path dir:{L"Recovery",L"Index"}) {
+            if (!local(legacy/dir)) continue;
+            for (const auto& entry:fs::directory_iterator(legacy/dir)) {
+                const auto& path=entry.path();
+                const auto name=path.stem().wstring();
+                if (dir==L"Index" && (path.extension()!=L".mfi" || name.empty() ||
+                    name.find_first_not_of(L"0123456789")!=wstring::npos)) continue;
+                GUID guid;
+                if (dir==L"Recovery" && (path.extension()!=L".tsv" || FAILED(IIDFromString(name.c_str(),&guid)))) continue;
+                if (local(path) && entry.is_regular_file()) copy(dir/path.filename());
+            }
+        }
+    } catch (const fs::filesystem_error& error) {
+        showError(nullptr,tr(Text::MigrationError)+legacy.wstring()+L"\n"+errorText(error.code().value()));
+    } catch (const winrt::hresult_error&) {
+        showError(nullptr,tr(Text::MigrationError)+legacy.wstring());
+    }
+}
+
+void Window::loadSettings(bool listsOnly) {
     const auto file=data/L"settings.json";
     WIN32_FILE_ATTRIBUTE_DATA info{};
     if (!GetFileAttributesExW(file.c_str(),GetFileExInfoStandard,&info) && GetLastError()==ERROR_FILE_NOT_FOUND) return;
@@ -140,28 +213,7 @@ void Window::saveSettings(std::wstring_view key,const wstring& name) {
     config.SetNamedValue(L"pins",favorites);
     JsonArray list;
     for (const auto& space:spaces) {
-        JsonObject object;
-        object.SetNamedValue(L"name",JsonValue::CreateStringValue(space.name));
-        object.SetNamedValue(L"dual",JsonValue::CreateBooleanValue(space.dual));
-        object.SetNamedValue(L"split",JsonValue::CreateNumberValue(space.split));
-        for (int i=0;i<2;++i) {
-            JsonArray tabs;
-            for (const auto& tab:space.tabs[i]) {
-                JsonObject t;
-                t.SetNamedValue(L"path",JsonValue::CreateStringValue(tab.path.c_str()));
-                t.SetNamedValue(L"filter",JsonValue::CreateStringValue(tab.filter));
-                t.SetNamedValue(L"sort",JsonValue::CreateNumberValue(tab.sort));
-                t.SetNamedValue(L"descending",JsonValue::CreateBooleanValue(tab.descending));
-                if (tab.downloads) {
-                    t.SetNamedValue(L"normalSort",JsonValue::CreateNumberValue(tab.normalSort));
-                    t.SetNamedValue(L"normalDescending",JsonValue::CreateBooleanValue(tab.normalDescending));
-                }
-                tabs.Append(t);
-            }
-            object.SetNamedValue(i?L"right":L"left",tabs);
-            object.SetNamedValue(i?L"rightIndex":L"leftIndex",JsonValue::CreateNumberValue(space.index[i]));
-        }
-        list.Append(object);
+        list.Append(writeSpace(space));
     }
     config.SetNamedValue(L"workspaces",list);
     const auto file=data/L"settings.json";
@@ -196,6 +248,56 @@ void Window::saveSettings(std::wstring_view key,const wstring& name) {
     InvalidateRect(hwnd,nullptr,FALSE);
 }
 
+Workspace Window::captureSpace() const {
+    Workspace space;
+    space.dual=dual;
+    space.split=split;
+    for (int i=0;i<2;++i) {
+        space.index[i]=panes[i].index;
+        for (const auto& t:panes[i].tabs) {
+            Tab saved(t.path);
+            saved.filter=t.filter;
+            saved.sort=t.sort==4?0:t.sort;
+            saved.descending=t.descending;
+            saved.normalSort=t.normalSort;
+            saved.normalDescending=t.normalDescending;
+            space.tabs[i].push_back(std::move(saved));
+        }
+    }
+    return space;
+}
+
+bool Window::saveSession() const {
+    auto session=writeSpace(captureSpace());
+    session.SetNamedValue(L"computer",JsonValue::CreateBooleanValue(tool==Tool::Computer));
+    session.SetNamedValue(L"active",JsonValue::CreateNumberValue(active));
+    std::ofstream stream(data/L"Updates"/L"session.json",std::ios::binary);
+    stream<<winrt::to_string(session.Stringify());
+    stream.close();
+    return bool(stream);
+}
+
+bool Window::restoreSession() {
+    const auto path=data/L"Updates"/L"session.json";
+    try {
+        const auto session=readConfig(path);
+        DeleteFileW(path.c_str());
+        if (!session) return false;
+        auto space=readSpace(session);
+        const auto computer=session.GetNamedBoolean(L"computer");
+        active=space.dual && session.GetNamedNumber(L"active")==1?1:0;
+        dual=space.dual;
+        split=space.split;
+        for (int i=0;i<2;++i) {
+            panes[i].tabs=std::move(space.tabs[i]);
+            panes[i].index=space.index[i];
+        }
+        return !computer;
+    } catch (const winrt::hresult_error&) {
+        return false;
+    }
+}
+
 void Window::workspace(Command action,int index) {
     if (action==LoadSpace) {
         const auto& space=spaces[index];
@@ -220,23 +322,9 @@ void Window::workspace(Command action,int index) {
         return saveSettings(L"workspaces",name);
     }
     if (action==SaveSpace) {
-        Workspace space;
+        auto space=captureSpace();
         space.name=prompt(hwnd,tr(Text::SaveWorkspace),tab().path.filename().wstring());
         if (space.name.empty()) return;
-        space.dual=dual;
-        space.split=split;
-        for (int i=0;i<2;++i) {
-            space.index[i]=panes[i].index;
-            for (const auto& t:panes[i].tabs) {
-                Tab saved(t.path);
-                saved.filter=t.filter;
-                saved.sort=t.sort==4?0:t.sort;
-                saved.descending=t.descending;
-                saved.normalSort=t.normalSort;
-                saved.normalDescending=t.normalDescending;
-                space.tabs[i].push_back(std::move(saved));
-            }
-        }
         const auto same=std::find_if(spaces.begin(),spaces.end(),[&](auto& item){return item.name==space.name;});
         if (same!=spaces.end() && MessageBoxW(hwnd,tr(Text::UpdateWorkspace),space.name.c_str(),MB_YESNO)!=IDYES) return;
         auto& target=same==spaces.end()?spaces.emplace_back():*same;

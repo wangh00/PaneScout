@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title data-en="PaneScout — A lightweight dual-pane file manager for Windows">PaneScout — 轻量双栏 Windows 文件管理器</title>
-  <meta name="description" content="PaneScout 是一款轻量便携的 Windows 双栏文件管理器，支持七色标签、本地索引搜索、快速预览和自定义壁纸。A portable dual-pane Windows file manager with color tags, indexed search, previews and custom wallpaper.">
+  <meta name="description" content="PaneScout 是一款轻量便携的 Windows 双栏文件管理器，支持七色标签、索引搜索、空间分析和程序内更新。A portable Windows file manager with dual panes, color tags, indexed search, disk usage analysis and in-app updates.">
   <link rel="icon" href="PaneScout.ico">
   <link rel="stylesheet" href="style.css">
   <script src="site.js" defer></script>
@@ -26,6 +26,7 @@
     <symbol id="find" viewBox="0 0 24 24"><circle cx="10" cy="10" r="7.5"/><path d="m16 16 5 5"/></symbol>
     <symbol id="preview" viewBox="0 0 24 24"><path d="M1.5 12S5 4.5 12 4.5 22.5 12 22.5 12 19 19.5 12 19.5 1.5 12 1.5 12Z"/><circle cx="12" cy="12" r="3.3"/></symbol>
     <symbol id="computer" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M12 17v4m-4 0h8"/></symbol>
+    <symbol id="space" viewBox="0 0 24 24"><path d="M10 3a9 9 0 1 0 11 11H10Z"/><path d="M14 2v8h8a9 9 0 0 0-8-8Z"/></symbol>
     <symbol id="close" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
     <symbol id="menu" viewBox="0 0 24 24"><path d="M3 8h18M3 16h18"/></symbol>
   </svg>
@@ -71,6 +72,7 @@
           <button data-shot="dual-pane" aria-pressed="true"><svg><use href="#panes"/></svg><span data-en="Dual pane">双栏浏览</span></button>
           <button data-shot="tags" aria-pressed="false"><svg><use href="#tag"/></svg><span data-en="Color tags">颜色标签</span></button>
           <button data-shot="search" aria-pressed="false"><svg><use href="#find"/></svg><span data-en="Search">极速搜索</span></button>
+          <button data-shot="space" aria-pressed="false"><svg><use href="#space"/></svg><span data-en="Disk usage">空间分析</span></button>
           <button data-shot="preview" aria-pressed="false"><svg><use href="#preview"/></svg><span data-en="Preview">快速预览</span></button>
           <button data-shot="home" aria-pressed="false"><svg><use href="#computer"/></svg><span data-en="Single pane">单栏浏览</span></button>
         </div>
@@ -78,6 +80,7 @@
           <p data-en="Open two folders side by side. Press Ctrl + Shift + C to copy selected files across.">左右各打开一个目录，按 Ctrl + Shift + C 将选中的文件复制到对侧。</p>
           <p hidden data-en="Click a color to see tagged items from different folders. Select several and right-click to copy, move or rename them together.">点击侧栏颜色，集中查看不同目录里的文件和文件夹。多选后右键即可批量复制、移动或改名。</p>
           <p hidden data-en="Press Ctrl + K to search indexed names as you type. Narrow results by extension, size or date.">按 Ctrl + K 边输入边查找文件，按扩展名、大小或日期缩小范围。</p>
+          <p hidden data-en="See which file types take the most space. Double-click a category to inspect its largest files without scanning again.">看哪些类型最占空间。双击分类查看其中的大文件，无需重复扫描。</p>
           <p hidden data-en="Select an image or text file and press Space to preview it while you browse.">选中图片或文本，按空格键预览。切换文件时，预览随之更新。</p>
           <p hidden data-en="Use a single pane for a wider view. Press Ctrl + F to filter the current list.">单栏模式下留出更多空间查看文件名，按 Ctrl + F 筛选当前列表。</p>
         </div>
@@ -99,7 +102,7 @@
       <div>
         <details open>
           <summary data-en="How do I get started?">下载后怎么用？</summary>
-          <p data-en="Save PaneScout.exe to its own writable folder and double-click it. No installation or account is required. Windows 10 22H2 or Windows 11 on x64 is recommended. We target Windows 10 1607 and later, including LTSC 2019 and 2021. Testing on these older releases is pending.">将 PaneScout.exe 放进单独的可写文件夹，双击运行，无需安装或登录。推荐 Windows 10 22H2 或 Windows 11 x64。最低兼容目标为 Windows 10 1607 x64，重点适配 LTSC 2019 和 2021，这三个版本仍需实机验证。</p>
+          <p data-en="Double-click PaneScout.exe to start. No installation or account is required. Windows 10 22H2 or Windows 11 on x64 is recommended. We target Windows 10 1607 and later, including LTSC 2019 and 2021. Testing on these older releases is pending.">双击 PaneScout.exe 即可运行，无需安装或登录。推荐 Windows 10 22H2 或 Windows 11 x64。最低兼容目标为 Windows 10 1607 x64，重点适配 LTSC 2019 和 2021，这三个版本仍需实机验证。</p>
         </details>
         <details>
           <summary data-en="Where are my drives and Downloads?">怎么在左栏找到磁盘和下载目录？</summary>
@@ -115,12 +118,17 @@
           <img class="appearance" src="appearance.png" loading="lazy" width="432" height="512" alt="PaneScout">
         </details>
         <details>
-          <summary data-en="How do I keep my tags and settings when updating?">升级时如何保留标签、设置和索引？</summary>
-          <p data-en="Close PaneScout and replace just PaneScout.exe. Keep the Data folder beside it to retain your tags, settings, workspaces and indexes.">关闭程序，只替换原目录里的 PaneScout.exe。保留旁边的 Data 文件夹，就能继续使用原来的标签、设置、工作区和搜索索引。</p>
+          <summary data-en="How do I update PaneScout?">在哪里查看版本和更新软件？</summary>
+          <p data-en="Find your version beside Settings. From v0.9.0, PaneScout checks daily by default. A red dot marks new releases. Open Settings → Software update to read the notes, download and restart, or opt into installation on exit. PaneScout verifies the signed update manifest and the downloaded file.">左下角「设置」旁显示当前版本。v0.9.0 起默认每天检查一次，发现新版时显示红点。在「设置 → 软件更新」里查看更新说明、下载并重启，也可开启退出时安装。程序会验证更新清单签名和下载文件。</p>
+          <img class="appearance" src="updates.png" loading="lazy" width="432" height="512" alt="PaneScout 软件更新 · Software update">
+        </details>
+        <details>
+          <summary data-en="How do I keep my data when upgrading from v0.8.1 or earlier?">从 v0.8.1 或更早版本升级，怎么保留数据？</summary>
+          <p data-en="Close the app and replace only PaneScout.exe in the original folder. Keep the Data folder next to it for the first launch. When PaneScout creates %USERPROFILE%\.panescout, it imports settings, tags, workspaces and indexes and keeps the original files.">关闭程序，在原目录只替换 PaneScout.exe，首次启动时保留旁边的 Data 文件夹。程序首次创建 %USERPROFILE%\.panescout 时会导入设置、标签、工作区和索引，并保留原文件。</p>
         </details>
         <details>
           <summary data-en="How do I find out what's taking up space?">怎么找出占用空间的文件夹？</summary>
-          <p data-en="Check the available space on each drive in This PC. Open a folder and select Space Analysis in the sidebar to see how much space each subfolder takes up. You can stop the scan at any time.">在「此电脑」查看每个盘的剩余容量。进入要检查的目录，点击侧栏的「空间分析」，即可逐层查看子文件夹占用的空间。扫描可以随时停止。</p>
+          <p data-en="Open a folder and choose Disk usage. One scan shows folders, the 200 largest files, file types and items to review. Review never deletes files automatically. Select the skipped count for paths and reasons, or retry unreadable folders. Press F5 for a fresh scan.">进入目录后点击「空间分析」。一次扫描即可查看目录占用、最大的 200 个文件、文件类型和清理建议。建议只供检查，不会自动删除文件。点击跳过的项目可查看路径和原因，也可重试无法读取的目录。按 F5 重新扫描。</p>
         </details>
         <details>
           <summary data-en="Why are some folder sizes blank?">为什么有些文件夹大小是空白的？</summary>
