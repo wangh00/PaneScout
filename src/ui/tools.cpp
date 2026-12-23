@@ -5,12 +5,12 @@
 #include <unordered_map>
 
 namespace {
-constexpr LPCWSTR titles[]{L"PaneScout",L"暂存篮",L"目录对比",L"空间分析",L"此电脑"};
-constexpr LPCWSTR differences[]{L"相同",L"仅左侧",L"仅右侧",L"内容不同",L"类型不同",L"无法读取"};
-constexpr LPCWSTR columns[][4]{
-    {},{L"名称",L"类型",L"大小",L"所在目录"},
-    {L"相对路径",L"对比结果",L"左侧大小",L"右侧大小"},
-    {L"名称",L"文件数",L"逻辑大小",L"目录占比"}
+constexpr Text titles[]{Text::App,Text::Basket,Text::Compare,Text::Space,Text::Computer};
+constexpr Text differences[]{Text::Equal,Text::LeftOnly,Text::RightOnly,Text::ContentDiff,Text::TypeDiff,Text::Unreadable};
+constexpr Text columns[][4]{
+    {},{Text::Name,Text::Type,Text::Size,Text::ParentFolder},
+    {Text::RelativePath,Text::Comparison,Text::LeftSize,Text::RightSize},
+    {Text::Name,Text::Files,Text::LogicalSize,Text::Share}
 };
 
 }
@@ -57,23 +57,24 @@ void Window::hint(Command action) {
     switch (action) {
     case TreeOpen: tip=tree[hits[hover].index].path.native(); break;
     case DriveOpen: tip=drives[hits[hover].index].path.native(); break;
-    case Cut: tip=L"剪切  Ctrl+X"; break;
-    case Copy: tip=L"复制  Ctrl+C"; break;
-    case Paste: tip=L"粘贴  Ctrl+V"; break;
-    case Rename: tip=L"重命名  F2"; break;
-    case Recycle: tip=L"移入回收站  Delete"; break;
-    case More: tip=L"更多操作"; break;
-    case AddBasket: tip=L"加入暂存篮  Ctrl+Shift+B"; break;
-    case NewFolder: tip=L"新建文件夹  Ctrl+Shift+N"; break;
-    case Preview: tip=L"预览"; break;
-    case Dual: tip=L"双栏"; break;
-    case Tasks: tip=L"文件任务"; break;
-    case Fast: tip=L"极速搜索  Ctrl+K"; break;
-    case Search: tip=L"搜索子目录  Ctrl+Shift+F"; break;
-    case Pin: tip=L"固定或取消固定"; break;
+    case Cut: tip=tr(Text::CutTip); break;
+    case Copy: tip=tr(Text::CopyTip); break;
+    case Paste: tip=tr(Text::PasteTip); break;
+    case Rename: tip=tr(Text::RenameTip); break;
+    case Recycle: tip=tr(Text::RecycleTip); break;
+    case Settings: tip=wstring(tr(Text::Settings))+L"  Ctrl+,"; break;
+    case More: tip=tr(Text::More); break;
+    case AddBasket: tip=tr(Text::BasketTip); break;
+    case NewFolder: tip=tr(Text::NewFolderTip); break;
+    case Preview: tip=tr(Text::Preview); break;
+    case Dual: tip=tr(Text::Split); break;
+    case Tasks: tip=tr(Text::FileTasks); break;
+    case Fast: tip=tr(Text::FastTip); break;
+    case Search: tip=tr(Text::SearchTip); break;
+    case Pin: tip=tr(Text::PinTip); break;
     case PickRoot: tip=report->root.native(); break;
     case PickRight: tip=report->right.native(); break;
-    case ClearBasket: tip=L"只移除暂存记录，保留原文件"; break;
+    case ClearBasket: tip=tr(Text::RemoveTip); break;
     default: tip.clear();
     }
 }
@@ -82,7 +83,7 @@ void Window::showTool(Tool next) {
     if (tool==next) return;
     Path right;
     if (next==Tool::Compare) {
-        right=dual?panes[1].current().path:chooseFolder(hwnd,L"选择右侧对比目录");
+        right=dual?panes[1].current().path:chooseFolder(hwnd,tr(Text::RightPrompt));
         if (right.empty()) return;
     }
     if (tool==Tool::Browse) {
@@ -109,7 +110,6 @@ void Window::showTool(Tool next) {
         rowIndex.clear();
         report.reset();
         if (tool==Tool::Computer) {
-            SetWindowTextW(hwnd,L"此电脑  —  PaneScout");
             computerScroll=0;
             refreshDrives();
             layout();
@@ -124,7 +124,6 @@ void Window::showTool(Tool next) {
         focus(active);
         return;
     }
-    SetWindowTextW(hwnd,(wstring(titles[int(tool)])+L"  —  PaneScout").c_str());
     const auto& root=tool==Tool::Compare?panes[0].current().path:tab().path;
     beginReport(root,right);
     layout();
@@ -198,6 +197,8 @@ void Window::updateSpace() {
         row.state=change.state;
         if (change.state==SizeState::Counting) continue;
         std::erase(activeFolders,change.index);
+        if (sizeMode!=SizeMode::Off && !job.cancelled)
+            folderSizes.remember(row.path,{row.size,GetTickCount64(),job.hidden,row.state==SizeState::Partial});
         ++countedFolders;
         job.skipped+=change.skipped;
     }
@@ -240,6 +241,8 @@ void Window::updateSpace() {
 }
 
 void Window::layoutTool() {
+    const auto title=wstring(tr(titles[int(tool)]))+L"  —  PaneScout";
+    if (controlText(hwnd)!=title) SetWindowTextW(hwnd,title.c_str());
     if (tool==Tool::Computer) {
         ShowWindow(results,SW_HIDE);
         return;
@@ -253,7 +256,7 @@ void Window::layoutTool() {
     const int sizes[]{available-last-px(202),px(98),px(104),last};
     for (int i=0;i<4;++i) {
         LVCOLUMNW col{LVCF_TEXT|LVCF_WIDTH};
-        col.pszText=const_cast<LPWSTR>(columns[int(tool)][i]);
+        col.pszText=const_cast<LPWSTR>(tr(columns[int(tool)][i]));
         col.cx=sizes[i];
         ListView_SetColumn(results,i,&col);
     }
@@ -265,26 +268,26 @@ void Window::drawTool(HDC dc) {
     const int left=content.left+px(16), right=content.right-px(16);
     const int width=right-left;
     glass(dc,{left,px(10),left+px(116),px(48)},Material::Glass);
-    button(dc,{left,px(10),left+px(116),px(48)},ShowTool,active,0,L"\uE72B",L"返回文件");
+    button(dc,{left,px(10),left+px(116),px(48)},ShowTool,active,0,L"\uE72B",tr(Text::BackToFiles));
     const int edge=content.right-px(142);
-    label(dc,{left+px(130),0,edge-px(116),px(58)},titles[int(tool)],titleFont,ink);
+    label(dc,{left+px(130),0,edge-px(116),px(58)},tr(titles[int(tool)]),titleFont,ink);
     if (tool==Tool::Computer) {
-        button(dc,{edge-px(108),px(10),edge,px(48)},RefreshDrives,active,0,L"\uE72C",L"刷新");
+        button(dc,{edge-px(108),px(10),edge,px(48)},RefreshDrives,active,0,L"\uE72C",tr(Text::Refresh));
         return drawComputer(dc);
     }
     const auto& job=*report;
     const auto selected=ListView_GetSelectedCount(results);
-    const auto scanLabel=tool==Tool::Basket?L"刷新":L"重新扫描";
+    const auto scanLabel=tool==Tool::Basket?tr(Text::Refresh):tr(Text::Rescan);
     button(dc,{edge-px(108),px(10),edge,px(48)},scanning?CancelScan:ScanAgain,active,0,
-           scanning?L"\uE711":L"\uE72C",scanning?L"停止":scanLabel);
+           scanning?L"\uE711":L"\uE72C",scanning?tr(Text::Stop):scanLabel);
     int y=px(66);
     if (tool!=Tool::Basket) {
         const bool compare=tool==Tool::Compare;
         const int mid=left+width/2;
         const int pathEnd=compare?mid-px(4):right;
         button(dc,{left,y,pathEnd,y+px(38)},PickRoot,active,0,L"\uE8B7",
-            (compare?L"左    ":L"")+job.root.wstring());
-        if (compare) button(dc,{mid+px(4),y,right,y+px(38)},PickRight,active,0,L"\uE8B7",L"右    "+job.right.wstring());
+            (compare?tr(Text::Left):L"")+job.root.wstring());
+        if (compare) button(dc,{mid+px(4),y,right,y+px(38)},PickRight,active,0,L"\uE8B7",tr(Text::Right)+job.right.wstring());
         y=px(122);
     }
     int x=left;
@@ -294,48 +297,48 @@ void Window::drawTool(HDC dc) {
     };
     const bool ready=!scanning && !job.cancelled && job.issue.empty();
     if (tool==Tool::Basket) {
-        action(BasketCopy,L"复制到…",78,selected);
-        action(BasketMove,L"移动到…",78,selected);
-        action(BasketRename,L"重命名",70,selected);
-        action(LocateItem,L"定位",58,selected==1);
-        action(RemoveBasket,L"移出",58,selected);
-        action(ClearBasket,L"清空",58,!basket.empty());
+        action(BasketCopy,tr(Text::CopyTo),94,selected);
+        action(BasketMove,tr(Text::MoveTo),94,selected);
+        action(BasketRename,tr(Text::Rename),80,selected);
+        action(LocateItem,tr(Text::Locate),68,selected==1);
+        action(RemoveBasket,tr(Text::Remove),84,selected);
+        action(ClearBasket,tr(Text::Clear),60,!basket.empty());
     }
     if (tool==Tool::Compare) {
         const bool wide=width>=px(640);
-        const int slot=px(wide?72:58);
+        const int slot=px(wide?86:67);
         glass(dc,{x,y,x+slot*5,y+px(34)},Material::Input);
         const int position=x+int(slot*(filterFrom+(reportFilter-filterFrom)*filterMotion.value));
         glass(dc,{position,y,position+slot,y+px(34)},Material::Active);
         int i=0;
-        for (auto name:{L"全部",L"差异",L"仅左侧",L"仅右侧",L"相同"}) {
+        for (auto name:{tr(Text::All),tr(Text::Changed),tr(Text::LeftOnly),tr(Text::RightOnly),tr(Text::Equal)}) {
             button(dc,{x,y,x+slot,y+px(34)},FilterReport,active,i,L"",name,i==reportFilter,ready);
             x+=slot;
             ++i;
         }
         x+=px(10);
         const auto row=selected==1?&job.rows[rowIndex[ListView_GetNextItem(results,-1,LVNI_SELECTED)]]:nullptr;
-        action(LocateItem,L"定位左侧",84,row && !row->path.empty());
-        action(LocateRight,L"定位右侧",84,row && !row->other.empty());
+        action(LocateItem,tr(Text::LocateLeft),wide?84:75,row && !row->path.empty());
+        action(LocateRight,tr(Text::LocateRight),wide?84:75,row && !row->other.empty());
     }
     if (tool==Tool::Space) {
-        action(SpaceUp,L"上一级",82,job.root.has_relative_path());
-        action(SpaceDrill,L"进入目录",90,selected==1 && job.rows[rowIndex[ListView_GetNextItem(results,-1,LVNI_SELECTED)]].directory());
-        action(LocateItem,L"定位",64,selected==1);
+        action(SpaceUp,tr(Text::Up),82,job.root.has_relative_path());
+        action(SpaceDrill,tr(Text::Enter),90,selected==1 && job.rows[rowIndex[ListView_GetNextItem(results,-1,LVNI_SELECTED)]].directory());
+        action(LocateItem,tr(Text::Locate),64,selected==1);
     }
     wstring status;
     if (scanning) {
-        status=job.cancelled?L"正在停止…":L"已扫描 "+to_wstring(job.scanned.load())+L" 项";
-        if (job.checked) status+=L"    校验 "+to_wstring(job.checked.load())+L" 个文件";
+        status=job.cancelled?tr(Text::Stopping):tr(Text::Scanned)+to_wstring(job.scanned.load())+tr(Text::Items);
+        if (job.checked) status+=tr(Text::Verifying)+to_wstring(job.checked.load())+tr(Text::FileCount);
     }
-    if (!scanning && job.cancelled) status=L"扫描已停止";
+    if (!scanning && job.cancelled) status=tr(Text::ScanStopped);
     if (!scanning && !job.cancelled && !job.issue.empty()) status=job.issue;
     if (ready) {
-        if (tool==Tool::Basket) status=basket.empty()?L"从文件列表按 Ctrl+Shift+B 加入，或将文件拖到这里":
-            L"共 "+to_wstring(basket.size())+L" 项    选中后操作，Ctrl+A 全选";
-        if (tool==Tool::Compare) status=to_wstring(job.differences)+L" 项差异    "+
-            to_wstring(job.rows.size()-job.differences)+L" 个相同文件";
-        if (job.skipped) status+=L"    跳过或不可读 "+to_wstring(job.skipped)+L" 项";
+        if (tool==Tool::Basket) status=basket.empty()?tr(Text::BasketEmpty):
+            tr(Text::Total)+to_wstring(basket.size())+tr(Text::BasketSummary);
+        if (tool==Tool::Compare) status=to_wstring(job.differences)+tr(Text::DiffCount)+
+            to_wstring(job.rows.size()-job.differences)+tr(Text::SameCount);
+        if (job.skipped) status+=tr(Text::SkippedCount)+to_wstring(job.skipped)+tr(Text::Items);
     }
     const bool spaceChart=tool==Tool::Space && (scanning || job.cancelled || job.issue.empty());
     if (spaceChart) {
@@ -364,35 +367,35 @@ void Window::drawTool(HDC dc) {
             angle+=sweep;
             remaining-=bytes;
             label(dc,{colX+px(18),rowY,colX+step-px(66),rowY+px(32)},
-                i==n?L"其他":job.rows[largest[i]].path.filename().wstring(),font,ink);
+                i==n?tr(Text::Other):job.rows[largest[i]].path.filename().wstring(),font,ink);
             label(dc,{colX+step-px(66),rowY,colX+step-px(12),rowY+px(32)},percent(bytes,job.total),captionFont,muted,DT_RIGHT);
         }
         if (job.total) label(dc,{left,top,left+size,top+size},formatSize(job.total),captionFont,ink,DT_CENTER);
         if (!job.total) {
-            const auto message=scanning?L"正在统计文件夹大小…":job.cancelled?L"扫描已停止":L"未统计到占用空间的文件";
+            const auto message=scanning?tr(Text::Measuring):job.cancelled?tr(Text::ScanStopped):tr(Text::NoUsage);
             label(dc,{left,top,right,top+size},message,font,muted,DT_CENTER);
         }
         if (scanning || job.cancelled) {
-            const auto state=scanning?L"扫描中 · 暂计 ":L"已停止 · 暂计 ";
-            status=state+formatSize(job.total)+L"    "+to_wstring(job.files)+L" 个文件    "+
-                to_wstring(countedFolders)+L" / "+to_wstring(totalFolders)+L" 个一级目录已统计";
-            if (scanning) status+=L"    "+to_wstring((GetTickCount64()-scanStarted)/1000)+L" 秒";
+            const auto state=scanning?tr(Text::Scanning):tr(Text::StoppedTotal);
+            status=state+formatSize(job.total)+L"    "+to_wstring(job.files)+tr(Text::FilesSpace)+
+                to_wstring(countedFolders)+L" / "+to_wstring(totalFolders)+tr(Text::FoldersDone);
+            if (scanning) status+=L"    "+to_wstring((GetTickCount64()-scanStarted)/1000)+tr(Text::Seconds);
             wstring current;
             for (const auto i:activeFolders) {
                 if (!current.empty()) current+=L"、";
                 current+=job.rows[i].path.filename().wstring();
             }
-            const auto note=job.cancelled?L"仅显示已统计的部分，重新扫描可更新结果":
-                L"已扫描 "+to_wstring(job.scanned.load())+L" 项    正在统计  "+(current.empty()?job.root.wstring():current);
+            const auto note=job.cancelled?tr(Text::PartialInfo):
+                tr(Text::Scanned)+to_wstring(job.scanned.load())+tr(Text::CountingItems)+(current.empty()?job.root.wstring():current);
             label(dc,{left,top+size,right,reportY},note,captionFont,muted);
         }
-        if (ready) status=L"目录合计 "+formatSize(job.total)+L"    "+to_wstring(job.files)+L" 个文件"+status;
-        if (ready && job.capacity) label(dc,{x,y,right,y+px(34)},L"磁盘可用 "+formatSize(job.free)+L" / "+formatSize(job.capacity),captionFont,muted,DT_RIGHT);
+        if (ready) status=tr(Text::FolderTotal)+formatSize(job.total)+L"    "+to_wstring(job.files)+tr(Text::FileCount)+status;
+        if (ready && job.capacity) label(dc,{x,y,right,y+px(34)},tr(Text::Free)+formatSize(job.free)+L" / "+formatSize(job.capacity),captionFont,muted,DT_RIGHT);
     }
     if (!spaceChart)
         label(dc,{left,y+px(36),right,reportY},status,font,muted);
     fill(dc,{content.left,content.bottom,content.right,content.bottom+1},line);
-    const auto footer=spaceChart?status:to_wstring(rowIndex.size())+L" 项    已选 "+to_wstring(selected)+L" 项";
+    const auto footer=spaceChart?status:to_wstring(rowIndex.size())+tr(Text::ItemsSelected)+to_wstring(selected)+tr(Text::Items);
     label(dc,{left,content.bottom,right,content.bottom+px(32)},footer,captionFont,muted);
 }
 
@@ -424,27 +427,26 @@ LRESULT Window::toolNotify(NMHDR* header) {
             path.has_filename()?path.filename().wstring():path.native();
         break;
     case 1:
-        if (tool==Tool::Compare) value=differences[int(row.difference)];
-        if (tool==Tool::Basket) value=row.difference==Difference::Unreadable?L"不可用":row.directory()?L"文件夹":L"文件";
+        if (tool==Tool::Compare) value=tr(differences[int(row.difference)]);
+        if (tool==Tool::Basket) value=row.difference==Difference::Unreadable?tr(Text::Unavailable):row.directory()?tr(Text::Folder):tr(Text::File);
         if (tool==Tool::Space) {
             value=to_wstring(row.count);
-            if (waiting) value=L"待统计";
-            if (measuring) value=scanning?L"统计中":L"已停止";
-            if (row.state==SizeState::Partial) value+=L"（部分）";
+            if (waiting) value=tr(Text::Pending);
+            if (measuring) value=scanning?tr(Text::Counting):tr(Text::Stopped);
+            if (row.state==SizeState::Partial) value+=tr(Text::Partial);
         }
         break;
     case 2:
         if (row.path.empty() || (tool==Tool::Basket && row.difference==Difference::Unreadable)) break;
-        value=row.directory() && tool!=Tool::Space?L"文件夹":formatSize(row.size);
-        if (measuring) value=row.size?L"≥ "+value:L"—";
-        if (waiting) value=L"—";
+        if (tool==Tool::Space && row.state!=SizeState::Complete) break;
+        value=row.directory() && tool!=Tool::Space?tr(Text::Folder):formatSize(row.size);
         break;
     case 3:
         if (tool==Tool::Space) value=waiting || (measuring && !row.size)?L"—":percent(row.size,report->total);
         if (tool==Tool::Basket) value=path.parent_path().wstring();
         if (tool==Tool::Compare && !row.other.empty()) {
             const bool dir=row.difference==Difference::Type?!row.directory():row.directory();
-            value=dir?L"文件夹":formatSize(row.second);
+            value=dir?tr(Text::Folder):formatSize(row.second);
         }
         break;
     }
@@ -498,7 +500,7 @@ void Window::toolCommand(Command action,int index) {
     if (action==ShowTool) return showTool(Tool(index));
     if (action==AddBasket) return addBasket(pane().selected());
     if (action==PickRoot || action==PickRight) {
-        const auto path=chooseFolder(hwnd,action==PickRight?L"选择右侧目录":L"选择扫描目录");
+        const auto path=chooseFolder(hwnd,action==PickRight?tr(Text::ChooseRight):tr(Text::ChooseScan));
         if (path.empty()) return;
         return beginReport(action==PickRoot?path:report->root,action==PickRight?path:report->right);
     }
@@ -550,10 +552,10 @@ void Window::toolCommand(Command action,int index) {
         return;
     }
     if (action==BasketCopy || action==BasketMove) {
-        const auto target=chooseFolder(hwnd,action==BasketMove?L"移动所选项目到":L"复制所选项目到");
+        const auto target=chooseFolder(hwnd,action==BasketMove?tr(Text::MoveSelected):tr(Text::CopySelected));
         if (target.empty()) return;
-        if (action==BasketMove && MessageBoxW(hwnd,(L"将 "+to_wstring(paths.size())+L" 项移动到\n"+
-            target.wstring()+L"？").c_str(),L"移动文件",MB_OKCANCEL|MB_ICONQUESTION)!=IDOK) return;
+        if (action==BasketMove && MessageBoxW(hwnd,(tr(Text::MovePrefix)+to_wstring(paths.size())+tr(Text::MoveSuffix)+
+            target.wstring()+tr(Text::Question)).c_str(),tr(Text::MoveFiles),MB_OKCANCEL|MB_ICONQUESTION)!=IDOK) return;
         tasks=true;
         showTool(Tool::Browse);
         queue({action==BasketMove?Cut:Copy,std::move(paths),target});

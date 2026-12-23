@@ -18,6 +18,16 @@ void showError(HWND owner, const wstring& message) {
 static constexpr wchar_t windowClass[] = L"PaneScout.Window";
 static int windows = 0;
 
+void updateWindowsLanguage() {
+    EnumThreadWindows(GetCurrentThreadId(),[](HWND hwnd,LPARAM) -> BOOL {
+        wchar_t name[64];
+        GetClassNameW(hwnd,name,ARRAYSIZE(name));
+        if (wcscmp(name,windowClass)==0)
+            reinterpret_cast<Window*>(GetWindowLongPtrW(hwnd,GWLP_USERDATA))->updateLanguage();
+        return TRUE;
+    },0);
+}
+
 void launch(const Path& path) {
     const UINT dpi = GetDpiForSystem();
     const int width = std::min(GetSystemMetrics(SM_CXSCREEN) - 40, MulDiv(1200, dpi, 96));

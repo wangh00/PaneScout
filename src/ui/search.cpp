@@ -8,9 +8,10 @@ namespace {
 constexpr int presets[]{0,1,7,30};
 constexpr int fields[]{ID_NAME,ID_TYPES,ID_MIN,ID_MAX,ID_DAYS};
 
-struct SearchPanel {
+struct DialogPanel {
     Window& owner;
-    Query& query;
+    Query* query=nullptr;
+    bool sizes=false;
     HWND dialog{};
     HDC background{};
     HBITMAP bitmap{};
@@ -19,7 +20,7 @@ struct SearchPanel {
     double start=0;
     LPCWSTR error=nullptr;
 
-    ~SearchPanel() {
+    ~DialogPanel() {
         DeleteDC(background);
         DeleteObject(bitmap);
     }
@@ -35,11 +36,10 @@ struct SearchPanel {
         MONITORINFO monitor{sizeof(monitor)};
         GetMonitorInfoW(MonitorFromWindow(owner.hwnd,MONITOR_DEFAULTTONEAREST),&monitor);
         const auto& work=monitor.rcWork;
-        const int width=px(520),height=px(390);
+        const int width=px(query?520:432),height=px(query?390:512);
         const int x=std::max(work.left,std::min((parent.left+parent.right-width)/2,work.right-width));
         const int y=std::max(work.top,std::min((parent.top+parent.bottom-height)/2,work.bottom-height));
         frame={x,y,x+width,y+height};
-        SetWindowTextW(dialog,L"条件搜索");
         SetWindowPos(dialog,nullptr,x,y,width,height,SWP_NOZORDER|SWP_NOACTIVATE);
         SetWindowRgn(dialog,CreateRoundRectRgn(0,0,width+1,height+1,px(44),px(44)),FALSE);
         const auto dc=GetDC(dialog);
@@ -67,16 +67,45 @@ struct SearchPanel {
             g.DrawPath(&light,&rim);
         }
         SetBkMode(background,TRANSPARENT);
-        label(background,box(26,15,450,45),L"条件搜索",owner.titleFont,ink);
+        start=animationTime();
+        SetLayeredWindowAttributes(dialog,0,owner.animate?0:255,LWA_ALPHA);
+        if (owner.animate) SetTimer(dialog,1,15,nullptr);
+        if (!query) {
+            const int rows[]{ID_SYSTEM,ID_SIMPLIFIED,ID_TRADITIONAL,ID_ENGLISH,
+                             ID_HIDDEN,ID_EXTENSIONS,ID_COMPACT};
+            for (int i=0;i<7;++i) {
+                const int top=86+i*39+(i>=4?38:0);
+                button(rows[i],box(22,top,410,top+37));
+            }
+            button(ID_QUERY_CLOSE,box(377,15,410,48));
+            button(ID_SIZE_PAGE,box(22,404,410,441));
+            for (int i=0;i<8;++i) {
+                const int top=86+i*39;
+                button(ID_SMART+i,box(22,top,410,top+37));
+            }
+            button(IDOK,box(306,458,410,496));
+            updateSettings();
+            return;
+        }
+        SetWindowTextW(dialog,tr(Text::Advanced));
+        SetDlgItemTextW(dialog,ID_QUERY_CLOSE,tr(Text::Close));
+        SetDlgItemTextW(dialog,ID_QUERY_RESET,tr(Text::Reset));
+        SetDlgItemTextW(dialog,IDCANCEL,tr(Text::Cancel));
+        SetDlgItemTextW(dialog,IDOK,tr(Text::Search));
+        SetDlgItemTextW(dialog,ID_TIME_ALL,tr(Text::AnyTime));
+        SetDlgItemTextW(dialog,ID_TIME_DAY,tr(Text::Day));
+        SetDlgItemTextW(dialog,ID_TIME_WEEK,tr(Text::Week));
+        SetDlgItemTextW(dialog,ID_TIME_MONTH,tr(Text::Month));
+        label(background,box(26,15,450,45),tr(Text::Advanced),owner.titleFont,ink);
         int cellWidth,cellHeight;
         ImageList_GetIconSize(owner.images,&cellWidth,&cellHeight);
         ImageList_Draw(owner.images,0,background,px(26),px(58)-cellHeight/2,ILD_TRANSPARENT);
         label(background,box(54,47,402,69),owner.tab().path.native(),owner.captionFont,muted,DT_PATH_ELLIPSIS);
-        label(background,box(411,47,493,69),L"含子目录",owner.captionFont,muted,DT_RIGHT);
-        label(background,box(27,148,112,188),L"扩展名",owner.font,ink);
-        label(background,box(27,200,112,240),L"文件大小",owner.font,ink);
-        label(background,box(27,252,112,292),L"修改时间",owner.font,ink);
-        label(background,box(286,200,324,240),L"至",owner.captionFont,muted,DT_CENTER);
+        label(background,box(411,47,493,69),tr(Text::Recursive),owner.captionFont,muted,DT_RIGHT);
+        label(background,box(27,148,112,188),tr(Text::Extension),owner.font,ink);
+        label(background,box(27,200,112,240),tr(Text::FileSize),owner.font,ink);
+        label(background,box(27,252,112,292),tr(Text::Modified),owner.font,ink);
+        label(background,box(286,200,324,240),tr(Text::RangeTo),owner.captionFont,muted,DT_CENTER);
         const auto field=[&](int id,RECT r,LPCWSTR hint,int left,int right) {
             inputs[id-ID_NAME]=r;
             owner.glass(background,r,Material::Input);
@@ -87,37 +116,83 @@ struct SearchPanel {
             MoveWindow(edit,r.left+px(left),(r.top+r.bottom-heightEdit)/2,
                        r.right-r.left-px(left+right),heightEdit,FALSE);
         };
-        field(ID_NAME,box(24,83,496,131),L"输入文件名或文件夹名",44,16);
+        field(ID_NAME,box(24,83,496,131),tr(Text::SearchName),44,16);
         label(background,box(32,83,65,131),L"\uE721",owner.icons,ink,DT_CENTER);
-        field(ID_TYPES,box(116,148,496,188),L"例如 pdf, docx, zip",14,14);
-        field(ID_MIN,box(116,200,286,240),L"最小值",14,42);
-        field(ID_MAX,box(324,200,496,240),L"最大值",14,42);
+        field(ID_TYPES,box(116,148,496,188),tr(Text::ExtensionsExample),14,14);
+        field(ID_MIN,box(116,200,286,240),tr(Text::Min),14,42);
+        field(ID_MAX,box(324,200,496,240),tr(Text::Max),14,42);
         label(background,box(248,200,273,240),L"KB",owner.captionFont,muted,DT_RIGHT);
         label(background,box(458,200,483,240),L"KB",owner.captionFont,muted,DT_RIGHT);
-        field(ID_DAYS,box(397,252,496,292),L"自定",13,31);
-        label(background,box(466,252,483,292),L"天",owner.captionFont,muted,DT_RIGHT);
+        field(ID_DAYS,box(397,252,496,292),tr(Text::Custom),9,39);
+        label(background,box(455,252,489,292),tr(Text::Days),owner.captionFont,muted,DT_RIGHT);
         owner.glass(background,box(116,252,387,292),Material::Input);
         fill(background,{px(24),px(315),px(496),px(315)+1},RGB(218,221,225));
-        const auto button=[&](int id,RECT r) {
-            MoveWindow(GetDlgItem(dialog,id),r.left,r.top,r.right-r.left,r.bottom-r.top,FALSE);
-        };
         button(ID_TIME_ALL,box(119,255,174,289));
         button(ID_TIME_DAY,box(174,255,241,289));
         button(ID_TIME_WEEK,box(241,255,308,289));
         button(ID_TIME_MONTH,box(308,255,384,289));
         button(ID_QUERY_CLOSE,box(463,15,496,48));
         button(ID_QUERY_RESET,box(20,331,104,371));
-        button(IDCANCEL,box(290,331,382,371));
-        button(IDOK,box(392,331,496,371));
-        SetDlgItemTextW(dialog,ID_NAME,query.name.c_str());
-        SetDlgItemTextW(dialog,ID_TYPES,query.extensions.c_str());
-        if (query.minimum) SetDlgItemInt(dialog,ID_MIN,UINT(query.minimum/1024),FALSE);
-        if (query.maximum) SetDlgItemInt(dialog,ID_MAX,UINT(query.maximum/1024),FALSE);
-        if (query.days) SetDlgItemInt(dialog,ID_DAYS,query.days,FALSE);
+        button(IDCANCEL,box(282,331,374,371));
+        button(IDOK,box(384,331,496,371));
+        SetDlgItemTextW(dialog,ID_NAME,query->name.c_str());
+        SetDlgItemTextW(dialog,ID_TYPES,query->extensions.c_str());
+        if (query->minimum) SetDlgItemInt(dialog,ID_MIN,UINT(query->minimum/1024),FALSE);
+        if (query->maximum) SetDlgItemInt(dialog,ID_MAX,UINT(query->maximum/1024),FALSE);
+        if (query->days) SetDlgItemInt(dialog,ID_DAYS,query->days,FALSE);
         SendMessageW(dialog,DM_SETDEFID,IDOK,0);
-        start=animationTime();
-        SetLayeredWindowAttributes(dialog,0,owner.animate?0:255,LWA_ALPHA);
-        if (owner.animate) SetTimer(dialog,1,15,nullptr);
+    }
+
+    void button(int id,RECT r) {
+        MoveWindow(GetDlgItem(dialog,id),r.left,r.top,r.right-r.left,r.bottom-r.top,FALSE);
+    }
+
+    void updateSettings() {
+        SetWindowTextW(dialog,tr(sizes?Text::FolderSizes:Text::Settings));
+        for (int id=ID_SIMPLIFIED;id<=ID_COMPACT;++id)
+            ShowWindow(GetDlgItem(dialog,id),sizes?SW_HIDE:SW_SHOWNA);
+        for (int id=ID_SMART;id<=ID_CLEAR_SIZE;++id)
+            ShowWindow(GetDlgItem(dialog,id),sizes?SW_SHOWNA:SW_HIDE);
+        SetDlgItemTextW(dialog,ID_SIZE_PAGE,tr(sizes?Text::BackSettings:Text::FolderSizes));
+        const Text labels[]{Text::SmartSizes,Text::AutoSizes,Text::HoverSizes,Text::ManualSizes,
+                            Text::OffSizes,Text::HddSizes,Text::NetworkSizes,Text::ClearSizes};
+        for (int i=0;i<8;++i) SetDlgItemTextW(dialog,ID_SMART+i,tr(labels[i]));
+        EnableWindow(GetDlgItem(dialog,ID_SIZE_HDD),owner.sizeMode==SizeMode::Smart);
+        EnableWindow(GetDlgItem(dialog,ID_SIZE_NETWORK),owner.sizeMode<=SizeMode::Automatic);
+        SetDlgItemTextW(dialog,ID_SYSTEM,tr(Text::System));
+        SetDlgItemTextW(dialog,ID_HIDDEN,tr(Text::ShowHidden));
+        SetDlgItemTextW(dialog,ID_EXTENSIONS,tr(Text::ShowExtensions));
+        SetDlgItemTextW(dialog,ID_COMPACT,tr(Text::Compact));
+        SetDlgItemTextW(dialog,IDOK,tr(Text::Done));
+        SetDlgItemTextW(dialog,ID_QUERY_CLOSE,tr(Text::Close));
+        RedrawWindow(dialog,nullptr,nullptr,RDW_INVALIDATE|RDW_ALLCHILDREN);
+    }
+
+    void choose(int id) {
+        if (id==ID_SIZE_PAGE) {
+            sizes=!sizes;
+            EnableWindow(GetDlgItem(dialog,ID_CLEAR_SIZE),TRUE);
+        }
+        if (id>=ID_SMART && id<=ID_SIZE_NETWORK) {
+            if (id<=ID_OFF) owner.sizeMode=SizeMode(id-ID_SMART);
+            if (id==ID_SIZE_HDD) owner.sizeHdd=!owner.sizeHdd;
+            if (id==ID_SIZE_NETWORK) owner.sizeNetwork=!owner.sizeNetwork;
+            owner.saveSettings();
+            owner.resetSizes(false);
+        }
+        if (id==ID_CLEAR_SIZE) {
+            owner.resetSizes(true);
+            EnableWindow(GetDlgItem(dialog,id),FALSE);
+        }
+        if (id>=ID_SIMPLIFIED && id<=ID_SYSTEM) {
+            selectLanguage(Language(id-ID_SIMPLIFIED));
+            owner.saveSettings();
+            updateWindowsLanguage();
+        }
+        if (id==ID_HIDDEN) owner.command(Hidden);
+        if (id==ID_EXTENSIONS) owner.command(Extensions);
+        if (id==ID_COMPACT) owner.command(Compact);
+        updateSettings();
     }
 
     void drawButton(const DRAWITEMSTRUCT& draw) {
@@ -143,10 +218,31 @@ struct SearchPanel {
             label(dc,r,L"\uE711",owner.symbolSmall,ink,DT_CENTER);
             return;
         }
-        if (id==ID_QUERY_RESET || id==IDOK) {
-            const int x=id==IDOK?px(22):px(8);
+        if (!query && id!=IDOK) {
+            const bool checked=id==int(preference())+ID_SIMPLIFIED ||
+                (id==ID_HIDDEN && owner.hidden) || (id==ID_EXTENSIONS && owner.extensions) ||
+                (id==ID_COMPACT && owner.compact) || id==ID_SMART+int(owner.sizeMode) ||
+                (id==ID_SIZE_HDD && owner.sizeHdd) || (id==ID_SIZE_NETWORK && owner.sizeNetwork);
+            if (id==ID_CLEAR_SIZE) {
+                const auto bytes=(draw.itemState&ODS_DISABLED)?0:folderSizes.diskBytes.load();
+                label(dc,{r.left,r.top,r.right-px(16),r.bottom},formatSize(bytes),owner.captionFont,muted,DT_RIGHT);
+            }
+            if (id==ID_SIZE_PAGE) {
+                owner.glass(dc,r,Material::Input);
+                label(dc,{r.right-px(42),r.top,r.right-px(10),r.bottom},sizes?L"\uE76B":L"\uE76C",owner.symbolSmall,ink,DT_CENTER);
+            }
+            if (checked) {
+                owner.glass(dc,r,Material::Active);
+                label(dc,{r.right-px(42),r.top,r.right-px(10),r.bottom},L"\uE73E",owner.icons,ink,DT_CENTER);
+            }
+            r.left+=px(15);
+            label(dc,r,controlText(draw.hwndItem),checked?owner.strong:owner.font,draw.itemState&ODS_DISABLED?muted:ink);
+            return;
+        }
+        if (query && (id==ID_QUERY_RESET || id==IDOK)) {
+            const int x=id==IDOK?px(12):px(8);
             label(dc,{x,r.top,x+px(18),r.bottom},id==IDOK?L"\uE721":L"\uE72C",owner.icons,dark?white:muted,DT_CENTER);
-            r.left+=px(23);
+            r.left+=px(30);
         }
         const auto font=preset?owner.captionFont:id==IDOK?owner.strong:owner.font;
         label(dc,r,controlText(draw.hwndItem),font,dark?white:ink,DT_CENTER);
@@ -167,31 +263,31 @@ struct SearchPanel {
             BOOL valid;
             const auto value=GetDlgItemInt(dialog,id,&valid,FALSE);
             if (id==ID_DAYS) {
-                if (!valid || value>36500) return reject(id,L"天数不能超过 36500");
+                if (!valid || value>36500) return reject(id,tr(Text::DaysMax));
                 next.days=value;
                 continue;
             }
-            if (!valid) return reject(id,L"请输入有效的文件大小");
+            if (!valid) return reject(id,tr(Text::SizeError));
             const Bytes bytes=1024ULL*value;
             if (id==ID_MIN) next.minimum=bytes;
             if (id==ID_MAX) next.maximum=bytes;
         }
         if (next.maximum && next.minimum>next.maximum)
-            return reject(ID_MAX,L"最大值不能小于最小值");
-        query=std::move(next);
+            return reject(ID_MAX,tr(Text::RangeError));
+        *query=std::move(next);
         EndDialog(dialog,IDOK);
     }
 };
 
-INT_PTR CALLBACK queryProc(HWND dialog,UINT msg,WPARAM w,LPARAM l) {
+INT_PTR CALLBACK panelProc(HWND dialog,UINT msg,WPARAM w,LPARAM l) {
     if (msg==WM_INITDIALOG) {
         SetWindowLongPtrW(dialog,DWLP_USER,l);
-        auto& sheet=*reinterpret_cast<SearchPanel*>(l);
+        auto& sheet=*reinterpret_cast<DialogPanel*>(l);
         sheet.dialog=dialog;
         sheet.setup();
         return TRUE;
     }
-    auto* state=reinterpret_cast<SearchPanel*>(GetWindowLongPtrW(dialog,DWLP_USER));
+    auto* state=reinterpret_cast<DialogPanel*>(GetWindowLongPtrW(dialog,DWLP_USER));
     if (!state) return FALSE;
     auto& sheet=*state;
     switch (msg) {
@@ -210,6 +306,20 @@ INT_PTR CALLBACK queryProc(HWND dialog,UINT msg,WPARAM w,LPARAM l) {
         const auto dc=BeginPaint(dialog,&ps);
         const auto r=ps.rcPaint;
         BitBlt(dc,r.left,r.top,r.right-r.left,r.bottom-r.top,sheet.background,r.left,r.top,SRCCOPY);
+        if (!sheet.query) {
+            SetBkMode(dc,TRANSPARENT);
+            label(dc,sheet.box(26,15,360,45),tr(sheet.sizes?Text::FolderSizes:Text::Settings),sheet.owner.titleFont,ink);
+            if (sheet.sizes) {
+                const auto mode=sheet.owner.sizeMode;
+                const auto hint=mode==SizeMode::Smart && !sheet.owner.sizeHdd?Text::SmartInfo:Text::ModeInfo;
+                if (mode!=SizeMode::Off) label(dc,sheet.box(29,53,410,83),
+                    tr(mode==SizeMode::Manual?Text::ManualInfo:hint),sheet.owner.captionFont,muted);
+            }
+        }
+        if (!sheet.query && !sheet.sizes) {
+            label(dc,sheet.box(29,53,410,83),tr(Text::Language),sheet.owner.captionFont,muted);
+            label(dc,sheet.box(29,245,410,277),tr(Text::View),sheet.owner.captionFont,muted);
+        }
         const int id=GetDlgCtrlID(GetFocus());
         if (id>=ID_NAME && id<=ID_DAYS)
             sheet.owner.glass(dc,sheet.inputs[id-ID_NAME],Material::Focus);
@@ -239,11 +349,16 @@ INT_PTR CALLBACK queryProc(HWND dialog,UINT msg,WPARAM w,LPARAM l) {
     case WM_COMMAND: {
         const int id=LOWORD(w);
         if (id==IDOK) {
+            if (!sheet.query) return EndDialog(dialog,IDOK);
             sheet.submit();
             return TRUE;
         }
         if (id==IDCANCEL || id==ID_QUERY_CLOSE) {
             EndDialog(dialog,IDCANCEL);
+            return TRUE;
+        }
+        if (!sheet.query) {
+            if (HIWORD(w)==BN_CLICKED) sheet.choose(id);
             return TRUE;
         }
         if (id==ID_QUERY_RESET) {
@@ -273,7 +388,13 @@ INT_PTR CALLBACK queryProc(HWND dialog,UINT msg,WPARAM w,LPARAM l) {
 }
 
 bool Window::editQuery(Query& query) {
-    SearchPanel sheet{*this,query};
-    return DialogBoxParamW(GetModuleHandleW(nullptr),MAKEINTRESOURCEW(ID_QUERY),hwnd,queryProc,
+    DialogPanel sheet{*this,&query};
+    return DialogBoxParamW(GetModuleHandleW(nullptr),MAKEINTRESOURCEW(ID_QUERY),hwnd,panelProc,
                             reinterpret_cast<LPARAM>(&sheet))==IDOK;
+}
+
+void Window::settings() {
+    DialogPanel sheet{*this};
+    DialogBoxParamW(GetModuleHandleW(nullptr),MAKEINTRESOURCEW(ID_SETTINGS),hwnd,panelProc,
+                    reinterpret_cast<LPARAM>(&sheet));
 }

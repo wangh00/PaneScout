@@ -1,6 +1,8 @@
 cmake_minimum_required(VERSION 3.24)
-project(PaneScout VERSION 0.6.0 LANGUAGES CXX RC)
+project(PaneScout VERSION 0.7.0 LANGUAGES CXX RC)
+include(resources/locales/catalog.cmake)
 add_executable(PaneScout WIN32
+    src/app/language.cpp
     src/app/main.cpp
     src/app/workspace.cpp
     src/ui/window.cpp
@@ -11,6 +13,7 @@ add_executable(PaneScout WIN32
     src/ui/tools.cpp
     src/ui/glass.cpp
     src/operations/analysis.cpp
+    src/operations/folder_sizes.cpp
     src/filesystem/directory.cpp
     src/search/query.cpp
     src/search/index.cpp
@@ -25,7 +28,7 @@ add_executable(PaneScout WIN32
 set_source_files_properties(resources/app.rc PROPERTIES OBJECT_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/resources/icons/PaneScout.ico;${CMAKE_CURRENT_SOURCE_DIR}/LICENSE")
 target_compile_features(PaneScout PRIVATE cxx_std_20)
-target_include_directories(PaneScout PRIVATE src resources)
+target_include_directories(PaneScout PRIVATE src resources "${CMAKE_CURRENT_BINARY_DIR}")
 target_compile_definitions(PaneScout PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00)
 target_compile_definitions(PaneScout PRIVATE
     "$<$<COMPILE_LANGUAGE:RC>:PANE_VERSION_MAJOR=${PROJECT_VERSION_MAJOR}>"

@@ -16,13 +16,25 @@ Open a project on the left and a delivery folder on the right. Search across fol
 
 1. Download the `PaneScout-v…-win-x64.zip` asset from [Releases](https://github.com/wangh00/PaneScout/releases/latest).
 2. Extract it to a writable folder and run **PaneScout.exe**. The package includes the [license](LICENSE).
-3. Open a drive from **此电脑** (This PC), or pass a folder to the executable.
+3. Open a drive from **This PC**, or pass a folder to the executable.
 
 ```powershell
 .\PaneScout.exe "D:\Projects"
 ```
 
-**Windows 10 22H2 or Windows 11, x64.** The app interface is currently in Simplified Chinese. PaneScout runs alongside File Explorer without an installer, account or background service.
+**Windows 10 22H2 or Windows 11, x64.** PaneScout runs alongside File Explorer without an installer, account or background service.
+
+### Language and view
+
+Starting with v0.7.0, PaneScout follows the Windows display language. It supports Simplified Chinese, Traditional Chinese and English, and uses English for other languages. Click the gear above the sidebar or press **Ctrl+,** to switch languages immediately, show hidden items or file extensions, and change list density. The selection is saved in `Data\settings.json` beside the executable. Windows dialogs and third-party commands use their own language settings.
+
+### Folder sizes and Downloads
+
+Open **Settings → Folder sizes** to choose Smart, Automatic, On hover, Manual only or Off. Smart scans visible folders on SSDs after scrolling stops. On hard disks and unidentified fixed drives, hover over a folder to measure it. Network and removable drives default to manual calculation. Right-click a folder to calculate or refresh its size.
+
+Sizes sum logical file lengths and follow the hidden items setting. The Size column stays blank for unknown, pending, unverified or partial totals. Confirmed empty folders show `0 B`. Clear the `Data\FolderSize` cache in Settings. Disk usage and complete size information from a current-folder search index can also populate the cache.
+
+The Windows Downloads folder shows files and folders together, most recently modified first. Click a column header to change the order. Leaving Downloads restores the previous sort for regular folders.
 
 ## Find files
 

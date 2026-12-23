@@ -42,7 +42,7 @@ static void clipboard(HWND owner,Command action,const vector<Path>& sources) {
     const auto memory=GlobalAlloc(GHND,offset+size);
     const auto block=static_cast<BYTE*>(GlobalLock(memory));
     if (!block) {
-        showError(owner,L"无法分配剪贴板内存。");
+        showError(owner,tr(Text::ClipboardMemory));
         return;
     }
     if (!text) {
@@ -54,13 +54,13 @@ static void clipboard(HWND owner,Command action,const vector<Path>& sources) {
     GlobalUnlock(memory);
     if (!OpenClipboard(owner)) {
         GlobalFree(memory);
-        showError(owner,L"剪贴板正被占用。");
+        showError(owner,tr(Text::ClipboardBusy));
         return;
     }
     EmptyClipboard();
     if (!SetClipboardData(text?CF_UNICODETEXT:CF_HDROP,memory)) {
         GlobalFree(memory);
-        showError(owner,L"写入剪贴板失败。");
+        showError(owner,tr(Text::ClipboardError));
     }
     if (!text) {
         auto effect=GlobalAlloc(GHND,sizeof(DWORD));
@@ -80,73 +80,79 @@ void Window::menu(POINT point,bool context) {
     const auto count=ListView_GetSelectedCount(pane().list);
     const bool selected=count>0;
     if (selected && context) {
-        popup.add(Open,L"打开",L"\uE8E5",L"Enter");
+        popup.add(Open,tr(Text::Open),L"\uE8E5",L"Enter");
         if (count==1 && !pane().visible[ListView_GetNextItem(pane().list,-1,LVNI_SELECTED)]->directory()) {
-            auto& apps=popup.group(L"打开方式",L"\uE8A7");
+            auto& apps=popup.group(tr(Text::OpenWith),L"\uE8A7");
             apps.id=OpenWith;
-            apps.add(ChooseApp,L"选择其他应用",L"\uE8A7");
-            apps.add(OpenWith,L"浏览本机程序…",L"\uE8B7");
+            apps.add(ChooseApp,tr(Text::OtherApp),L"\uE8A7");
+            apps.add(OpenWith,tr(Text::BrowseApps),L"\uE8B7");
         }
-        popup.add(Preview,L"快速预览",L"\uE8A1",L"Space",preview);
-        popup.add(Reveal,L"打开所在位置",L"\uE838");
-        popup.add(CompressZip,L"压缩为 ZIP",L"\uE7B8");
+        popup.add(Preview,tr(Text::QuickPreview),L"\uE8A1",L"Space",preview);
+        popup.add(Reveal,tr(Text::Reveal),L"\uE838");
+        const auto& first=*pane().visible[ListView_GetNextItem(pane().list,-1,LVNI_SELECTED)];
+        if (first.directory() && !tab().searching() && sizeMode!=SizeMode::Off) {
+            const bool known=folderSizes.get(first.path(),hidden).measured!=0;
+            popup.add(MeasureFolder,tr(known?Text::Recalculate:Text::Calculate),L"\uEB05");
+        }
+        popup.add(CompressZip,tr(Text::Compress),L"\uE7B8");
     }
     if (context) {
-        popup.add(ShellMenu,L"Windows 右键菜单…",L"\uE712",L"Shift+F10");
+        popup.add(ShellMenu,tr(Text::ShellMenu),L"\uE712",L"Shift+F10");
         popup.divider();
     }
     if (selected && context) {
-        popup.add(Cut,L"剪切",L"\uE8C6",L"Ctrl+X");
-        popup.add(Copy,L"复制",L"\uE8C8",L"Ctrl+C");
+        popup.add(Cut,tr(Text::Cut),L"\uE8C6",L"Ctrl+X");
+        popup.add(Copy,tr(Text::Copy),L"\uE8C8",L"Ctrl+C");
     }
     if (context) {
-        popup.add(Paste,L"粘贴",L"\uE77F",L"Ctrl+V");
+        popup.add(Paste,tr(Text::Paste),L"\uE77F",L"Ctrl+V");
         popup.rows.back().disabled=!IsClipboardFormatAvailable(CF_HDROP);
     }
     if (selected) {
-        popup.add(CopyPath,L"复制完整路径",L"\uE71B");
-        popup.add(AddBasket,L"加入暂存篮",L"\uE7BF",L"Ctrl+Shift+B");
+        popup.add(CopyPath,tr(Text::CopyPath),L"\uE71B");
+        popup.add(AddBasket,tr(Text::AddBasket),L"\uE7BF",L"Ctrl+Shift+B");
         if (dual) {
-            popup.add(CopyAcross,L"复制到对侧…",L"\uE8C8",L"Ctrl+Shift+C");
-            popup.add(MoveAcross,L"移动到对侧…",L"\uE8DE",L"Ctrl+Shift+M");
+            popup.add(CopyAcross,tr(Text::CopyAcross),L"\uE8C8",L"Ctrl+Shift+C");
+            popup.add(MoveAcross,tr(Text::MoveAcross),L"\uE8DE",L"Ctrl+Shift+M");
         }
         if (context) {
-            popup.add(Rename,L"重命名",L"\uE8AC",L"F2");
-            popup.add(Recycle,L"移入回收站",L"\uE74D",L"Delete");
+            popup.add(Rename,tr(Text::Rename),L"\uE8AC",L"F2");
+            popup.add(Recycle,tr(Text::Recycle),L"\uE74D",L"Delete");
         }
-        popup.add(Properties,L"属性",L"\uE946",L"Alt+Enter");
+        popup.add(Properties,tr(Text::Properties),L"\uE946",L"Alt+Enter");
         popup.divider();
     }
-    auto& create=selected && context?popup.group(L"新建",L"\uE710"):popup;
-    create.add(NewFolder,L"新建文件夹",L"\uE8F4",L"Ctrl+Shift+N");
-    create.add(NewFile,L"新建文件",L"\uE7C3");
-    if (!undo.empty()) popup.add(Undo,L"撤销改名或移动",L"\uE7A7",L"Ctrl+Z");
-    popup.add(Refresh,L"刷新",L"\uE72C",L"F5");
-    auto& find=selected && context?popup.group(L"搜索",L"\uE721"):popup;
-    find.add(Search,L"搜索子目录…",L"\uE8B7",L"Ctrl+Shift+F");
-    find.add(Fast,L"极速搜索",L"\uE721",L"Ctrl+K",tab().fast);
-    if (tab().fast) find.add(Scope,L"搜索范围与索引…",L"\uE71C");
+    auto& create=selected && context?popup.group(tr(Text::New),L"\uE710"):popup;
+    create.add(NewFolder,tr(Text::NewFolder),L"\uE8F4",L"Ctrl+Shift+N");
+    create.add(NewFile,tr(Text::NewFile),L"\uE7C3");
+    if (!undo.empty()) popup.add(Undo,tr(Text::Undo),L"\uE7A7",L"Ctrl+Z");
+    popup.add(Refresh,tr(Text::Refresh),L"\uE72C",L"F5");
+    auto& find=selected && context?popup.group(tr(Text::Search),L"\uE721"):popup;
+    find.add(Search,tr(Text::FindRecursive),L"\uE8B7",L"Ctrl+Shift+F");
+    find.add(Fast,tr(Text::QuickSearch),L"\uE721",L"Ctrl+K",tab().fast);
+    if (tab().fast) find.add(Scope,tr(Text::SearchScope),L"\uE71C");
     popup.divider();
-    popup.add(NewWindow,L"新窗口",L"\uE78B",L"Ctrl+N");
-    auto& view=popup.group(L"视图",L"\uE890");
-    view.add(Hidden,L"显示隐藏项目",L"\uE7B3",L"",hidden);
-    view.add(Extensions,L"显示扩展名",L"\uE8A5",L"",extensions);
-    view.add(Compact,L"紧凑列表",L"\uE8FD",L"",compact);
-    auto& tools=popup.group(L"整理工具",L"\uE90F");
-    tools.add(600+int(Tool::Computer),L"此电脑",L"\uE7F4");
-    tools.add(600+int(Tool::Basket),L"暂存篮",L"\uE7BF",L"Ctrl+B");
-    tools.add(600+int(Tool::Compare),L"目录对比",L"\uE8AB");
-    tools.add(600+int(Tool::Space),L"空间分析",L"\uEB05");
-    auto& work=spaces.empty()?popup:popup.group(L"工作区",L"\uE8B7");
-    work.add(SaveSpace,L"保存工作区…",L"\uE74E");
+    popup.add(NewWindow,tr(Text::NewWindow),L"\uE78B",L"Ctrl+N");
+    auto& view=popup.group(tr(Text::View),L"\uE890");
+    view.add(Hidden,tr(Text::ShowHidden),L"\uE7B3",L"",hidden);
+    view.add(Extensions,tr(Text::ShowExtensions),L"\uE8A5",L"",extensions);
+    view.add(Compact,tr(Text::Compact),L"\uE8FD",L"",compact);
+    auto& tools=popup.group(tr(Text::Tools),L"\uE90F");
+    tools.add(600+int(Tool::Computer),tr(Text::Computer),L"\uE7F4");
+    tools.add(600+int(Tool::Basket),tr(Text::Basket),L"\uE7BF",L"Ctrl+B");
+    tools.add(600+int(Tool::Compare),tr(Text::Compare),L"\uE8AB");
+    tools.add(600+int(Tool::Space),tr(Text::Space),L"\uEB05");
+    auto& work=spaces.empty()?popup:popup.group(tr(Text::Workspaces),L"\uE8B7");
+    work.add(SaveSpace,tr(Text::SaveWorkspaceMenu),L"\uE74E");
     if (!spaces.empty()) {
-        auto& load=work.group(L"打开工作区",L"\uE8E5");
+        auto& load=work.group(tr(Text::OpenWorkspace),L"\uE8E5");
         for (size_t i=0;i<spaces.size();++i)
             load.add(UINT(1000+i),spaces[i].name,L"\uE8B7");
-        auto& remove=work.group(L"移除工作区",L"\uE74D");
+        auto& remove=work.group(tr(Text::RemoveWorkspace),L"\uE74D");
         for (size_t i=0;i<spaces.size();++i)
             remove.add(UINT(10000+i),spaces[i].name,L"\uE74D");
     }
+    popup.add(Settings,tr(Text::Settings),L"\uE713",L"Ctrl+,");
     openMenu(std::move(popup),point,More);
 }
 
@@ -168,8 +174,8 @@ void Window::chooseMenu(Command source,int result,POINT point) {
 
 void Window::scopeMenu() {
     Popup popup;
-    popup.add(1,L"当前目录及子目录",L"\uE8B7",L"",tab().scope==0);
-    popup.add(2,L"全部本地磁盘",L"\uE7F4",L"Ctrl+Shift+K",tab().scope==1);
+    popup.add(1,tr(Text::CurrentTree),L"\uE8B7",L"",tab().scope==0);
+    popup.add(2,tr(Text::LocalDrives),L"\uE7F4",L"Ctrl+Shift+K",tab().scope==1);
     for (const auto& drive:drives) {
         const auto type=GetDriveTypeW(drive.path.c_str());
         if (type!=DRIVE_FIXED && type!=DRIVE_REMOVABLE) continue;
@@ -177,9 +183,9 @@ void Window::scopeMenu() {
         popup.add(id+1,drive.title(),L"\uEDA2",L"",tab().scope==id);
     }
     popup.divider();
-    popup.add(200,L"重建当前范围索引",L"\uE72C",L"F5");
-    popup.add(201,L"搜索语法",L"\uE897");
-    popup.add(202,L"退出极速搜索",L"\uE711",L"Esc");
+    popup.add(200,tr(Text::Rebuild),L"\uE72C",L"F5");
+    popup.add(201,tr(Text::Syntax),L"\uE897");
+    popup.add(202,tr(Text::ExitSearch),L"\uE711",L"Esc");
     POINT point{pane().area.left+px(10),pane().filterBox.bottom};
     ClientToScreen(hwnd,&point);
     openMenu(std::move(popup),point,Scope);
@@ -194,6 +200,29 @@ void Window::command(Command action,int index) {
     }
     if (action==TreeToggle) return toggleBranch(index);
     if (action==RefreshDrives) return refreshDrives();
+    if (action==Settings) return settings();
+    if (action==Hidden) {
+        hidden=!hidden;
+        resetTree();
+        saveSettings();
+        if (tool==Tool::Browse)
+            for (int i=0;i<=int(dual);++i) refresh(i);
+        InvalidateRect(hwnd,nullptr,FALSE);
+        return;
+    }
+    if (action==Extensions) {
+        extensions=!extensions;
+        saveSettings();
+        for (auto& side:panes) InvalidateRect(side.list,nullptr,TRUE);
+        return;
+    }
+    if (action==Compact) {
+        compact=!compact;
+        setFonts();
+        layout();
+        saveSettings();
+        return;
+    }
     if (action>=ShowTool) return toolCommand(action,index);
     if (tool!=Tool::Browse) showTool(Tool::Browse);
     auto& p=pane();
@@ -288,23 +317,14 @@ void Window::command(Command action,int index) {
     }
     case Scope: scopeMenu();return;
     case SearchHelp:
-        MessageBoxW(hwnd,L"输入后实时匹配文件名。范围可在输入框左侧切换。\n\n"
-            L"项目 合同 !备份     同时包含两个词并排除备份\n"
-            L"\"项目 报告\"          保留词中的空格\n"
-            L"xmht                     按常用汉字拼音首字母匹配项目合同\n"
-            L"ext:pdf;zip             仅搜索指定扩展名\n"
-            L"size:>100mb          文件大小，可用 <、<=、=、>=、>\n"
-            L"dm:today               今天修改的项目\n"
-            L"folder:项目             仅文件夹，file: 仅文件\n"
-            L"D: 合同                  在已选范围内限定盘符\n"
-            L"regex:^报告\\d+        正则表达式\n\n"
-            L"按 Esc 返回普通浏览，F5 重建索引。",L"极速搜索",MB_OK);
+        MessageBoxW(hwnd,tr(Text::SyntaxHelp),tr(Text::QuickSearch),MB_OK);
         return;
     case Reindex:
         p.remember();
         start(active,true);
         SetFocus(p.filter);
         return;
+    case MeasureFolder: measureSizes(active,true); return;
     case Refresh:
         if (t.fast) return command(Reindex);
         refresh(active);
@@ -332,23 +352,6 @@ void Window::command(Command action,int index) {
         menu(pt,false);
         return;
     }
-    case Hidden:
-        hidden=!hidden;
-        resetTree();
-        saveSettings();
-        for (int i=0;i<=int(dual);++i) refresh(i);
-        return;
-    case Extensions:
-        extensions=!extensions;
-        saveSettings();
-        for (auto& side:panes) InvalidateRect(side.list,nullptr,TRUE);
-        return;
-    case Compact:
-        compact=!compact;
-        setFonts();
-        layout();
-        saveSettings();
-        return;
     case ClearFilter:
         if (t.fast && !t.expression.empty()) {
             SetWindowTextW(p.filter,L"");
@@ -382,9 +385,9 @@ void Window::command(Command action,int index) {
     case NewFile:
     case NewFolder: {
         const bool folder=action==NewFolder;
-        const auto name=prompt(hwnd,folder?L"新建文件夹":L"新建文件",folder?L"新建文件夹":L"新建文本文档.txt");
+        const auto name=prompt(hwnd,folder?tr(Text::NewFolder):tr(Text::NewFile),folder?tr(Text::NewFolder):tr(Text::NewText));
         if (name.empty()) return;
-        if (!validName(name)) return showError(hwnd,L"文件名无效。");
+        if (!validName(name)) return showError(hwnd,tr(Text::BadFile));
         const auto path=t.path/name;
         if (folder && !CreateDirectoryW(path.c_str(),nullptr)) return showError(hwnd,errorText(GetLastError()));
         if (!folder) {
@@ -396,7 +399,7 @@ void Window::command(Command action,int index) {
         return;
     }
     case Paste: {
-        if (!OpenClipboard(hwnd)) return showError(hwnd,L"剪贴板正被占用。");
+        if (!OpenClipboard(hwnd)) return showError(hwnd,tr(Text::ClipboardBusy));
         auto files=static_cast<HDROP>(GetClipboardData(CF_HDROP));
         const auto effect=GetClipboardData(RegisterClipboardFormatW(CFSTR_PREFERREDDROPEFFECT));
         const auto value=static_cast<const DWORD*>(GlobalLock(effect));
@@ -405,7 +408,7 @@ void Window::command(Command action,int index) {
         const auto sources=files?droppedPaths(files):vector<Path>{};
         const auto sequence=GetClipboardSequenceNumber();
         CloseClipboard();
-        if (sources.empty()) return showError(hwnd,L"剪贴板中没有可粘贴的文件。");
+        if (sources.empty()) return showError(hwnd,tr(Text::NothingToPaste));
         queue({move?Cut:Copy,sources,t.path,move?sequence:0});
         return;
     }
@@ -434,7 +437,7 @@ void Window::command(Command action,int index) {
         if (action==CompressZip) {
             const bool folder=p.visible[ListView_GetNextItem(p.list,-1,LVNI_SELECTED)]->directory();
             const auto name=folder?first.filename():first.stem();
-            const auto target=first.parent_path()/(paths.size()==1?name.native()+L".zip":L"压缩文件.zip");
+            const auto target=first.parent_path()/(paths.size()==1?name.native()+L".zip":tr(Text::ZipName));
             return queue({CompressZip,paths,target});
         }
         if (action==Copy || action==Cut || action==CopyPath) return clipboard(hwnd,action,paths);
@@ -453,15 +456,15 @@ void Window::command(Command action,int index) {
             return;
         }
         if (action==Recycle) {
-            const auto question=L"将选中的 "+to_wstring(paths.size())+L" 项移入回收站？";
-            if (MessageBoxW(hwnd,question.c_str(),L"移入回收站",MB_YESNO|MB_DEFBUTTON2|MB_ICONQUESTION)==IDYES)
+            const auto question=tr(Text::RecyclePrompt)+to_wstring(paths.size())+tr(Text::RecycleSuffix);
+            if (MessageBoxW(hwnd,question.c_str(),tr(Text::Recycle),MB_YESNO|MB_DEFBUTTON2|MB_ICONQUESTION)==IDYES)
                 queue({Recycle,paths,{}});
             return;
         }
         if (dual && (action==CopyAcross || action==MoveAcross)) {
             const auto target=panes[1-active].current().path;
-            const auto question=to_wstring(paths.size())+L" 项将"+(action==CopyAcross?L"复制":L"移动")+L"到\n"+target.wstring();
-            if (MessageBoxW(hwnd,question.c_str(),L"确认目标目录",MB_OKCANCEL)==IDOK)
+            const auto question=to_wstring(paths.size())+tr(Text::AcrossCount)+(action==CopyAcross?tr(Text::Copy):tr(Text::Move))+tr(Text::ToFolder)+target.wstring();
+            if (MessageBoxW(hwnd,question.c_str(),tr(Text::ConfirmDestination),MB_OKCANCEL)==IDOK)
                 queue({action==CopyAcross?Copy:Cut,paths,target});
         }
         return;
@@ -475,6 +478,10 @@ bool Window::key(MSG& msg) {
     if (popupMenu) return menuKey(msg.wParam);
     const bool ctrl=GetKeyState(VK_CONTROL)<0, shift=GetKeyState(VK_SHIFT)<0, alt=GetKeyState(VK_MENU)<0;
     const auto key=msg.wParam;
+    if (ctrl && !shift && !alt && key==VK_OEM_COMMA) {
+        settings();
+        return true;
+    }
     if (ctrl && key=='B') {
         if (!shift) showTool(Tool::Basket);
         if (shift && tool==Tool::Browse) command(AddBasket);

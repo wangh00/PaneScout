@@ -141,20 +141,20 @@ Result extractArchive(const Job& job) {
     for (int number=2;!CreateDirectoryW(target.c_str(),nullptr);++number) {
         const auto error=GetLastError();
         if (error!=ERROR_ALREADY_EXISTS && error!=ERROR_FILE_EXISTS)
-            return {L"无法创建解压目录，"+errorText(error),source,{},error};
+            return {Text::ExtractDirError,source,{},error,errorText(error)};
         target=job.target.native()+L" ("+to_wstring(number)+L")";
     }
     vector<CreatedItem> created;
     const auto error=readArchive(source,target,created);
-    if (!error) return {L"已完成",source,target};
+    if (!error) return {Text::Completed,source,target};
     // 仅回收本次创建的文件和空目录，不递归删除用户随后放入的内容。
     for (auto i=created.rbegin();i!=created.rend();++i) {
         if (i->directory) RemoveDirectoryW(i->path.c_str());
         if (!i->directory) DeleteFileW(i->path.c_str());
     }
     RemoveDirectoryW(target.c_str());
-    if (error==ERROR_INVALID_NAME) return {L"不支持的路径或链接",source,{}};
-    if (error==ERROR_INVALID_DATA) return {L"压缩包损坏或不支持",source,{}};
-    if (error==ERROR_FILE_ENCRYPTED) return {L"压缩包已加密",source,{}};
-    return {errorText(error),source,{}};
+    if (error==ERROR_INVALID_NAME) return {Text::UnsupportedLink,source,{}};
+    if (error==ERROR_INVALID_DATA) return {Text::InvalidArchive,source,{}};
+    if (error==ERROR_FILE_ENCRYPTED) return {Text::Encrypted,source,{}};
+    return {Text::Failed,source,{},0,errorText(error)};
 }

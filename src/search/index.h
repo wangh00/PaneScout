@@ -61,7 +61,6 @@ struct Catalog {
 };
 
 using Pulse = std::function<bool(size_t)>;
-using ChangedPaths = std::unordered_set<wstring>;
 bool enumerateMft(HANDLE volume, Catalog& index, const Path& excluded, const Pulse& pulse);
 bool beginJournal(HANDLE volume, Catalog& index);
 bool journalChanges(HANDLE volume, Catalog& index, std::unordered_set<Bytes>& modified, const Pulse& pulse);

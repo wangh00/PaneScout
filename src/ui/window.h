@@ -1,6 +1,6 @@
 #pragma once
 #include "search/index.h"
-#include "operations/analysis.h"
+#include "operations/folder_sizes.h"
 #include <unordered_set>
 
 enum Command {
@@ -10,7 +10,7 @@ enum Command {
     CopyAcross, MoveAcross, NewWindow, Hidden, Extensions, Compact, Undo, Stop, CancelPending,
     Splitter, PreviewSplitter, TabMenu, NewFile, Fast, Scope, Reindex, SearchHelp,
     TreeToggle, TreeOpen, DriveOpen, RefreshDrives, OpenWith, ChooseApp, ShellMenu, ShellAction, FolderAction,
-    CompressZip, Extract, ExtractTo, ShowTool, AddBasket, PickRoot, PickRight, ScanAgain, CancelScan, FilterReport,
+    CompressZip, Extract, ExtractTo, Settings, MeasureFolder, ShowTool, AddBasket, PickRoot, PickRight, ScanAgain, CancelScan, FilterReport,
     LocateItem, RemoveBasket, ClearBasket, BasketCopy, BasketMove, BasketRename,
     SpaceUp, SpaceDrill, LocateRight
 };
@@ -29,7 +29,12 @@ struct Tab {
     std::unordered_set<wstring> selection;
     Path top;
 
-    explicit Tab(Path initial) : path(std::move(initial)) {}
+    bool downloads=false;
+    int normalSort=0;
+    bool normalDescending=false;
+
+    explicit Tab(Path initial) { setPath(std::move(initial)); }
+    void setPath(Path destination);
 };
 
 struct Pane {
@@ -39,11 +44,17 @@ struct Pane {
     int index = 0;
     Tab& current() { return tabs[index]; }
     std::shared_ptr<Scan> scan;
+    std::shared_ptr<Analysis> sizing;
+    bool manualSize=false;
+    size_t lastSizeRow=0;
     std::shared_ptr<FastSearch> engine;
     vector<const Entry*> order, visible;
     bool loading = false, rebuilding = false, failed = false, entering = true;
     bool returning = false;
     wstring summary;
+    size_t scanned=0;
+    unsigned skipped=0;
+    bool limited=false, stopped=false;
     RECT area{}, addressBox{}, filterBox{};
     int width = 0;
     std::array<int, 5> columns{};
@@ -63,7 +74,8 @@ struct Workspace {
 };
 
 struct PlaceItem {
-    wstring name, icon;
+    Text name;
+    wstring icon;
     Path path;
 };
 
@@ -74,6 +86,7 @@ constexpr UINT ShellActionsFinished = WM_APP + 9;
 constexpr UINT AnimationFrame = WM_APP + 10;
 
 struct Volume {
+    Text type=Text::Disk;
     wstring name;
     Bytes total=0, free=0;
     HICON icon{};
@@ -97,7 +110,7 @@ struct TreeItem {
 
 struct Branch {
     vector<TreeItem> children;
-    wstring status;
+    Text status=Text::Reading;
     std::atomic_bool ready=false;
     bool inserted=false;
 };
@@ -133,9 +146,11 @@ struct Job {
     DWORD clipboardSequence = 0;
 };
 struct Result {
-    wstring state;
+    Text state;
     Path source, actual;
     DWORD createError=ERROR_SUCCESS;
+    wstring detail;
+    wstring message() const { return tr(state)+detail; }
 };
 struct Transfer {
     std::mutex lock;
@@ -170,6 +185,8 @@ struct Window {
     int hover = -1, drag = 0, scroll = 0, maxScroll = 0;
     bool dual = false, preview = false, tasks = false, hidden = false;
     bool extensions = true, compact = false, syncing = false, editing = false;
+    SizeMode sizeMode=SizeMode::Smart;
+    bool sizeHdd=false, sizeNetwork=false;
     Pane panes[2];
     RECT sidebar{}, previewRect{}, content{};
     vector<PlaceItem> places;
@@ -255,6 +272,10 @@ struct Window {
     void focus(int side);
     void start(int side, bool rebuildIndex = false);
     void queryIndex(int side);
+    void scheduleSizes(int side);
+    void measureSizes(int side,bool manual);
+    wstring sizeText(Pane& pane,const Entry& entry);
+    void resetSizes(bool clear);
     bool editQuery(Query& query);
     void scopeMenu();
     void refresh(int side);
@@ -299,6 +320,8 @@ struct Window {
     void runNext();
     void finishJob();
     void loadSettings();
+    void settings();
+    void updateLanguage();
     void saveSettings();
     void workspace(Command action, int index);
     ~Window();
@@ -307,5 +330,6 @@ struct Window {
 wstring controlText(HWND control);
 Path chooseFolder(HWND owner,LPCWSTR title,const Path& initial={});
 void showError(HWND owner, const wstring& message);
+void updateWindowsLanguage();
 void launch(const Path& path);
 LRESULT CALLBACK windowProcedure(HWND hwnd, UINT msg, WPARAM w, LPARAM l);

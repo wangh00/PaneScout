@@ -39,19 +39,19 @@ static HRESULT decode(const Path& path, int width, int height, PreviewData& resu
 
 static wstring readText(const Entry& entry) {
     std::ifstream file(entry.path(),std::ios::binary);
-    if (!file) return L"文件无法读取";
+    if (!file) return tr(Text::ReadError);
     constexpr size_t limit=256*1024;
     std::string raw(limit,0);
     file.read(raw.data(),limit);
     raw.resize(size_t(file.gcount()));
-    if (raw.empty()) return L"空文件";
+    if (raw.empty()) return tr(Text::EmptyFile);
     wstring text;
     if (raw.starts_with("\xff\xfe")) {
         text.resize((raw.size()-2)/2);
         memcpy(text.data(),raw.data()+2,text.size()*2);
     }
     if (!raw.starts_with("\xff\xfe")) {
-        if (raw.find('\0')!=std::string::npos) return L"二进制文件，双击使用默认应用打开。";
+        if (raw.find('\0')!=std::string::npos) return tr(Text::BinaryFile);
         if (raw.starts_with("\xef\xbb\xbf")) raw.erase(0,3);
         text.resize(raw.size());
         const int n=static_cast<int>(raw.size());
@@ -59,7 +59,7 @@ static wstring readText(const Entry& entry) {
         text.resize(utf?utf:MultiByteToWideChar(CP_ACP,0,raw.data(),n,text.data(),n));
     }
     wstring lines;
-    if (entry.size>limit) lines=L"仅显示前 256 KiB\r\n\r\n";
+    if (entry.size>limit) lines=tr(Text::PreviewLimit);
     for (auto c:text) {
         if (c==L'\n' && !lines.ends_with(L'\r')) lines+=L'\r';
         lines+=c;
@@ -71,14 +71,14 @@ void loadPreview(HWND hwnd,std::shared_ptr<PreviewData> data,Entry item,int widt
     PreviewData result;
     const auto ext=lower(item.extension());
     if (item.attributes & (FILE_ATTRIBUTE_OFFLINE | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS | FILE_ATTRIBUTE_RECALL_ON_OPEN))
-        result.text=L"文件需要下载，请双击打开。";
+        result.text=tr(Text::DownloadFirst);
     if (result.text.empty() && item.directory()) result.text=item.path().wstring();
-    if (result.text.empty() && ext==L".pdf") result.text=L"PDF 文档\r\n\r\n双击文件使用默认应用打开。\r\n\r\n"+item.path().wstring();
+    if (result.text.empty() && ext==L".pdf") result.text=tr(Text::Pdf)+item.path().wstring();
     const bool image=ext==L".png" || ext==L".jpeg" || ext==L".jpg" || ext==L".gif" || ext==L".bmp" || ext==L".tif" || ext==L".ico";
     if (result.text.empty() && image) {
         CoInitializeEx(nullptr,COINIT_MULTITHREADED);
         const auto status=decode(item.path(),width,height,result);
-        if (FAILED(status)) result.text=L"图片无法解码\r\n"+errorText(status);
+        if (FAILED(status)) result.text=tr(Text::DecodeError)+errorText(status);
         CoUninitialize();
     }
     if (result.text.empty() && !image) result.text=readText(item);
@@ -102,11 +102,11 @@ void Window::schedulePreview() {
 
 void Window::showPreview() {
     const auto count=ListView_GetSelectedCount(pane().list);
-    previewName=count?L"已选择 "+to_wstring(count)+L" 项":L"请选择文件";
+    previewName=count?tr(Text::Selected)+to_wstring(count)+tr(count==1?Text::Item:Text::Items):tr(Text::SelectFile);
     if (count==1) {
         const auto& item=*pane().visible[ListView_GetNextItem(pane().list,-1,LVNI_SELECTED)];
         previewName=item.name;
-        previewInfo=(item.directory()?L"文件夹":formatSize(item.size))+L"    "+formatTime(item.modified);
+        previewInfo=(item.directory()?tr(Text::Folder):formatSize(item.size))+L"    "+formatTime(item.modified);
         detail=std::make_shared<PreviewData>();
         std::thread(loadPreview,hwnd,detail,item,previewRect.right-previewRect.left-px(28),
                     previewRect.bottom-px(181)).detach();

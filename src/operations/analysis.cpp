@@ -123,7 +123,6 @@ void measureSpace(Analysis& job) {
 
     std::atomic_size_t next=0;
     const auto scan=[&] {
-        vector<Path> stack;
         while (!job.cancelled) {
             const auto i=next.fetch_add(1);
             if (i>=roots.size()) return;
@@ -134,30 +133,7 @@ void measureSpace(Analysis& job) {
                 job.pending.changes.push_back(update);
             };
             send();
-            stack.push_back(root.path);
-            auto last=GetTickCount64();
-            const auto progress=[&] {
-                const auto now=GetTickCount64();
-                if (now-last<100) return;
-                last=now;
-                send();
-            };
-            while (!stack.empty() && !job.cancelled) {
-                auto folder=std::move(stack.back());
-                stack.pop_back();
-                const auto code=readFolder(job,folder,update.skipped,[&](LPCWSTR name,Bytes bytes,DWORD flags) {
-                    if (flags&FILE_ATTRIBUTE_DIRECTORY) {
-                        stack.push_back(folder/name);
-                        return;
-                    }
-                    update.bytes+=bytes;
-                    ++update.files;
-                    if (update.files%1024==0) progress();
-                });
-                if (code) ++update.skipped;
-                if (folder==root.path) send();
-                progress();
-            }
+            job.measure(root.path,update,send);
             if (job.cancelled) return;
             update.state=update.skipped?SizeState::Partial:SizeState::Complete;
             send();
@@ -207,6 +183,33 @@ void compareTrees(Analysis& job,vector<BYTE>& buffers) {
     });
 }
 
+}
+
+void Analysis::measure(const Path& startFolder,SpaceUpdate& update,const std::function<void()>& send) {
+    vector<Path> stack{startFolder};
+    auto last=GetTickCount64();
+    const auto progress=[&] {
+        const auto now=GetTickCount64();
+        if (now-last<100) return;
+        last=now;
+        send();
+    };
+    while (!stack.empty() && !cancelled) {
+        auto folder=std::move(stack.back());
+        stack.pop_back();
+        const auto code=readFolder(*this,folder,update.skipped,[&](LPCWSTR name,Bytes bytes,DWORD flags) {
+            if (flags&FILE_ATTRIBUTE_DIRECTORY) {
+                stack.push_back(folder/name);
+                return;
+            }
+            update.bytes+=bytes;
+            ++update.files;
+            if (update.files%1024==0) progress();
+        });
+        if (code) ++update.skipped;
+        if (folder==startFolder) send();
+        progress();
+    }
 }
 
 void Analysis::run() {

@@ -1,5 +1,6 @@
 #pragma once
 #include "filesystem/directory.h"
+#include <functional>
 
 enum class Tool { Browse, Basket, Compare, Space, Computer };
 enum class Difference { Equal, Left, Right, Content, Type, Unreadable };
@@ -44,5 +45,6 @@ struct Analysis {
     std::mutex batchLock;
     SpaceBatch pending;
 
+    void measure(const Path& startFolder,SpaceUpdate& update,const std::function<void()>& send);
     void run();
 };

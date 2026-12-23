@@ -12,6 +12,8 @@ static INT_PTR CALLBACK inputProc(HWND dialog, UINT msg, WPARAM w, LPARAM l) {
         SetWindowLongPtrW(dialog,DWLP_USER,l);
         const auto& input=*reinterpret_cast<Input*>(l);
         SetWindowTextW(dialog,input.title);
+        SetDlgItemTextW(dialog,IDOK,tr(Text::Ok));
+        SetDlgItemTextW(dialog,IDCANCEL,tr(Text::Cancel));
         SetDlgItemTextW(dialog,ID_NAME,input.value.c_str());
         return TRUE;
     }
@@ -98,10 +100,10 @@ struct RenameDialog {
             auto& row=changes[i];
             const auto key=lower(row.after.wstring());
             wstring status;
-            if (row.after.empty()) status=L"名称无效";
-            if (!key.empty() && targets[key]>1) status=L"目标重名";
+            if (row.after.empty()) status=tr(Text::InvalidName);
+            if (!key.empty() && targets[key]>1) status=tr(Text::DuplicateTarget);
             if (!key.empty() && !originals.contains(key) && GetFileAttributesW(row.after.c_str())!=INVALID_FILE_ATTRIBUTES)
-                status=L"目标已存在";
+                status=tr(Text::Exists);
             if (!status.empty()) ++errors;
             if (row.after!=row.before) ++changed;
             auto name=row.after.filename().wstring();
@@ -110,7 +112,7 @@ struct RenameDialog {
         }
         SendMessageW(list,WM_SETREDRAW,TRUE,0);
         InvalidateRect(list,nullptr,TRUE);
-        const auto message=errors?to_wstring(errors)+L" 项冲突，请调整规则":L"将更改 "+to_wstring(changed)+L" 项，保留文件扩展名";
+        const auto message=errors?to_wstring(errors)+tr(Text::Conflicts):tr(Text::Renaming)+to_wstring(changed)+tr(Text::KeepExtensions);
         SetDlgItemTextW(dialog,ID_HINT,message.c_str());
         EnableWindow(GetDlgItem(dialog,IDOK),!errors && changed);
     }
@@ -120,12 +122,23 @@ static INT_PTR CALLBACK renameProc(HWND dialog,UINT msg,WPARAM w,LPARAM l) {
     if (msg==WM_INITDIALOG) {
         SetWindowLongPtrW(dialog,DWLP_USER,l);
         auto& plan=*reinterpret_cast<RenameDialog*>(l);
+        SetWindowTextW(dialog,tr(Text::BatchRename));
+        SetDlgItemTextW(dialog,ID_LABEL_FIND,tr(Text::Find));
+        SetDlgItemTextW(dialog,ID_LABEL_REPLACE,tr(Text::Replace));
+        SetDlgItemTextW(dialog,ID_LABEL_PREFIX,tr(Text::Prefix));
+        SetDlgItemTextW(dialog,ID_LABEL_SUFFIX,tr(Text::Suffix));
+        SetDlgItemTextW(dialog,ID_LABEL_START,tr(Text::Start));
+        SetDlgItemTextW(dialog,ID_LABEL_DIGITS,tr(Text::Digits));
+        SetDlgItemTextW(dialog,ID_DATE,tr(Text::AddDate));
+        SetDlgItemTextW(dialog,ID_NUMBER,tr(Text::Numbering));
+        SetDlgItemTextW(dialog,IDOK,tr(Text::Apply));
+        SetDlgItemTextW(dialog,IDCANCEL,tr(Text::Cancel));
         SetDlgItemInt(dialog,ID_START,1,FALSE);
         SetDlgItemInt(dialog,ID_DIGITS,3,FALSE);
         const auto list=GetDlgItem(dialog,ID_ROWS);
         ListView_SetExtendedListViewStyle(list,LVS_EX_FULLROWSELECT|LVS_EX_DOUBLEBUFFER|LVS_EX_LABELTIP);
         int n=0;
-        for (auto title:{L"原名称",L"新名称",L"冲突",L"所在目录"}) {
+        for (auto title:{tr(Text::OriginalName),tr(Text::NewName),tr(Text::Conflict),tr(Text::ParentFolder)}) {
             LVCOLUMNW col{LVCF_WIDTH|LVCF_TEXT};
             col.pszText=const_cast<LPWSTR>(title);
             col.cx=MulDiv(n==2?86:174,GetDpiForWindow(dialog),96);
@@ -164,7 +177,7 @@ bool editNames(HWND parent,const vector<Path>& paths,Changes& changes) {
     for (const auto& path:paths) {
         Change row{path};
         if (!identity(path,row.volume,row.id)) {
-            showError(parent,L"无法确认文件身份\n"+path.wstring());
+            showError(parent,tr(Text::IdentityError)+path.wstring());
             return false;
         }
         plan.folders.push_back(bool(GetFileAttributesW(path.c_str())&FILE_ATTRIBUTE_DIRECTORY));
@@ -172,10 +185,10 @@ bool editNames(HWND parent,const vector<Path>& paths,Changes& changes) {
         changes.push_back(row);
     }
     if (paths.size()==1) {
-        const auto name=prompt(parent,L"重命名",paths.front().filename().wstring());
+        const auto name=prompt(parent,tr(Text::Rename),paths.front().filename().wstring());
         if (name.empty()) return false;
         if (!validName(name)) {
-            showError(parent,L"文件名无效");
+            showError(parent,tr(Text::InvalidFilename));
             return false;
         }
         changes.front().after=paths.front().parent_path()/name;
@@ -197,7 +210,7 @@ bool applyNames(HWND parent,Changes& changes,bool reverse) {
         DWORD volume;
         Bytes id;
         if (!identity(from,volume,id) || volume!=change.volume || id!=change.id) {
-            showError(parent,L"源文件已变化或无法访问\n"+from.wstring());
+            showError(parent,tr(Text::SourceChanged)+from.wstring());
             return false;
         }
         names.insert(lower(from.wstring()));
@@ -211,14 +224,14 @@ bool applyNames(HWND parent,Changes& changes,bool reverse) {
             continue;
         }
         if (GetFileAttributesW(target.c_str())!=INVALID_FILE_ATTRIBUTES) {
-            showError(parent,L"目标名称已被占用\n"+target.wstring());
+            showError(parent,tr(Text::NameTaken)+target.wstring());
             return false;
         }
     }
     for (const auto& source:sources) {
         for (auto path=source.parent_path();path.has_relative_path();path=path.parent_path()) {
             if (!names.contains(lower(path.wstring()))) continue;
-            showError(parent,L"请分开重命名文件夹与其中的项目。\n"+source.wstring());
+            showError(parent,tr(Text::RenameSeparately)+source.wstring());
             return false;
         }
     }
@@ -248,7 +261,7 @@ bool applyNames(HWND parent,Changes& changes,bool reverse) {
                          written==length && FlushFileBuffers(file);
         if (file!=INVALID_HANDLE_VALUE) CloseHandle(file);
         if (!saved) {
-            showError(parent,L"无法写入恢复记录，未进行改名。\n"+journal.wstring());
+            showError(parent,tr(Text::JournalError)+journal.wstring());
             return false;
         }
     }
@@ -274,7 +287,7 @@ bool applyNames(HWND parent,Changes& changes,bool reverse) {
             const auto error=errorText(GetLastError());
             wstring failed;
             for (auto it=done.rbegin();it!=done.rend();++it)
-                if (!move(it->to,it->from,it->index)) failed+=L"\n未恢复  "+it->to.wstring();
+                if (!move(it->to,it->from,it->index)) failed+=tr(Text::NotRestored)+it->to.wstring();
             if (staging && failed.empty()) DeleteFileW(journal.c_str());
             showError(parent,to[i].wstring()+L"\n"+error+failed);
             return false;

@@ -13,6 +13,10 @@ The script uses vswhere to locate MSVC and selects the x64 environment. It confi
 
 To repack an existing build, run `.\scripts\package.cmd`. It reads the product version from the executable. The ZIP contains `PaneScout.exe` and `LICENSE`. Extract it to a writable folder before launching.
 
+## Interface translations
+
+Edit the matching keys in [resources/locales](../resources/locales). CMake checks all three JSON catalogs and generates the text identifiers and UTF-16 string table in the build directory. Rebuild the executable to include changes.
+
 ## Smoke check
 
 1. Open two sample folders. Switch panes with Tab and verify that navigation stays independent.

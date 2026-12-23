@@ -57,8 +57,8 @@ struct ShellActions {
     void read(HWND owner,const vector<Path>& paths,POINT point) {
         const bool archive=paths.size()==1 && canExtract(paths.front());
         if (archive) {
-            actions[filled++]={{Extract,L"解压到同名文件夹",L"",L"\uE8B7"}};
-            actions[filled++]={{ExtractTo,L"解压到…",L"",L"\uE8E5"}};
+            actions[filled++]={{Extract,tr(Text::ExtractHere),L"",L"\uE8B7"}};
+            actions[filled++]={{ExtractTo,tr(Text::ExtractTo),L"",L"\uE8E5"}};
             ready=Stage::Archive;
             PostMessageW(owner,ShellActionsReady,0,0);
         }
@@ -518,8 +518,8 @@ struct Menu {
         }
         ComPtr<IFileOpenDialog> dialog;
         auto hr=CoCreateInstance(CLSID_FileOpenDialog,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&dialog));
-        const COMDLG_FILTERSPEC filter{L"应用程序",L"*.exe"};
-        if (SUCCEEDED(hr)) hr=dialog->SetTitle(L"选择打开此文件的程序");
+        const COMDLG_FILTERSPEC filter{tr(Text::Application),L"*.exe"};
+        if (SUCCEEDED(hr)) hr=dialog->SetTitle(tr(Text::ChooseApp));
         if (SUCCEEDED(hr)) hr=dialog->SetFileTypes(1,&filter);
         if (SUCCEEDED(hr)) hr=dialog->SetOptions(FOS_FORCEFILESYSTEM|FOS_FILEMUSTEXIST|FOS_STRICTFILETYPES|FOS_DONTADDTORECENT);
         if (SUCCEEDED(hr)) hr=dialog->Show(window.hwnd);
@@ -629,7 +629,7 @@ void Window::shellMenu(POINT point,bool extended) {
         if (SUCCEEDED(hr)) hr=folder->CreateViewObject(hwnd,IID_PPV_ARGS(&context));
     }
     if (!paths.empty()) hr=selectionMenu(paths,&context);
-    if (FAILED(hr)) return showError(hwnd,L"无法读取 Windows 右键菜单。\n"+errorText(hr));
+    if (FAILED(hr)) return showError(hwnd,tr(Text::ShellError)+errorText(hr));
 
     const auto native=CreatePopupMenu();
     if (!native) return showError(hwnd,errorText(GetLastError()));
@@ -640,7 +640,7 @@ void Window::shellMenu(POINT point,bool extended) {
     hr=context->QueryContextMenu(native,0,first,0x7fff,flags);
     if (FAILED(hr) || !GetMenuItemCount(native)) {
         DestroyMenu(native);
-        return showError(hwnd,FAILED(hr)?errorText(hr):L"Windows 没有提供适用的操作。");
+        return showError(hwnd,FAILED(hr)?errorText(hr):tr(Text::NoShellAction));
     }
     // 资源管理器将 opennewwindow 标为 OnlyInBrowserWindow，独立宿主需自行接入。
     constexpr UINT openWindow=0x8000;
@@ -722,11 +722,11 @@ bool Window::menuMessage(UINT msg,WPARAM w,LPARAM l) {
         if (GetCapture()==hwnd) ReleaseCapture();
         if (closed->source==More && (closed->result==Extract || closed->result==ExtractTo)) {
             const auto& file=closed->file;
-            const auto parent=closed->result==Extract?file.parent_path():chooseFolder(hwnd,L"选择解压位置，将新建同名文件夹",file.parent_path());
+            const auto parent=closed->result==Extract?file.parent_path():chooseFolder(hwnd,tr(Text::ExtractDestination),file.parent_path());
             if (parent.empty()) return true;
             auto name=file.stem();
             if (lower(file.filename().native()).ends_with(L".tar.gz")) name=name.stem();
-            if (!validName(name.native())) name=L"解压文件";
+            if (!validName(name.native())) name=tr(Text::ExtractFiles);
             queue({Extract,{file},parent/name});
             return true;
         }

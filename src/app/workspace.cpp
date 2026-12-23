@@ -15,6 +15,10 @@ void Window::loadSettings() {
     const std::string bytes{std::istreambuf_iterator<char>(input),{}};
     try {
         const auto config=JsonObject::Parse(winrt::to_hstring(bytes));
+        loadLanguage(config.GetNamedString(L"language",L"system").c_str());
+        sizeMode=SizeMode(std::clamp(int(config.GetNamedNumber(L"folderSizes",0)),0,4));
+        sizeHdd=config.GetNamedBoolean(L"sizeHdd",false);
+        sizeNetwork=config.GetNamedBoolean(L"sizeNetwork",false);
         hidden=config.GetNamedBoolean(L"hidden");
         extensions=config.GetNamedBoolean(L"extensions");
         compact=config.GetNamedBoolean(L"compact");
@@ -40,13 +44,17 @@ void Window::loadSettings() {
             spaces.push_back(std::move(space));
         }
     } catch (const winrt::hresult_error&) {
-        configError=L"无法读取便携设置，原文件已保留。本窗口的设置不会写入磁盘。\n"+file.wstring();
+        configError=tr(Text::SettingsRead)+file.wstring();
     }
 }
 
 void Window::saveSettings() {
     if (!configError.empty()) return;
     JsonObject config;
+    config.SetNamedValue(L"language",JsonValue::CreateStringValue(languageCodes[int(preference())]));
+    config.SetNamedValue(L"folderSizes",JsonValue::CreateNumberValue(int(sizeMode)));
+    config.SetNamedValue(L"sizeHdd",JsonValue::CreateBooleanValue(sizeHdd));
+    config.SetNamedValue(L"sizeNetwork",JsonValue::CreateBooleanValue(sizeNetwork));
     config.SetNamedValue(L"hidden",JsonValue::CreateBooleanValue(hidden));
     config.SetNamedValue(L"extensions",JsonValue::CreateBooleanValue(extensions));
     config.SetNamedValue(L"compact",JsonValue::CreateBooleanValue(compact));
@@ -81,7 +89,7 @@ void Window::saveSettings() {
     output<<winrt::to_string(config.Stringify());
     output.close();
     if (!output || !MoveFileExW(tmp.c_str(),(data/L"settings.json").c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH))
-        showError(hwnd,L"无法保存便携设置，请检查目录写入权限。\n"+data.wstring());
+        showError(hwnd,tr(Text::SettingsWrite)+data.wstring());
 }
 
 void Window::workspace(Command action,int index) {
@@ -107,7 +115,7 @@ void Window::workspace(Command action,int index) {
     }
     if (action==SaveSpace) {
         Workspace space;
-        space.name=prompt(hwnd,L"保存工作区",tab().path.filename().wstring());
+        space.name=prompt(hwnd,tr(Text::SaveWorkspace),tab().path.filename().wstring());
         if (space.name.empty()) return;
         space.dual=dual;
         space.split=split;
@@ -122,7 +130,7 @@ void Window::workspace(Command action,int index) {
             }
         }
         const auto same=std::find_if(spaces.begin(),spaces.end(),[&](auto& item){return item.name==space.name;});
-        if (same!=spaces.end() && MessageBoxW(hwnd,L"更新同名工作区？",space.name.c_str(),MB_YESNO)!=IDYES) return;
+        if (same!=spaces.end() && MessageBoxW(hwnd,tr(Text::UpdateWorkspace),space.name.c_str(),MB_YESNO)!=IDYES) return;
         auto& target=same==spaces.end()?spaces.emplace_back():*same;
         target=std::move(space);
     }

@@ -72,7 +72,7 @@ struct Expression {
     void sizeFilter(const wstring& value) {
         const auto pos=value.find_first_not_of(L"<>=");
         if (pos==wstring::npos) {
-            error=L"请输入大小，例如 size:>100mb";
+            error=tr(Text::SizeRequired);
             return;
         }
         const auto op=value.substr(0,pos);
@@ -86,7 +86,7 @@ struct Expression {
         if (unit==L"gb" || unit==L"g") multiplier=1024*1024*1024;
         if (unit==L"tb" || unit==L"t") multiplier=1ULL<<40;
         if (end==value.c_str()+pos || !multiplier || !std::isfinite(number) || number<0 || number*multiplier>=double(LLONG_MAX)) {
-            error=L"大小格式无效，例如 size:>100mb";
+            error=tr(Text::SizeInvalid);
             return;
         }
         files=true;
@@ -100,7 +100,7 @@ struct Expression {
             maximum=std::min(maximum,amount-(op==L"<" && amount>0));
             return;
         }
-        if (!op.empty() && op!=L"=") error=L"不支持的大小运算符";
+        if (!op.empty() && op!=L"=") error=tr(Text::SizeOperator);
         minimum=maximum=amount;
     }
 
@@ -108,7 +108,7 @@ struct Expression {
         if (token.empty()) return;
         if (lower(token.substr(0,6))==L"regex:") {
             if (token.size()==6) {
-                error=L"请输入正则表达式";
+                error=tr(Text::EnterRegex);
                 return;
             }
             patterns.emplace_back(token.substr(6),std::regex_constants::icase|std::regex_constants::nosubs);
@@ -132,13 +132,13 @@ struct Expression {
                 if (end==wstring::npos) break;
                 pos=end+1;
             }
-            if (extensions.empty()) error=L"请输入扩展名，例如 ext:pdf;zip";
+            if (extensions.empty()) error=tr(Text::EnterExtension);
             return;
         }
         if (token.starts_with(L"size:")) return sizeFilter(token.substr(5));
         if (token.starts_with(L"dm:")) {
             if (token!=L"dm:today") {
-                error=L"修改时间支持 dm:today";
+                error=tr(Text::ModifiedHint);
                 return;
             }
             SYSTEMTIME local{},utc{};
@@ -230,7 +230,7 @@ Batch findNames(const vector<Catalog>& indexes,const SearchRequest& request,cons
     Batch result;
     result.finished=true;
     if (request.text.find_first_not_of(L" \t")==wstring::npos) {
-        result.hint=L"输入文件名或拼音首字母    例如  合同 ext:pdf;docx";
+        result.hint=tr(Text::SearchHint);
         return result;
     }
     const auto started=std::chrono::steady_clock::now();
@@ -279,7 +279,7 @@ Batch findNames(const vector<Catalog>& indexes,const SearchRequest& request,cons
         }
     } catch (const std::regex_error&) {
         result.items.clear();
-        result.hint=L"正则表达式无效或过于复杂";
+        result.hint=tr(Text::InvalidRegex);
         return result;
     }
     result.order.reserve(result.items.size());
@@ -289,7 +289,7 @@ Batch findNames(const vector<Catalog>& indexes,const SearchRequest& request,cons
     wchar_t timing[48];
     swprintf_s(timing,L"%.2f ms",elapsed.count());
     result.status=timing;
-    if (result.items.empty()) result.hint=L"没有匹配的项目";
-    if (result.limited) result.status+=L"    仅显示前 10,000 项";
+    if (result.items.empty()) result.hint=tr(Text::NoMatch);
+    if (result.limited) result.status+=tr(Text::FirstResults);
     return result;
 }

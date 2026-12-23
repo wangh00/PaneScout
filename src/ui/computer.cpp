@@ -3,7 +3,8 @@
 #include <gdiplus.h>
 
 wstring Drive::title() const {
-    const wstring name=volume->ready?volume->name:L"磁盘";
+    const auto ready=volume->ready.load();
+    const wstring name=ready && !volume->name.empty()?volume->name:tr(ready?volume->type:Text::Disk);
     return name+L" ("+path.root_name().native()+L")";
 }
 
@@ -30,10 +31,10 @@ void Window::refreshDrives() {
             volume->name=name;
             if (volume->name.empty()) {
                 switch (type) {
-                case DRIVE_REMOTE: volume->name=L"网络驱动器"; break;
-                case DRIVE_REMOVABLE: volume->name=L"可移动磁盘"; break;
-                case DRIVE_CDROM: volume->name=L"光驱"; break;
-                default: volume->name=L"本地磁盘";
+                case DRIVE_REMOTE: volume->type=Text::Network; break;
+                case DRIVE_REMOVABLE: volume->type=Text::Removable; break;
+                case DRIVE_CDROM: volume->type=Text::Optical; break;
+                default: volume->type=Text::LocalDisk;
                 }
             }
             ULARGE_INTEGER available{},capacity{};
@@ -145,7 +146,7 @@ void Window::toggleBranch(int index) {
             FindClose(handle);
         }
         const bool complete=error==ERROR_NO_MORE_FILES || error==ERROR_FILE_NOT_FOUND;
-        branch->status=complete?L"无子文件夹":L"无法读取";
+        branch->status=complete?Text::NoChildren:Text::Unreadable;
         std::sort(branch->children.begin(),branch->children.end(),[](const TreeItem& a,const TreeItem& b) {
             return StrCmpLogicalW(a.path.c_str(),b.path.c_str())<0;
         });
@@ -259,8 +260,9 @@ void Window::drawSidebar(HDC dc) {
         const Gdiplus::Point shape[]{{-2,-4},{2,0},{-2,4}};
         g.DrawLines(&pen,shape,3);
     };
-    group(quick,L"快速访问");
-    row(quick,Place,0,places[0].icon,places[0].name,gap);
+    group(quick,tr(Text::QuickAccess));
+    button(dc,{right-px(32),px(6)-scroll,right,px(38)-scroll},Settings,active,0,L"\uE713",L"");
+    row(quick,Place,0,places[0].icon,tr(places[0].name),gap);
     for (int i=0;i<int(pins.size());++i) {
         const auto& path=pins[i];
         row(quick+(i+1)*step,Place,int(places.size())+i,L"\uE840",
@@ -268,7 +270,7 @@ void Window::drawSidebar(HDC dc) {
     }
 
     arrow(computer,px(28),-1,computerExpanded);
-    row(computer,ShowTool,int(Tool::Computer),L"\uE7F4",L"此电脑",px(28));
+    row(computer,ShowTool,int(Tool::Computer),L"\uE7F4",tr(Text::Computer),px(28));
     for (int i=begin;i<end;i=nextRow(i)) {
         const auto& item=tree[i];
         const int top=treeY(i);
@@ -279,13 +281,13 @@ void Window::drawSidebar(HDC dc) {
         if (item.path.empty()) {
             const auto& parent=*tree[i-1].branch;
             label(dc,{left,top-scroll,right,top-scroll+height},
-                  parent.inserted?parent.status:L"正在读取…",captionFont,muted);
+                  tr(parent.inserted?parent.status:Text::Reading),captionFont,muted);
             continue;
         }
         if (!item.link) arrow(top,left,i,bool(item.branch));
         if (item.place>=0) {
             const auto& place=places[item.place];
-            row(top,Place,item.place,place.icon,place.name,left);
+            row(top,Place,item.place,place.icon,tr(place.name),left);
             continue;
         }
         if (item.drive>=0) {
@@ -295,14 +297,14 @@ void Window::drawSidebar(HDC dc) {
         row(top,TreeOpen,i,L"\uE8B7",item.path.filename().native(),left);
     }
 
-    group(tools,L"整理工具");
-    row(tools,ShowTool,int(Tool::Basket),L"\uE7BF",basket.empty()?L"暂存篮":L"暂存篮   "+to_wstring(basket.size()),gap);
-    row(tools+step,ShowTool,int(Tool::Compare),L"\uE8AB",L"目录对比",gap);
-    row(tools+2*step,ShowTool,int(Tool::Space),L"\uEB05",L"空间分析",gap);
-    group(workspaces,L"工作区");
+    group(tools,tr(Text::Tools));
+    row(tools,ShowTool,int(Tool::Basket),L"\uE7BF",basket.empty()?tr(Text::Basket):tr(Text::BasketCount)+to_wstring(basket.size()),gap);
+    row(tools+step,ShowTool,int(Tool::Compare),L"\uE8AB",tr(Text::Compare),gap);
+    row(tools+2*step,ShowTool,int(Tool::Space),L"\uEB05",tr(Text::Space),gap);
+    group(workspaces,tr(Text::Workspaces));
     for (int i=0;i<int(spaces.size());++i)
         row(workspaces+step*i,LoadSpace,i,L"\uE8B7",spaces[i].name,gap);
-    row(workspaces+step*int(spaces.size()),SaveSpace,0,L"\uE74E",L"保存工作区",gap);
+    row(workspaces+step*int(spaces.size()),SaveSpace,0,L"\uE74E",tr(Text::SaveWorkspace),gap);
     for (size_t n=first;n<hits.size();++n) IntersectRect(&hits[n].rect,&hits[n].rect,&sidebar);
     if (maxScroll>0) {
         const int length=MulDiv(sidebar.bottom,sidebar.bottom,sidebar.bottom+maxScroll);
@@ -328,7 +330,7 @@ void Window::drawComputer(HDC dc) {
     const RECT view{content.left,top,content.right,bottom};
     IntersectClipRect(dc,view.left,top,view.right,bottom);
     const int heading=top+px(16)-computerScroll;
-    label(dc,{left,heading,right,heading+px(32)},L"设备和驱动器",strong,ink);
+    label(dc,{left,heading,right,heading+px(32)},tr(Text::Devices),strong,ink);
     const int grid=heading+px(40);
     for (int i=0;i<int(drives.size());++i) {
         const int y=grid+(i/columns)*step;
@@ -351,7 +353,7 @@ void Window::drawComputer(HDC dc) {
             label(dc,{x,y,start,y+px(100)},L"\uEDA2",titleFont,accent,DT_CENTER);
         if (!ready || !volume.total) {
             label(dc,{start,y+px(16),end,y+px(48)},drive.title(),strong,ink);
-            label(dc,{start,y+px(48),end,y+px(80)},ready?L"容量不可用":L"正在读取…",captionFont,muted);
+            label(dc,{start,y+px(48),end,y+px(80)},ready?tr(Text::NoCapacity):tr(Text::Reading),captionFont,muted);
             continue;
         }
         const double used=1.-double(volume.free)/volume.total;
@@ -372,12 +374,12 @@ void Window::drawComputer(HDC dc) {
             if (used>0) graphics.DrawLine(&bar,start+radius,lineY,
                 start+radius+float(used)*(end-start-thickness),lineY);
         }
-        const auto capacity=low?L"空间不足  "+formatSize(volume.free)+L" / "+formatSize(volume.total):
-            formatSize(volume.free)+L" 可用，共 "+formatSize(volume.total);
+        const auto capacity=low?tr(Text::LowSpace)+formatSize(volume.free)+L" / "+formatSize(volume.total):
+            formatSize(volume.free)+tr(Text::FreeOf)+formatSize(volume.total);
         label(dc,{start,y+px(59),end,y+px(88)},capacity,captionFont,low?accent:muted);
     }
     const int folderTop=grid+rows*step+px(15);
-    label(dc,{left,folderTop,right,folderTop+px(32)},L"文件夹",strong,ink);
+    label(dc,{left,folderTop,right,folderTop+px(32)},tr(Text::Folders),strong,ink);
     for (int i=1;i<int(places.size());++i) {
         const int col=(i-1)%folders;
         const int x=left+(width+gap)*col/folders;
@@ -385,7 +387,7 @@ void Window::drawComputer(HDC dc) {
         const int y=folderTop+px(40)+(i-1)/folders*px(60);
         const RECT box{x,y,edge,y+px(46)};
         glass(dc,box,Material::Card);
-        button(dc,box,Place,active,i,places[i].icon,places[i].name);
+        button(dc,box,Place,active,i,places[i].icon,tr(places[i].name));
     }
     for (size_t i=first;i<hits.size();++i) IntersectRect(&hits[i].rect,&hits[i].rect,&view);
     if (computerMaxScroll) {

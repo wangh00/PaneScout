@@ -16,11 +16,17 @@ public:
     HRESULT record(HRESULT code, IShellItem* output) {
         if (reported) return S_OK;
         reported=true;
-        result.state=L"已跳过";
-        if (FAILED(code)) result.state=errorText(code);
-        if (code==COPYENGINE_E_USER_CANCELLED || code==HRESULT_FROM_WIN32(ERROR_CANCELLED)) result.state=L"已取消";
+        result.state=Text::Skipped;
+        if (FAILED(code)) {
+            result.state=Text::Failed;
+            result.detail=errorText(code);
+        }
+        if (code==COPYENGINE_E_USER_CANCELLED || code==HRESULT_FROM_WIN32(ERROR_CANCELLED)) {
+            result.state=Text::Cancelled;
+            result.detail.clear();
+        }
         if (code==S_OK || code==COPYENGINE_S_KEEP_BOTH || code==COPYENGINE_S_MERGE) {
-            result.state=L"已完成";
+            result.state=Text::Completed;
             PWSTR path{};
             if (output && SUCCEEDED(output->GetDisplayName(SIGDN_FILESYSPATH,&path))) {
                 result.actual=path;
@@ -33,7 +39,7 @@ public:
     }
     IFACEMETHODIMP PreDeleteItem(DWORD flags, IShellItem*) override {
         if (flags & TSF_DELETE_RECYCLE_IF_POSSIBLE) return S_OK;
-        result.state=L"无法回收，已停止";
+        result.state=Text::RecycleFailed;
         reported=true;
         return E_ABORT;
     }
@@ -78,14 +84,18 @@ static HRESULT perform(HWND hwnd,const Job& job,Transfer& transfer) {
         ComPtr<IShellItem> source;
         hr=SHCreateItemFromParsingName(row.source.c_str(),nullptr,IID_PPV_ARGS(&source));
         if (FAILED(hr)) {
-            row.state=errorText(hr);
+            row.state=Text::Failed;
+            row.detail=errorText(hr);
             continue;
         }
         auto sink=Make<Progress>(hwnd,transfer,row);
         if (recycle) hr=operation->DeleteItem(source.Get(),sink.Get());
         if (job.action==Copy) hr=operation->CopyItem(source.Get(),target.Get(),nullptr,sink.Get());
         if (job.action==Cut) hr=operation->MoveItem(source.Get(),target.Get(),nullptr,sink.Get());
-        if (FAILED(hr)) row.state=errorText(hr);
+        if (FAILED(hr)) {
+            row.state=Text::Failed;
+            row.detail=errorText(hr);
+        }
     }
     hr=operation->PerformOperations();
     BOOL aborted=FALSE;
@@ -104,7 +114,7 @@ static Result compressZip(const Job& job) {
     for (const auto& source:job.sources) {
         const auto name=source.filename().native();
         if (!names.insert(lower(name)).second)
-            return {L"所选项目有同名文件，请分开压缩",source,{}};
+            return {Text::ZipDuplicates,source,{}};
         if (directory!=source.parent_path()) {
             directory=source.parent_path();
             arguments+=L" -C \""+directory.native()+L"\\.\"";
@@ -114,7 +124,7 @@ static Result compressZip(const Job& job) {
         if (name.starts_with(L'@') || name.starts_with(L'-')) arguments+=L"./";
         arguments+=name+L"\"";
     }
-    if (arguments.size()>=32767) return {L"所选文件名过长，请分批压缩",first,{}};
+    if (arguments.size()>=32767) return {Text::ZipLongNames,first,{}};
 
     // 只把新建的 ZIP 句柄作为标准输出交给系统 tar，不覆盖原文件，也不落地中间副本。
     SECURITY_ATTRIBUTES security{sizeof(security),nullptr,TRUE};
@@ -125,7 +135,7 @@ static Result compressZip(const Job& job) {
         if (output!=INVALID_HANDLE_VALUE) break;
         const auto error=GetLastError();
         if (error!=ERROR_FILE_EXISTS && error!=ERROR_ALREADY_EXISTS)
-            return {L"无法创建 ZIP，"+errorText(error),first,{},error};
+            return {Text::ZipError,first,{},error,errorText(error)};
         target=job.target.parent_path()/(job.target.stem().native()+L" ("+to_wstring(number)+L").zip");
     }
     STARTUPINFOEXW startup{};
@@ -155,11 +165,11 @@ static Result compressZip(const Job& job) {
         FILE_DISPOSITION_INFO discard{TRUE};
         SetFileInformationByHandle(output,FileDispositionInfo,&discard,sizeof(discard));
         CloseHandle(output);
-        if (!started) return {errorText(error),tar,{}};
-        return {L"压缩失败，请检查文件访问权限和磁盘空间",first,{}};
+        if (!started) return {Text::Failed,tar,{},0,errorText(error)};
+        return {Text::CompressionError,first,{}};
     }
     CloseHandle(output);
-    return {L"已完成",first,target};
+    return {Text::Completed,first,target};
 }
 
 void runTransfer(HWND hwnd,Job job,std::shared_ptr<Transfer> transfer) {
@@ -171,7 +181,7 @@ void runTransfer(HWND hwnd,Job job,std::shared_ptr<Transfer> transfer) {
         return;
     }
     OleInitialize(nullptr);
-    for (auto& source:job.sources) transfer->results.push_back({L"",source,{}});
+    for (auto& source:job.sources) transfer->results.push_back({Text::NotRun,source,{}});
     if (job.action==Cut && !PathIsNetworkPathW(job.target.c_str())) {
         for (const auto& source:job.sources) {
             Change move{source,job.target/source.filename()};
@@ -192,11 +202,13 @@ void runTransfer(HWND hwnd,Job job,std::shared_ptr<Transfer> transfer) {
     for (auto& row:transfer->results) {
         const auto actual=confirmed.find(row.source);
         if (actual!=confirmed.end()) {
-            row.state=L"已完成";
+            row.state=Text::Completed;
+            row.detail.clear();
             row.actual=actual->second;
         }
-        if (!row.state.empty()) continue;
-        row.state=FAILED(status) && status!=COPYENGINE_E_USER_CANCELLED ? errorText(status) : L"未执行";
+        if (row.state!=Text::NotRun || SUCCEEDED(status) || status==COPYENGINE_E_USER_CANCELLED) continue;
+        row.state=Text::Failed;
+        row.detail=errorText(status);
     }
     OleUninitialize();
     std::lock_guard guard(transfer->lock);
@@ -205,6 +217,7 @@ void runTransfer(HWND hwnd,Job job,std::shared_ptr<Transfer> transfer) {
 
 void Window::queue(Job job) {
     if (job.sources.empty()) return;
+    if (jobs.empty()) folderSizes.transfer(true);
     jobs.push_back(std::move(job));
     if (!transfer) runNext();
 }
@@ -217,8 +230,8 @@ void Window::runNext() {
 
 static Path chooseArchiveTarget(HWND owner,const Job& job) {
     const auto desktop=knownFolder(FOLDERID_Desktop);
-    const auto prompt=job.action==Extract?L"，请选择其他解压位置":L"，请选择其他 ZIP 保存位置";
-    auto title=L"无法写入 "+job.target.parent_path().native()+prompt;
+    const auto prompt=job.action==Extract?tr(Text::OtherExtract):tr(Text::OtherZip);
+    auto title=tr(Text::WriteError)+job.target.parent_path().native()+prompt;
     for (;;) {
         const auto folder=chooseFolder(owner,title.c_str(),desktop);
         if (folder.empty()) return {};
@@ -227,7 +240,7 @@ static Path chooseArchiveTarget(HWND owner,const Job& job) {
             return PathIsPrefixW(source.c_str(),folder.c_str());
         });
         if (!insideSource) return folder/job.target.filename();
-        title=L"请在待压缩的文件夹之外选择 ZIP 保存位置";
+        title=tr(Text::ZipOutside);
     }
 }
 
@@ -241,28 +254,30 @@ void Window::finishJob() {
                 guard.unlock();
                 job.target=chooseArchiveTarget(hwnd,job);
                 if (!job.target.empty()) return runNext();
-                result.state=job.action==Extract?L"已取消解压":L"已取消压缩";
+                result.state=job.action==Extract?Text::ExtractCanceled:Text::ZipCanceled;
+                result.detail.clear();
             }
         }
         if (job.action==Cut && !basket.empty()) {
             Changes moved;
             for (const auto& row:transfer->results)
-                if (row.state==L"已完成" && !row.actual.empty()) moved.push_back({row.source,row.actual});
+                if (row.state==Text::Completed && !row.actual.empty()) moved.push_back({row.source,row.actual});
             updateBasket(moved,false);
         }
         if (!transfer->moves.empty()) undo.push_back(std::move(transfer->moves));
         const auto sequence=job.clipboardSequence;
         if (sequence && std::all_of(transfer->results.begin(),transfer->results.end(),
-            [](const auto& row){return row.state==L"已完成";}) && OpenClipboard(hwnd)) {
+            [](const auto& row){return row.state==Text::Completed;}) && OpenClipboard(hwnd)) {
             if (GetClipboardSequenceNumber()==sequence) EmptyClipboard();
             CloseClipboard();
         }
         SendMessageW(log,WM_SETREDRAW,FALSE,0);
         for (auto& row:transfer->results) {
-            if (row.state!=L"已完成") tasks=true;
+            if (row.state!=Text::Completed) tasks=true;
             LVITEMW item{LVIF_TEXT};
             item.iItem=int(history.size());
-            item.pszText=row.state.data();
+            auto message=row.message();
+            item.pszText=message.data();
             ListView_InsertItem(log,&item);
             ListView_SetItemText(log,item.iItem,1,const_cast<LPWSTR>(row.source.c_str()));
             ListView_SetItemText(log,item.iItem,2,const_cast<LPWSTR>(row.actual.c_str()));
@@ -273,6 +288,7 @@ void Window::finishJob() {
     }
     transfer.reset();
     jobs.pop_front();
+    if (jobs.empty()) folderSizes.transfer(false);
     if (!jobs.empty()) runNext();
     layout();
     if (tool==Tool::Browse) for (int i=0;i<=int(dual);++i) refresh(i);

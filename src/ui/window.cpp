@@ -6,6 +6,9 @@
 #include <gdiplus.h>
 
 namespace {
+constexpr Text fileHeaders[]{Text::Name,Text::DateModified,Text::Type,Text::Size,Text::ParentFolder};
+constexpr Text taskHeaders[]{Text::Result,Text::Source,Text::Output};
+
 LRESULT CALLBACK addressProcedure(HWND edit,UINT msg,WPARAM w,LPARAM l,UINT_PTR id,DWORD_PTR data) {
     if (msg==WM_NCDESTROY) RemoveWindowSubclass(edit,addressProcedure,id);
     if (msg==WM_SETFOCUS || msg==WM_KILLFOCUS) InvalidateRect(edit,nullptr,TRUE);
@@ -120,6 +123,8 @@ void Pane::stop(bool keepIndex) {
         SetEvent(engine->wake);
         engine.reset();
     }
+    if (sizing) sizing->cancelled=true;
+    sizing.reset();
     if (scan) scan->cancel();
     rebuilding = true;
     ListView_SetItemCount(list, 0);
@@ -178,6 +183,8 @@ void Pane::consume() {
     auto& tab = current();
     for (auto& batch : batches) {
         if (tab.fast) {
+            for (const auto& [path,bytes]:batch.folderTotals)
+                folderSizes.remember(path,{bytes,GetTickCount64(),batch.includeHidden});
             summary=std::move(batch.status);
             if (!batch.finished) continue;
             if (!visible.empty()) {
@@ -201,8 +208,10 @@ void Pane::consume() {
             ShowWindow(empty,visible.empty()?SW_SHOWNA:SW_HIDE);
             continue;
         }
-        if (tab.recursive) summary = L"已扫描 " + to_wstring(batch.scanned) + L" 项";
-        if (batch.skipped) summary += L"    跳过 " + to_wstring(batch.skipped) + L" 个目录";
+        scanned=batch.scanned;
+        skipped=batch.skipped;
+        limited=batch.limited;
+        stopped=batch.stopped;
         if (!batch.finished) {
             scan->storage.push_back(std::move(batch.items));
             for (auto& item : scan->storage.back()) {
@@ -214,12 +223,10 @@ void Pane::consume() {
             continue;
         }
         loading = false;
-        if (batch.limited) summary = L"已显示前 10,000 项，请缩小搜索范围";
-        if (batch.stopped) summary = L"已停止    " + summary;
         if (batch.error) summary = errorText(batch.error);
         failed = batch.error != 0;
         SetWindowTextW(empty, failed ? summary.c_str() :
-            (tab.recursive || !tab.filter.empty() ? L"没有匹配的项目" : L"此文件夹为空"));
+            (tab.recursive || !tab.filter.empty() ? tr(Text::NoMatch) : tr(Text::EmptyFolder)));
         if (ListView_GetSelectedCount(list) || ListView_GetTopIndex(list) > 0) remember();
         order = std::move(batch.order);
         rebuild(true);
@@ -229,10 +236,11 @@ void Pane::consume() {
 void Window::create(const Path& initial) {
     dpi = GetDpiForWindow(hwnd);
     loadSettings();
-    places = {{L"主目录",L"\uE80F", knownFolder(FOLDERID_Profile)}, {L"桌面",L"\uE7F4",knownFolder(FOLDERID_Desktop)},
-              {L"下载",L"\uE896",knownFolder(FOLDERID_Downloads)}, {L"文档",L"\uE8A5",knownFolder(FOLDERID_Documents)},
-              {L"图片",L"\uEB9F",knownFolder(FOLDERID_Pictures)}, {L"音乐",L"\uE8D6",knownFolder(FOLDERID_Music)},
-              {L"视频",L"\uE8B2",knownFolder(FOLDERID_Videos)}};
+    if (sizeMode!=SizeMode::Off) folderSizes.open(data);
+    places = {{Text::Home,L"\uE80F", knownFolder(FOLDERID_Profile)}, {Text::Desktop,L"\uE7F4",knownFolder(FOLDERID_Desktop)},
+              {Text::Downloads,L"\uE896",knownFolder(FOLDERID_Downloads)}, {Text::Documents,L"\uE8A5",knownFolder(FOLDERID_Documents)},
+              {Text::Pictures,L"\uEB9F",knownFolder(FOLDERID_Pictures)}, {Text::Music,L"\uE8D6",knownFolder(FOLDERID_Music)},
+              {Text::Videos,L"\uE8B2",knownFolder(FOLDERID_Videos)}};
     const auto child = [&](LPCWSTR type, DWORD style, int id) {
         return CreateWindowExW(0, type, L"", WS_CHILD | style, 0,0,0,0, hwnd,
             reinterpret_cast<HMENU>(INT_PTR(id)), GetModuleHandleW(nullptr), nullptr);
@@ -243,11 +251,11 @@ void Window::create(const Path& initial) {
         p.list = child(WC_LISTVIEWW, LVS_REPORT | LVS_OWNERDATA | LVS_SHOWSELALWAYS | LVS_SHAREIMAGELISTS | WS_TABSTOP, 200+i);
         styleList(p.list);
         int j = 0;
-        for (auto title : {L"名称", L"修改日期", L"类型", L"大小", L"所在目录"}) column(p.list, j++, title, 0);
+        for (auto title:fileHeaders) column(p.list,j++,tr(title),0);
         p.address = child(WC_EDITW, ES_AUTOHSCROLL | WS_TABSTOP, 210+i);
         SetWindowSubclass(p.address,addressProcedure,1,reinterpret_cast<DWORD_PTR>(this));
         p.filter = child(WC_EDITW, ES_AUTOHSCROLL | WS_TABSTOP, 220+i);
-        SendMessageW(p.filter, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(L"筛选文件"));
+        SendMessageW(p.filter, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(tr(Text::Filter)));
         p.empty = child(WC_STATICW, SS_CENTER, 230+i);
     }
     previewText = child(WC_EDITW, ES_MULTILINE | ES_READONLY | WS_VSCROLL | ES_AUTOVSCROLL, 240);
@@ -267,9 +275,8 @@ void Window::create(const Path& initial) {
     BOOL animation=FALSE;
     SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION,0,&animation,0);
     animate=animation!=FALSE;
-    column(log, 0, L"结果", px(140));
-    column(log, 1, L"源路径", px(400));
-    column(log, 2, L"实际输出", px(400));
+    for (int i=0;i<int(std::size(taskHeaders));++i)
+        column(log,i,tr(taskHeaders[i]),px(i?400:140));
     setFonts();
     DragAcceptFiles(hwnd, TRUE);
     if (initial.empty()) showTool(Tool::Computer);
@@ -280,6 +287,44 @@ void Window::create(const Path& initial) {
         focus(0);
     }
     if (!configError.empty()) showError(hwnd, configError);
+}
+
+void Window::updateLanguage() {
+    const auto headers=[](HWND list,const auto& titles) {
+        int i=0;
+        for (auto title:titles) {
+            LVCOLUMNW col{LVCF_TEXT};
+            col.pszText=const_cast<LPWSTR>(tr(title));
+            ListView_SetColumn(list,i++,&col);
+        }
+    };
+    headers(log,taskHeaders);
+    for (int i=0;i<int(history.size());++i) {
+        auto message=history[i].message();
+        ListView_SetItemText(log,i,0,message.data());
+    }
+    for (int i=0;i<2;++i) {
+        auto& p=panes[i];
+        auto& t=p.current();
+        headers(p.list,fileHeaders);
+        SendMessageW(p.filter,EM_SETCUEBANNER,TRUE,reinterpret_cast<LPARAM>(
+            t.fast?tr(Text::QueryHint):tr(Text::Filter)));
+        if (tool!=Tool::Browse || i>int(dual)) continue;
+        if (t.fast) {
+            p.remember();
+            p.stop(true);
+            p.summary.clear();
+            p.loading=true;
+            queryIndex(i);
+            continue;
+        }
+        const auto empty=t.recursive || !t.filter.empty()?Text::NoMatch:Text::EmptyFolder;
+        const auto wait=t.recursive?Text::SearchingFiles:Text::Reading;
+        if (!p.failed) SetWindowTextW(p.empty,tr(p.loading?wait:empty));
+    }
+    if (tool==Tool::Browse && preview) schedulePreview();
+    layout();
+    RedrawWindow(hwnd,nullptr,nullptr,RDW_INVALIDATE|RDW_ALLCHILDREN);
 }
 
 void Window::setFonts() {
@@ -316,6 +361,7 @@ Window::~Window() {
     clearListFrame();
     if (report) report->cancelled=true;
     for (auto& p : panes) {
+        if (p.sizing) p.sizing->cancelled=true;
         if (p.scan) p.scan->cancel();
         if (p.engine) {
             p.engine->stopping=true;
@@ -474,9 +520,9 @@ void Window::paint(HDC dc) {
         const int span=end-sidebar.right;
         const bool tight=span<px(750);
         const bool tiny=span<px(525);
-        const int step=px(tiny?29:tight?34:39);
-        const int createWidth=px(tiny?32:tight?38:84);
-        button(dc,{x,px(9),x+createWidth,px(47)},NewFolder,active,0,L"\uE710",tight?L"":L"新建");
+        const int step=px(tiny?29:tight?34:36);
+        const int createWidth=px(tiny?32:tight?38:80);
+        button(dc,{x,px(9),x+createWidth,px(47)},NewFolder,active,0,L"\uE710",tight?L"":tr(Text::New));
         x+=createWidth+px(8);
         glass(dc,{x,px(9),x+6*step,px(47)},Material::Glass);
         const auto edit=[&](Command cmd,LPCWSTR icon,bool enabled) {
@@ -490,29 +536,32 @@ void Window::paint(HDC dc) {
         edit(Recycle,L"\uE74D",has);
         edit(More,L"\uE712",true);
         x+=px(8);
-        const int basketWidth=px(tiny?32:tight?38:78);
+        const int basketWidth=px(tiny?32:tight?38:76);
         glass(dc,{x,px(9),x+basketWidth,px(47)},Material::Glass);
-        button(dc,{x,px(9),x+basketWidth,px(47)},AddBasket,active,0,L"\uE7BF",tight?L"":L"暂存",false,has);
+        button(dc,{x,px(9),x+basketWidth,px(47)},AddBasket,active,0,L"\uE7BF",tight?L"":tr(Text::Stage),false,has);
         x+=basketWidth+px(8);
-        const int slot=px(tiny?31:span<px(835)?40:82);
-        const int searchSpan=px(span<px(610)?36:116);
-        const int groupX=end-3*slot;
+        const bool iconsOnly=span<px(860);
+        const int slot=px(tiny?31:iconsOnly?40:92);
+        const int previewSlot=iconsOnly?slot:px(114);
+        const int searchSpan=px(span<px(610)?36:134);
+        const int groupX=end-2*slot-previewSlot;
         const int searchX=groupX-px(8)-searchSpan;
-        if (dual && searchX-x>=px(142)) {
-            button(dc,{x,px(9),x+px(128),px(47)},CopyAcross,active,0,
-                active?L"\uE72B":L"\uE72A",L"复制到对侧",false,has);
+        if (dual && searchX-x>=px(152)) {
+            button(dc,{x,px(9),x+px(144),px(47)},CopyAcross,active,0,
+                active?L"\uE72B":L"\uE72A",tr(Text::CopyOther),false,has);
         }
         glass(dc,{searchX,px(9),searchX+searchSpan,px(47)},Material::Glass);
-        button(dc,{searchX,px(9),searchX+searchSpan,px(47)},Fast,active,0,L"\uE721",span<px(610)?L"":L"极速搜索",tab().fast);
+        button(dc,{searchX,px(9),searchX+searchSpan,px(47)},Fast,active,0,L"\uE721",span<px(610)?L"":tr(Text::QuickSearch),tab().fast);
         x=groupX;
         glass(dc,{x,px(9),end,px(47)},Material::Glass);
         const auto mode=[&](Command cmd,LPCWSTR icon,LPCWSTR name,bool selected) {
-            button(dc,{x+px(2),px(10),x+slot-px(2),px(46)},cmd,active,0,icon,span<px(835)?L"":name,selected);
-            x+=slot;
+            const int size=cmd==Preview?previewSlot:slot;
+            button(dc,{x+px(2),px(10),x+size-px(2),px(46)},cmd,active,0,icon,iconsOnly?L"":name,selected);
+            x+=size;
         };
-        mode(Dual,L"\uE89F",L"双栏",dual);
-        mode(Preview,L"\uE8A1",L"预览",preview);
-        mode(Tasks,L"\uE9D5",L"任务",tasks);
+        mode(Dual,L"\uE89F",tr(Text::Split),dual);
+        mode(Preview,L"\uE8A1",tr(Text::Preview),preview);
+        mode(Tasks,L"\uE9D5",tr(Text::Tasks),tasks);
     }
     if (sidebar.right) drawSidebar(dc);
     drawFrame(dc,width);
@@ -562,8 +611,8 @@ void Window::paint(HDC dc) {
                pinned?L"\uE735":L"\uE734",L"",pinned);
         const auto& current=p.current();
         if (current.fast) {
-            const auto scope=current.scope>1 ? wstring(1,wchar_t(current.scope))+L": 盘" :
-                             current.scope==1 ? L"本地磁盘" : L"当前目录";
+            const auto scope=current.scope>1 ? wstring(1,wchar_t(current.scope))+tr(Text::DriveSuffix) :
+                             current.scope==1 ? tr(Text::LocalDisk) : tr(Text::Current);
             button(dc,{r.left+px(10),f.top,f.left-px(6),f.bottom},Scope,i,0,L"\uE70D",scope,true);
         }
         if (GetFocus()==p.filter) glass(dc,{f.left-1,f.top-1,f.right+1,f.bottom+1},Material::Focus,focusMotion.value);
@@ -599,7 +648,7 @@ void Window::paint(HDC dc) {
         RECT bar{r.left,r.top,r.left+px(4),r.bottom};
         fill(dc,{bar.left,std::max(bar.top,LONG(sheet+px(8))),bar.right,bar.bottom},line);
         hits.push_back({bar,PreviewSplitter,active,0,true});
-        label(dc,{r.left+px(18),r.top,r.right-px(40),px(100)},L"快速预览",strong,ink);
+        label(dc,{r.left+px(18),r.top,r.right-px(40),px(100)},tr(Text::QuickPreview),strong,ink);
         button(dc,{r.right-px(40),r.top+px(7),r.right-px(8),px(93)},Preview,active,0,L"\uE711",L"");
         label(dc,{r.left+px(18),px(100),r.right-px(14),px(133)},previewName,font,ink);
         label(dc,{r.left+px(18),px(133),r.right-px(12),px(157)},previewInfo,captionFont,muted);
@@ -622,42 +671,49 @@ void Window::paint(HDC dc) {
         IntersectClipRect(dc,content.left,content.bottom,width,bottom);
         const int y=content.bottom;
         fill(dc,{content.left,y,width,y+px(36)},panel);
-        wstring taskTitle=L"文件任务    " + to_wstring(history.size()) + L" 条记录";
+        wstring taskTitle=tr(Text::TaskCount) + to_wstring(history.size()) + tr(Text::Records);
         if (!jobs.empty()) {
             const auto& job=jobs.front();
-            const auto verb=job.action==Cut?L"正在移动到  ":L"正在复制到  ";
-            taskTitle=job.action==Recycle?L"正在移入回收站":verb+job.target.wstring();
-            if (job.action==CompressZip) taskTitle=L"正在压缩到  "+job.target.wstring();
-            if (job.action==Extract) taskTitle=L"正在解压到  "+job.target.wstring();
-            if (jobs.size()>1) taskTitle=to_wstring(jobs.size()-1)+L" 项排队    "+taskTitle;
+            const auto verb=job.action==Cut?tr(Text::Moving):tr(Text::Copying);
+            taskTitle=job.action==Recycle?tr(Text::Recycling):verb+job.target.wstring();
+            if (job.action==CompressZip) taskTitle=tr(Text::Compressing)+job.target.wstring();
+            if (job.action==Extract) taskTitle=tr(Text::Extracting)+job.target.wstring();
+            if (jobs.size()>1) taskTitle=to_wstring(jobs.size()-1)+tr(Text::Queued)+taskTitle;
         }
         label(dc,{content.left+px(16),y,width-px(jobs.size()>1?180:44),y+px(36)},taskTitle,strong,ink);
-        if (jobs.size()>1) button(dc,{width-px(173),y,width-px(35),y+px(36)},CancelPending,active,0,L"\uE71A",L"取消排队任务");
+        if (jobs.size()>1) button(dc,{width-px(173),y,width-px(35),y+px(36)},CancelPending,active,0,L"\uE71A",tr(Text::CancelQueue));
         button(dc,{width-px(34),y,width,y+px(36)},Tasks,active,0,L"\uE711",L"");
         RestoreDC(dc,saved);
     }
     if (bounds.bottom<=bottom || bounds.right<=sidebar.right) return;
     fill(dc,{sidebar.right,bottom,width,bottom+1},line);
     auto& p=pane();
-    wstring status = to_wstring(p.visible.size()) + L" 项";
-    if (p.loading) status += p.current().searching() ? L"    搜索中  (Esc 停止)" : L"    正在读取…";
+    wstring status = to_wstring(p.visible.size()) + tr(p.visible.size()==1?Text::Item:Text::Items);
+    if (p.loading) status += p.current().searching() ? tr(Text::Searching) : tr(Text::ReadingStatus);
     if (has) {
         const auto count=ListView_GetSelectedCount(p.list);
-        status += L"    已选 " + to_wstring(count) + L" 项";
+        status += tr(Text::SelectedStatus) + to_wstring(count) + tr(count==1?Text::Item:Text::Items);
         if (count<=1000) {
             Bytes total=0;
             for (int i=ListView_GetNextItem(p.list,-1,LVNI_SELECTED); i>=0; i=ListView_GetNextItem(p.list,i,LVNI_SELECTED))
-                total+=p.visible[i]->size;
+                if (!p.visible[i]->directory()) total+=p.visible[i]->size;
             if (total) status+=L"    "+formatSize(total);
         }
+    }
+    if (p.current().recursive && !p.failed) {
+        status+=L"    ";
+        if (p.stopped) status+=tr(Text::StoppedInfo);
+        if (p.limited) status+=tr(Text::ResultLimit);
+        if (!p.limited) status+=tr(Text::Scanned)+to_wstring(p.scanned)+tr(Text::Items);
+        if (p.skipped) status+=tr(Text::Skip)+to_wstring(p.skipped)+tr(Text::Directories);
     }
     if (!p.summary.empty()) status += L"    " + p.summary;
     const int reserve=px(transfer?218:dual?80:16);
     label(dc,{sidebar.right+px(16),bottom,width-reserve,client.bottom},status,captionFont,muted);
-    wstring right = dual ? (active ? L"右栏" : L"左栏") : L"";
-    if (transfer) right = L"正在处理  " + to_wstring(transfer->done.load()) + L" / " + to_wstring(jobs.front().sources.size());
-    if (transfer && jobs.front().action==CompressZip) right=L"正在压缩为 ZIP…";
-    if (transfer && jobs.front().action==Extract) right=L"正在解压…";
+    wstring right = dual ? (active ? tr(Text::RightPane) : tr(Text::LeftPane)) : L"";
+    if (transfer) right = tr(Text::Processing) + to_wstring(transfer->done.load()) + L" / " + to_wstring(jobs.front().sources.size());
+    if (transfer && jobs.front().action==CompressZip) right=tr(Text::CreatingZip);
+    if (transfer && jobs.front().action==Extract) right=tr(Text::ExtractingFiles);
     label(dc,{width-px(218),bottom,width-px(16),client.bottom},right,captionFont,accent,DT_RIGHT);
 }
 
@@ -675,18 +731,23 @@ void Window::start(int side, bool rebuildIndex) {
     auto& t = p.current();
     KillTimer(hwnd,10+side);
     KillTimer(hwnd,40+side);
+    KillTimer(hwnd,50+side);
     const bool reuse=t.fast && p.engine && !rebuildIndex;
     p.stop(reuse);
     p.summary.clear();
+    p.scanned=0;
+    p.skipped=0;
+    p.stopped=false;
+    p.limited=false;
     p.loading = true;
     p.failed = false;
     syncing = true;
     SetWindowTextW(p.address,t.path.c_str());
     SetWindowTextW(p.filter,t.fast?t.expression.c_str():t.filter.c_str());
     SendMessageW(p.filter,EM_SETCUEBANNER,TRUE,reinterpret_cast<LPARAM>(
-        t.fast?L"输入名称、拼音首字母或搜索条件":L"筛选文件"));
+        t.fast?tr(Text::QueryHint):tr(Text::Filter)));
     syncing = false;
-    SetWindowTextW(p.empty,t.searching() ? L"正在搜索…" : L"正在读取…");
+    SetWindowTextW(p.empty,t.searching() ? tr(Text::SearchingFiles) : tr(Text::Reading));
     ShowWindow(p.empty,t.searching()?SW_SHOWNA:SW_HIDE);
     if (!t.searching()) SetTimer(hwnd,40+side,140,nullptr);
     if (bool(p.columns[4]) != t.searching() || t.fast || p.filterBox.top==px(148)) {
@@ -721,7 +782,8 @@ void Window::start(int side, bool rebuildIndex) {
     }
     if (!t.fast) {
         p.scan = std::make_shared<Scan>();
-        std::thread(readDirectory,hwnd,side,p.scan,t.path,hidden,t.sort,t.descending,t.recursive,t.query).detach();
+        if (sizeMode!=SizeMode::Off) p.scan->sizeCache=data/L"FolderSize";
+        std::thread(readDirectory,hwnd,side,p.scan,t.path,hidden,t.sort,t.descending,t.recursive,t.query,t.downloads).detach();
     }
     if (side==active) {
         SetWindowTextW(hwnd,(t.path.wstring()+L"  —  PaneScout").c_str());
@@ -730,10 +792,92 @@ void Window::start(int side, bool rebuildIndex) {
     InvalidateRect(hwnd,nullptr,FALSE);
 }
 
+
+void Window::scheduleSizes(int side) {
+    auto& p=panes[side];
+    if (tool!=Tool::Browse || !p.scan || p.loading || p.current().searching() ||
+        sizeMode==SizeMode::Off || sizeMode==SizeMode::Manual) return;
+    SetTimer(hwnd,50+side,500,nullptr);
+}
+
+void Window::measureSizes(int side,bool manual) {
+    auto& p=panes[side];
+    if (tool!=Tool::Browse || !p.scan || p.current().searching() ||
+        sizeMode==SizeMode::Off || IsIconic(hwnd)) return;
+    if (!manual && (p.loading || sizeMode==SizeMode::Manual || transfer)) return;
+    if (p.sizing && !p.sizing->ready && !p.sizing->cancelled) {
+        if (!manual) {
+            scheduleSizes(side);
+            return;
+        }
+        p.sizing->cancelled=true;
+    }
+    auto job=std::make_shared<Analysis>();
+    job->tool=Tool::Browse;
+    job->root=p.current().path;
+    job->hidden=hidden;
+    int hovered=-1;
+    const auto add=[&](int row) {
+        const auto& entry=*p.visible[row];
+        constexpr DWORD skip=FILE_ATTRIBUTE_REPARSE_POINT|FILE_ATTRIBUTE_OFFLINE|
+                             FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS|FILE_ATTRIBUTE_RECALL_ON_OPEN;
+        if (!entry.directory() || entry.attributes&skip) return;
+        const bool hot=hoverList==p.list && row==hoverRow;
+        if (!manual && sizeMode==SizeMode::Hover && !hot) return;
+        const auto path=entry.path();
+        const auto total=folderSizes.get(path,hidden);
+        if (!manual && total.measured>1 && GetTickCount64()-total.measured<60000) return;
+        if (hot) hovered=int(job->rows.size());
+        job->rows.push_back({path});
+    };
+    if (manual) {
+        for (int i=ListView_GetNextItem(p.list,-1,LVNI_SELECTED);i>=0;i=ListView_GetNextItem(p.list,i,LVNI_SELECTED))
+            add(i);
+    }
+    if (!manual) {
+        const int first=ListView_GetTopIndex(p.list);
+        const int end=std::min(int(p.visible.size()),first+ListView_GetCountPerPage(p.list)+1);
+        for (int i=first;i<end;++i) add(i);
+    }
+    if (job->rows.empty()) return;
+    p.lastSizeRow=0;
+    p.sizing=job;
+    p.manualSize=manual;
+    folderSizes.submit({job,sizeMode,sizeHdd,sizeNetwork,manual,hovered});
+    SetTimer(hwnd,52+side,220,nullptr);
+}
+
+wstring Window::sizeText(Pane& p,const Entry& entry) {
+    if (!entry.directory()) return formatSize(entry.size);
+    if (sizeMode==SizeMode::Off) return {};
+    const auto path=entry.path();
+    if (p.sizing && !p.sizing->ready && !p.sizing->cancelled) {
+        const auto index=p.sizing->checked.load();
+        if (index && p.sizing->rows[index-1].path==path) return {};
+    }
+    const auto total=folderSizes.get(path,hidden);
+    if (!total.completeAt(p.scan->opened)) return {};
+    return formatSize(total.bytes);
+}
+
+void Window::resetSizes(bool clear) {
+    if (clear || sizeMode!=SizeMode::Off) folderSizes.open(data);
+    if (clear) folderSizes.clear();
+    if (tool!=Tool::Browse) return;
+    for (int i=0;i<=int(dual);++i) {
+        auto& p=panes[i];
+        if (p.sizing) p.sizing->cancelled=true;
+        KillTimer(hwnd,50+i);
+        if (!p.current().searching() && !clear) refresh(i);
+        InvalidateRect(p.list,nullptr,FALSE);
+    }
+}
+
 void Window::queryIndex(int side) {
     auto& p=panes[side];
     auto& t=p.current();
     p.scan=std::make_shared<Scan>();
+    if (sizeMode!=SizeMode::Off && t.scope==0) p.scan->sizeCache=data/L"FolderSize";
     p.engine->submit({p.scan,t.expression,t.sort,t.descending,hidden});
 }
 
@@ -741,6 +885,23 @@ void Window::refresh(int side) {
     auto& p=panes[side];
     if (!p.loading || ListView_GetSelectedCount(p.list)) p.remember();
     start(side);
+}
+
+void Tab::setPath(Path destination) {
+    static const auto downloadsPath=knownFolder(FOLDERID_Downloads);
+    path=std::move(destination);
+    const bool isDownloads=!downloadsPath.empty() && !_wcsicmp(path.c_str(),downloadsPath.c_str());
+    if (downloads==isDownloads) return;
+    downloads=isDownloads;
+    if (downloads) {
+        normalSort=sort==4?0:sort;
+        normalDescending=sort!=4 && descending;
+        sort=1;
+        descending=true;
+        return;
+    }
+    sort=normalSort;
+    descending=normalDescending;
 }
 
 void Window::navigate(Path path, bool historyStep, Path select) {
@@ -753,7 +914,7 @@ void Window::navigate(Path path, bool historyStep, Path select) {
     pane().returning=path==t.path.parent_path();
     pathSide=active;
     play(pathMotion,290);
-    t.path=std::move(path);
+    t.setPath(std::move(path));
     t.recursive=false;
     t.fast=false;
     t.expression.clear();
@@ -828,8 +989,8 @@ LRESULT Window::notify(NMHDR* header) {
         switch (item.iSubItem) {
         case 0: value=extensions || entry.directory()?entry.name:Path(entry.name).stem().wstring(); break;
         case 1: value=formatTime(entry.modified); break;
-        case 2: value=entry.directory()?L"文件夹":*entry.extension()?wstring(entry.extension()+1)+L" 文件":L"文件"; break;
-        case 3: if (!entry.directory()) value=formatSize(entry.size); break;
+        case 2: value=entry.directory()?tr(Text::Folder):*entry.extension()?wstring(entry.extension()+1)+tr(Text::FileSuffix):tr(Text::File); break;
+        case 3: value=sizeText(p,entry); break;
         case 4: value=entry.folder->wstring(); break;
         }
         lstrcpynW(item.pszText,value.c_str(),item.cchTextMax);
@@ -839,6 +1000,10 @@ LRESULT Window::notify(NMHDR* header) {
         active=side;
         SetWindowTextW(hwnd,(tab().path.wstring()+L"  —  PaneScout").c_str());
         schedulePreview();
+        break;
+    case LVN_ENDSCROLL:
+        if (p.sizing && !p.manualSize) p.sizing->cancelled=true;
+        scheduleSizes(side);
         break;
     case LVN_COLUMNCLICK: {
         focus(side);
@@ -966,6 +1131,7 @@ LRESULT Window::message(UINT msg, WPARAM w, LPARAM l) {
         return 0;
     }
     case WM_SETTINGCHANGE: {
+        if (preference()==Language::System && syncWindowsLanguage()) updateWindowsLanguage();
         BOOL animation=FALSE;
         SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION,0,&animation,0);
         animate=animation!=FALSE;
@@ -974,6 +1140,8 @@ LRESULT Window::message(UINT msg, WPARAM w, LPARAM l) {
     }
     case WM_SIZE:
         if (launchMotion.duration) finishLaunch();
+        if (w==SIZE_MINIMIZED)
+            for (auto& p:panes) if (p.sizing && !p.manualSize) p.sizing->cancelled=true;
         if (w!=SIZE_MINIMIZED && log) layout();
         return 0;
     case WM_SETFOCUS:
@@ -1127,8 +1295,9 @@ LRESULT Window::message(UINT msg, WPARAM w, LPARAM l) {
             p.current().filter=controlText(p.filter);
             p.current().top.clear();
             if (!p.failed && !p.loading)
-                SetWindowTextW(p.empty,!p.current().filter.empty() || p.current().recursive ? L"没有匹配的项目" : L"此文件夹为空");
+                SetWindowTextW(p.empty,!p.current().filter.empty() || p.current().recursive ? tr(Text::NoMatch) : tr(Text::EmptyFolder));
             p.rebuild(true);
+            scheduleSizes(side);
             schedulePreview();
         }
         InvalidateRect(hwnd,nullptr,FALSE);
@@ -1139,6 +1308,7 @@ LRESULT Window::message(UINT msg, WPARAM w, LPARAM l) {
         if (panes[w].scan) {
             auto& p=panes[w];
             p.consume();
+            if (!p.loading) scheduleSizes(int(w));
             if (!p.visible.empty() || !p.loading) {
                 KillTimer(hwnd,40+w);
                 if (p.entering && (!dual || int(w)==active)) enterList(p.list,p.returning);
@@ -1166,6 +1336,9 @@ LRESULT Window::message(UINT msg, WPARAM w, LPARAM l) {
     case BranchReady:
         insertBranches();
         return 0;
+    case FolderChanged:
+        if (panes[w].scan) SetTimer(hwnd,54+w,120,nullptr);
+        return 0;
     case DirectoryChanged:
         if (panes[w].scan) SetTimer(hwnd,10+w,240,nullptr);
         return 0;
@@ -1173,6 +1346,55 @@ LRESULT Window::message(UINT msg, WPARAM w, LPARAM l) {
         tick();
         return 0;
     case WM_TIMER:
+        if (w==54 || w==55) {
+            KillTimer(hwnd,w);
+            const auto side=int(w)-54;
+            auto& p=panes[side];
+            if (!p.scan) return 0;
+            ChangedPaths changes;
+            bool overflow;
+            {
+                std::lock_guard guard(p.scan->lock);
+                changes.swap(p.scan->changes);
+                overflow=p.scan->overflow;
+                p.scan->overflow=false;
+            }
+            if (!overflow && changes.empty()) return 0;
+            if (overflow) folderSizes.invalidate(p.current().path);
+            if (!overflow)
+                for (const auto& path:changes) folderSizes.invalidate(path);
+            if (p.sizing) p.sizing->cancelled=true;
+            InvalidateRect(p.list,nullptr,FALSE);
+            scheduleSizes(side);
+            return 0;
+        }
+        if (w==50 || w==51) {
+            KillTimer(hwnd,w);
+            measureSizes(int(w)-50,false);
+            return 0;
+        }
+        if (w==52 || w==53) {
+            auto& p=panes[w-52];
+            const bool finished=!p.sizing || p.sizing->cancelled || p.sizing->ready;
+            if (!finished) {
+                const auto row=p.sizing->checked.load();
+                if (row==p.lastSizeRow) return 0;
+                p.lastSizeRow=row;
+            }
+            if (finished) {
+                if (p.sizing && p.manualSize) scheduleSizes(int(w)-52);
+                KillTimer(hwnd,w);
+                p.sizing.reset();
+            }
+            RECT column;
+            if (ListView_GetSubItemRect(p.list,ListView_GetTopIndex(p.list),3,LVIR_BOUNDS,&column)) {
+                RECT client;
+                GetClientRect(p.list,&client);
+                column.bottom=client.bottom;
+                InvalidateRect(p.list,&column,FALSE);
+            }
+            return 0;
+        }
         if (w==40 || w==41) {
             KillTimer(hwnd,w);
             auto& p=panes[w-40];
@@ -1220,7 +1442,7 @@ LRESULT Window::message(UINT msg, WPARAM w, LPARAM l) {
         return 0;
     case WM_CLOSE:
         if (transfer) {
-            MessageBoxW(hwnd,L"文件任务仍在执行。请等待完成或在系统进度窗口中取消任务。",L"PaneScout",MB_OK);
+            MessageBoxW(hwnd,tr(Text::Busy),L"PaneScout",MB_OK);
             return 0;
         }
         if (shellWorkers) {

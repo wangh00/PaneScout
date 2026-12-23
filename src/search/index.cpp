@@ -1,4 +1,5 @@
 #include "index.h"
+#include "filesystem/watch.h"
 #include <fstream>
 #include <unordered_map>
 
@@ -52,13 +53,6 @@ bool save(const Path& file,const Catalog& index) {
     if (output && MoveFileExW(temporary.c_str(),file.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)) return true;
     DeleteFileW(temporary.c_str());
     return false;
-}
-
-bool under(const Path& path,const Path& directory) {
-    const auto& base=directory.native();
-    const auto& value=path.native();
-    return value.size()>=base.size() && !_wcsnicmp(base.c_str(),value.c_str(),base.size()) &&
-           (value.size()==base.size() || base.back()==L'\\' || value[base.size()]==L'\\');
 }
 
 bool load(const Path& file,Catalog& index,bool volumeAccess) {
@@ -265,51 +259,7 @@ bool update(Catalog& index,const ChangedPaths& paths,const Path& excluded,const 
     return walk(index,std::move(pending),excluded,pulse);
 }
 
-struct Watch {
-    HANDLE directory=INVALID_HANDLE_VALUE;
-    OVERLAPPED operation{};
-    alignas(DWORD) BYTE buffer[65536];
-    bool active=false;
 
-    ~Watch() {
-        if (directory==INVALID_HANDLE_VALUE) return;
-        if (active) {
-            CancelIoEx(directory,&operation);
-            DWORD bytes;
-            GetOverlappedResult(directory,&operation,&bytes,TRUE);
-        }
-        CloseHandle(directory);
-        CloseHandle(operation.hEvent);
-    }
-    void arm() {
-        ResetEvent(operation.hEvent);
-        active=ReadDirectoryChangesW(directory,buffer,sizeof(buffer),TRUE,
-            FILE_NOTIFY_CHANGE_FILE_NAME|FILE_NOTIFY_CHANGE_DIR_NAME|FILE_NOTIFY_CHANGE_SIZE|
-            FILE_NOTIFY_CHANGE_LAST_WRITE|FILE_NOTIFY_CHANGE_ATTRIBUTES,nullptr,&operation,nullptr);
-    }
-    void open(const Path& path) {
-        directory=CreateFileW(path.c_str(),FILE_LIST_DIRECTORY,FILE_SHARE_WRITE|FILE_SHARE_READ|FILE_SHARE_DELETE,
-                              nullptr,OPEN_EXISTING,FILE_FLAG_BACKUP_SEMANTICS|FILE_FLAG_OVERLAPPED,nullptr);
-        if (directory==INVALID_HANDLE_VALUE) return;
-        operation.hEvent=CreateEventW(nullptr,TRUE,FALSE,nullptr);
-        arm();
-    }
-    bool collect(const Path& root,const Path& excluded,ChangedPaths& paths) {
-        DWORD bytes;
-        const bool ok=GetOverlappedResult(directory,&operation,&bytes,FALSE);
-        active=false;
-        if (!ok) return false;
-        for (DWORD offset=0;offset<bytes;) {
-            const auto change=reinterpret_cast<FILE_NOTIFY_INFORMATION*>(buffer+offset);
-            const auto path=root/wstring(change->FileName,change->FileNameLength/sizeof(wchar_t));
-            if (!under(path,excluded)) paths.insert(path.wstring());
-            if (!change->NextEntryOffset) break;
-            offset+=change->NextEntryOffset;
-        }
-        arm();
-        return bytes!=0;
-    }
-};
 }
 
 
@@ -317,6 +267,37 @@ void FastSearch::submit(SearchRequest next) {
     std::lock_guard guard(lock);
     request=std::move(next);
     SetEvent(wake);
+}
+
+static void collectFolderTotals(const Catalog& index,const SearchRequest& request,Batch& batch) {
+    if (index.mft || index.skipped || !index.issue.empty() || request.scan->sizeCache.empty()) return;
+    const auto start=index.root.native().size()+(index.root.has_filename()?1:0);
+    std::unordered_map<std::wstring_view,Bytes> totals;
+    size_t checked=0;
+    for (const auto& folder:index.folders) {
+        if (folder.path==index.root || (folder.hidden && !request.hidden)) continue;
+        const std::wstring_view path=folder.path.native();
+        const auto child=path.substr(0,path.find(L'\\',start));
+        if (totals.size()>=4096 && !totals.contains(child)) continue;
+        auto& bytes=totals[child];
+        for (const auto& item:folder.items) {
+            if ((++checked&2047)==0 && WaitForSingleObject(request.scan->cancelled,0)==WAIT_OBJECT_0) return;
+            if (!request.hidden && (item.attributes&FILE_ATTRIBUTE_HIDDEN)) continue;
+            constexpr DWORD skip=FILE_ATTRIBUTE_REPARSE_POINT|FILE_ATTRIBUTE_OFFLINE|
+                                 FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS|FILE_ATTRIBUTE_RECALL_ON_OPEN;
+            if (item.size==ULLONG_MAX || (item.attributes&skip)) {
+                bytes=ULLONG_MAX;
+                break;
+            }
+            if (bytes!=ULLONG_MAX && !(item.attributes&FILE_ATTRIBUTE_DIRECTORY)) bytes+=item.size;
+        }
+    }
+    batch.includeHidden=request.hidden;
+    const auto data=request.scan->sizeCache.parent_path();
+    for (const auto& [path,bytes]:totals) {
+        if (bytes==ULLONG_MAX || under(data,Path(path)) || under(Path(path),data)) continue;
+        batch.folderTotals.emplace_back(Path(path),bytes);
+    }
 }
 
 void FastSearch::run(bool rebuild) {
@@ -332,7 +313,7 @@ void FastSearch::run(bool rebuild) {
     bool cached=false, incremental=false;
     auto lastResults=GetTickCount64();
     auto lastPulse=GetTickCount64();
-    const auto publish=[&](bool results) {
+    const auto publish=[&](bool results,const Catalog* completed=nullptr) {
         SearchRequest current;
         {
             std::lock_guard guard(lock);
@@ -352,17 +333,18 @@ void FastSearch::run(bool rebuild) {
             mft|=index.mft;
         }
         if (!batch.status.empty()) batch.status+=L"    ";
-        batch.status+=stage.empty() ? L"已索引 "+to_wstring(total)+L" 项" : stage+L"  "+to_wstring(partial)+L" 项";
-        if (stage.empty() && cached) batch.status+=incremental?L"    USN 已同步":L"    已加载缓存";
+        batch.status+=stage.empty() ? tr(Text::Indexed)+to_wstring(total)+tr(Text::Items) : stage+L"  "+to_wstring(partial)+tr(Text::Items);
+        if (stage.empty() && cached) batch.status+=incremental?tr(Text::Synced):tr(Text::CacheLoaded);
         if (mft) batch.status+=L"    NTFS";
-        if (skipped) batch.status+=L"    跳过 "+to_wstring(skipped)+L" 个目录";
+        if (skipped) batch.status+=tr(Text::Skip)+to_wstring(skipped)+tr(Text::Directories);
         for (const auto& index:catalogs) {
             if (index.issue.empty()) continue;
             batch.status+=L"    "+index.root.wstring()+L" "+index.issue;
             if (catalogs.size()==1) batch.hint=index.issue;
         }
-        if (!writable) batch.status+=L"    无法保存索引，仅在内存中使用";
-        if (results && !stage.empty() && !total && batch.items.empty()) batch.hint=L"正在建立索引，可继续输入…";
+        if (!writable) batch.status+=tr(Text::MemoryOnly);
+        if (results && !stage.empty() && !total && batch.items.empty()) batch.hint=tr(Text::IndexBuilding);
+        if (completed) collectFolderTotals(*completed,current,batch);
         current.scan->send(window,side,std::move(batch));
     };
     const auto pulse=[&](size_t count) {
@@ -393,7 +375,7 @@ void FastSearch::run(bool rebuild) {
             return;
         }
         if (under(root,cache)) {
-            index.issue=L"索引存储目录已排除";
+            index.issue=tr(Text::IndexExcluded);
             return;
         }
         wchar_t fs[32]{};
@@ -413,7 +395,7 @@ void FastSearch::run(bool rebuild) {
         index.serial=serial;
         if (!force && serial && load(cacheFile(cache,root),index,bool(owner))) {
             cached=true;
-            stage=L"正在核对索引";
+            stage=tr(Text::Checking);
             partial=index.count;
             publish(true);
             if (index.journal && !index.folders.empty()) {
@@ -429,7 +411,7 @@ void FastSearch::run(bool rebuild) {
         }
         Catalog fresh{root};
         fresh.serial=serial;
-        stage=L"正在索引 "+root.wstring();
+        stage=tr(Text::Indexing)+root.wstring();
         partial=0;
         publish(false);
         if (owner && enumerateMft(volume,fresh,cache,pulse)) {
@@ -447,7 +429,7 @@ void FastSearch::run(bool rebuild) {
             persist(i);
             return;
         }
-        stage=L"正在校准 "+root.wstring();
+        stage=tr(Text::Reconciling)+root.wstring();
         std::unordered_set<Bytes> changed;
         for (const auto& folder:index.folders) changed.insert(folder.id);
         index.mft=false;
@@ -463,10 +445,10 @@ void FastSearch::run(bool rebuild) {
         watch->open(roots[i]);
         catalogs.push_back({roots[i]});
         build(i,rebuild);
-        if (!watch->active && catalogs.back().issue.empty()) catalogs.back().issue=L"无法监听，请用 F5 刷新";
+        if (!watch->active && catalogs.back().issue.empty()) catalogs.back().issue=tr(Text::WatchError);
         if (stopping) return;
         stage.clear();
-        publish(true);
+        publish(true,&catalogs.back());
     }
     ULONGLONG applyAt=0,saveAt=0;
     while (!stopping) {
@@ -491,6 +473,11 @@ void FastSearch::run(bool rebuild) {
         if (applyAt && GetTickCount64()>=applyAt) {
             applyAt=0;
             for (size_t i=0;i<roots.size();++i) {
+                if (roots.size()==1) {
+                    std::lock_guard guard(lock);
+                    if (!request.scan->sizeCache.empty())
+                        request.scan->changed(window,side,changes[i],overflow[i]);
+                }
                 if (overflow[i]) {
                     build(i,true);
                     overflow[i]=false;

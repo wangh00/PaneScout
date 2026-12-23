@@ -1,4 +1,5 @@
-#include "directory.h"
+#include "watch.h"
+#include "operations/folder_sizes.h"
 #include <sstream>
 #include <unordered_set>
 
@@ -6,7 +7,7 @@ wstring errorText(DWORD code) {
     wchar_t text[1024]{};
     FormatMessageW(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, nullptr,
                    code, 0, text, ARRAYSIZE(text), nullptr);
-    return *text ? wstring(text) : L"错误代码 " + to_wstring(code);
+    return *text ? wstring(text) : tr(Text::ErrorCode) + to_wstring(code);
 }
 
 wstring formatSize(Bytes bytes) {
@@ -75,20 +76,25 @@ bool Scan::send(HWND window, int side, Batch batch) {
     return true;
 }
 
+void Scan::changed(HWND window,int side,ChangedPaths paths,bool lost) {
+    if (sizeCache.empty() || (!lost && paths.empty())) return;
+    std::lock_guard guard(lock);
+    const bool notified=overflow || !changes.empty();
+    changes.merge(paths);
+    overflow|=lost || changes.size()>32;
+    if (overflow) changes.clear();
+    if (!notified) PostMessageW(window,FolderChanged,side,0);
+}
+
 static Bytes ticks(FILETIME time) {
     return (Bytes(time.dwHighDateTime) << 32) | time.dwLowDateTime;
 }
 
 void readDirectory(HWND window, int side, std::shared_ptr<Scan> scan, Path root,
-                   bool hidden, int column, bool descending, bool recursive, Query query) {
-    HANDLE watch = INVALID_HANDLE_VALUE;
-    if (!recursive && !PathIsNetworkPathW(root.c_str())) {
-        watch = FindFirstChangeNotificationW(root.c_str(), FALSE,
-            FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME |
-            FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_ATTRIBUTES | FILE_NOTIFY_CHANGE_SIZE);
-    }
-    const auto closeWatch = [](void* handle) { FindCloseChangeNotification(handle); };
-    std::unique_ptr<void, decltype(closeWatch)> listener(watch == INVALID_HANDLE_VALUE ? nullptr : watch, closeWatch);
+                   bool hidden, int column, bool descending, bool recursive, Query query, bool downloads) {
+    Watch watch;
+    if (!recursive && !PathIsNetworkPathW(root.c_str()))
+        watch.open(root,!scan->sizeCache.empty());
     std::unordered_set<wstring> extensions;
     for (auto& c : query.extensions)
         if (wcschr(L",;，；|", c)) c = L' ';
@@ -145,6 +151,10 @@ void readDirectory(HWND window, int side, std::shared_ptr<Scan> scan, Path root,
             if (recursive && scanned % 2048 == 0 && !flush()) return;
             Entry entry{data.cFileName, folder, data.ftLastWriteTime,
                         (Bytes(data.nFileSizeHigh) << 32) | data.nFileSizeLow, data.dwFileAttributes};
+            if (column==3 && !recursive && entry.directory() && !scan->sizeCache.empty()) {
+                const auto total=folderSizes.get(entry.path(),hidden);
+                entry.size=total.completeAt(scan->opened)?total.bytes:ULLONG_MAX;
+            }
             if (recursive) {
                 if (entry.directory() && !(entry.attributes & FILE_ATTRIBUTE_REPARSE_POINT))
                     directories.push_back(entry.path());
@@ -168,7 +178,7 @@ void readDirectory(HWND window, int side, std::shared_ptr<Scan> scan, Path root,
     }
     const DWORD error = batch.error;
     if (!batch.items.empty() && !flush()) return;
-    if (!sortRows(rows, column, descending, scan->cancelled)) return;
+    if (!sortRows(rows, column, descending, scan->cancelled, downloads && !recursive && column==1)) return;
     Batch final;
     final.order = std::move(rows);
     final.finished = true;
@@ -177,19 +187,31 @@ void readDirectory(HWND window, int side, std::shared_ptr<Scan> scan, Path root,
     final.error = error;
     final.limited = limited;
     final.stopped = scan->stopSearch;
-    if (!scan->send(window, side, std::move(final)) || !listener) return;
+    if (!scan->send(window,side,std::move(final)) || !watch.active) return;
 
-    const HANDLE events[]{scan->cancelled, watch};
-    if (WaitForMultipleObjects(2, events, FALSE, INFINITE) == WAIT_OBJECT_0 + 1)
-        PostMessageW(window, DirectoryChanged, side, 0);
+    const HANDLE events[]{scan->cancelled,watch.operation.hEvent};
+    while (WaitForMultipleObjects(2,events,FALSE,INFINITE)==WAIT_OBJECT_0+1) {
+        ChangedPaths paths;
+        const bool overflow=!watch.collect(root,scan->sizeCache,paths);
+        const bool direct=overflow || std::any_of(paths.begin(),paths.end(),[&](const auto& path) {
+            return Path(path).parent_path()==root;
+        });
+        scan->changed(window,side,std::move(paths),overflow);
+        if (direct) {
+            PostMessageW(window,DirectoryChanged,side,0);
+            return;
+        }
+    }
 }
 
-bool sortRows(vector<const Entry*>& rows, int column, bool descending, HANDLE cancelled) {
-    const auto compare = [column, descending](const Entry* a, const Entry* b) {
-        if (a->directory() != b->directory()) return a->directory();
+bool sortRows(vector<const Entry*>& rows, int column, bool descending, HANDLE cancelled, bool mixFolders) {
+    const auto compare = [column, descending, mixFolders](const Entry* a, const Entry* b) {
+        if (!mixFolders && a->directory() != b->directory()) return a->directory();
         int result = 0;
         if (column == 1) result = CompareFileTime(&a->modified, &b->modified);
         if (column == 2) result = _wcsicmp(a->extension(), b->extension());
+        if (column==3 && a->directory() && (a->size==ULLONG_MAX || b->size==ULLONG_MAX) && a->size!=b->size)
+            return b->size==ULLONG_MAX;
         if (column == 3) result = (a->size > b->size) - (a->size < b->size);
         if (column == 4) result = StrCmpLogicalW(a->folder->c_str(), b->folder->c_str());
         if (!result) result = StrCmpLogicalW(a->name.c_str(), b->name.c_str());

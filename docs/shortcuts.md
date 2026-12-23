@@ -6,6 +6,7 @@ Use these shortcuts with the file list focused. Text fields keep their own editi
 
 | Keys | Action | 操作 |
 | --- | --- | --- |
+| Ctrl+, | Open language and view settings | 打开语言与视图设置 |
 | Ctrl+L | Edit the path | 编辑路径 |
 | F6 | Cycle through path, filter and file list | 在地址栏、筛选框和列表之间切换 |
 | Alt+Left / Alt+Right | Back / forward | 后退 / 前进 |

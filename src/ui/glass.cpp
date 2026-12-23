@@ -453,6 +453,7 @@ void Window::trackRow(HWND list,POINT point) {
     redraw(hoverList,hoverRow);
     hoverList=list;
     hoverRow=row;
+    if (list==panes[0].list || list==panes[1].list) scheduleSizes(list==panes[1].list);
     redraw(list,row);
 }
 
@@ -503,6 +504,9 @@ static void paintListTransition(Window& window,HWND list) {
 static LRESULT CALLBACK listProcedure(HWND list,UINT msg,WPARAM w,LPARAM l,UINT_PTR id,DWORD_PTR data) {
     auto& window=*reinterpret_cast<Window*>(data);
     if (msg==WM_NCDESTROY) RemoveWindowSubclass(list,listProcedure,id);
+    if ((msg==WM_SIZE || msg==WM_MOUSEWHEEL || msg==WM_VSCROLL || msg==LVM_ENSUREVISIBLE || msg==LVM_SCROLL) &&
+        (list==window.panes[0].list || list==window.panes[1].list))
+        window.scheduleSizes(list==window.panes[1].list);
     if (window.enteringList==list && window.reveal.duration) {
         if (msg==LVM_SETITEMCOUNT || msg==LVM_SETITEMSTATE || msg==LVM_REDRAWITEMS || msg==WM_SIZE ||
             msg==LVM_ENSUREVISIBLE || msg==WM_SETFONT)

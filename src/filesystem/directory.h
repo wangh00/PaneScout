@@ -1,4 +1,5 @@
 #pragma once
+#include "app/language.h"
 #include <windows.h>
 #include <commctrl.h>
 #include <shellapi.h>
@@ -15,12 +16,16 @@
 #include <string>
 #include <thread>
 #include <vector>
+#include <unordered_set>
 
 using std::wstring;
 using std::vector;
 using std::to_wstring;
 using Path = std::filesystem::path;
 using Bytes = unsigned long long;
+using ChangedPaths = std::unordered_set<wstring>;
+enum class SizeMode { Smart, Automatic, Hover, Manual, Off };
+constexpr UINT FolderChanged = WM_APP + 11;
 constexpr UINT DirectoryReady = WM_APP + 1;
 constexpr UINT DirectoryChanged = WM_APP + 2;
 constexpr UINT PreviewReady = WM_APP + 3;
@@ -54,6 +59,8 @@ struct Query {
 
 struct Batch {
     wstring status, hint;
+    vector<std::pair<Path,Bytes>> folderTotals;
+    bool includeHidden=false;
     vector<Entry> items;
     vector<const Entry*> order;
     size_t scanned = 0;
@@ -63,6 +70,10 @@ struct Batch {
 };
 
 struct Scan {
+    Path sizeCache;
+    ChangedPaths changes;
+    bool overflow=false;
+    ULONGLONG opened=GetTickCount64();
     HANDLE cancelled = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     std::atomic_bool stopSearch = false;
     std::mutex lock;
@@ -72,9 +83,10 @@ struct Scan {
 
     ~Scan() { CloseHandle(cancelled); }
     void cancel();
+    void changed(HWND window,int side,ChangedPaths paths,bool lost);
     bool send(HWND window, int side, Batch batch);
 };
 
-bool sortRows(vector<const Entry*>& rows, int column, bool descending, HANDLE cancelled);
+bool sortRows(vector<const Entry*>& rows, int column, bool descending, HANDLE cancelled, bool mixFolders=false);
 void readDirectory(HWND window, int side, std::shared_ptr<Scan> scan, Path root,
-                   bool hidden, int column, bool descending, bool recursive, Query query);
+                   bool hidden, int column, bool descending, bool recursive, Query query, bool downloads);
