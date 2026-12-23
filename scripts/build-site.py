@@ -1,0 +1,24 @@
+import json
+import shutil
+import subprocess
+from html import escape
+from pathlib import Path
+
+root = Path(__file__).resolve().parents[1]
+site = root / "website"
+output = root / ".cache" / "pages" / "PaneScout"
+output.mkdir(parents=True, exist_ok=True)
+
+release = json.loads(subprocess.check_output([
+    "gh", "release", "view", "--repo", "wangh00/PaneScout", "--json", "tagName,assets"
+]))
+exe = next(asset for asset in release["assets"] if asset["name"] == "PaneScout.exe")
+page = (site / "index.html").read_text(encoding="utf-8")
+page = page.replace("{{version}}", escape(release["tagName"]))
+page = page.replace("{{size}}", f"{exe['size'] / 1024**2:.1f}")
+(output / "index.html").write_text(page, encoding="utf-8")
+for filename in ("style.css", "site.js", "ribbon.svg"):
+    shutil.copyfile(site / filename, output / filename)
+for filename in ("dual-pane.png", "search.png", "preview.png", "home.png"):
+    shutil.copyfile(root / "docs" / "images" / filename, output / filename)
+shutil.copyfile(root / "resources" / "icons" / "PaneScout.ico", output / "PaneScout.ico")

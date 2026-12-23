@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title data-en="PaneScout — A lightweight dual-pane file manager for Windows">PaneScout — 轻量双栏 Windows 文件管理器</title>
+  <meta name="description" content="PaneScout 是一款轻量便携的 Windows 双栏文件管理器，支持本地索引搜索、快速预览和目录对比。A portable Windows file manager with indexed search, previews and two independent panes.">
+  <link rel="icon" href="PaneScout.ico">
+  <link rel="stylesheet" href="style.css">
+  <script src="site.js" defer></script>
+</head>
+<body>
+  <svg xmlns="http://www.w3.org/2000/svg" width="0" height="0" class="symbols" aria-hidden="true">
+    <symbol id="windows" viewBox="0 0 24 24" fill="currentColor" stroke="none">
+      <path d="M1 1h10v10H1zM13 1h10v10H13zM1 13h10v10H1zM13 13h10v10H13z"/>
+    </symbol>
+    <symbol id="github" viewBox="0 0 24 24" fill="currentColor" stroke="none">
+      <path d="M12 .5a11.8 11.8 0 0 0-3.73 23c.59.11.8-.25.8-.57v-2.21c-3.28.71-3.97-1.39-3.97-1.39-.54-1.37-1.31-1.73-1.31-1.73-1.07-.74.08-.72.08-.72 1.18.08 1.8 1.21 1.8 1.21 1.05 1.81 2.76 1.29 3.43.99.11-.76.41-1.29.75-1.59-2.62-.3-5.38-1.31-5.38-5.84 0-1.29.46-2.35 1.22-3.18-.12-.3-.53-1.5.12-3.13 0 0 .99-.32 3.25 1.21a11.29 11.29 0 0 1 5.91 0c2.26-1.53 3.25-1.21 3.25-1.21.65 1.63.24 2.83.12 3.13.76.83 1.22 1.89 1.22 3.18 0 4.54-2.77 5.54-5.4 5.83.43.37.81 1.09.81 2.2v3.25c0 .32.21.69.81.57A11.8 11.8 0 0 0 12 .5Z"/>
+    </symbol>
+    <symbol id="external" viewBox="0 0 24 24"><path d="M6 18 18 6M6 6h12v12"/></symbol>
+    <symbol id="globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.5"/><ellipse cx="12" cy="12" rx="4.2" ry="9.5"/><path d="M2.5 12h19"/></symbol>
+    <symbol id="moon" viewBox="0 0 24 24"><path d="M21 14A9.2 9.2 0 0 1 10 3a9.2 9.2 0 1 0 11 11Z"/></symbol>
+    <symbol id="sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4.2"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></symbol>
+    <symbol id="panes" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="M12 4v16"/></symbol>
+    <symbol id="find" viewBox="0 0 24 24"><circle cx="10" cy="10" r="7.5"/><path d="m16 16 5 5"/></symbol>
+    <symbol id="preview" viewBox="0 0 24 24"><path d="M1.5 12S5 4.5 12 4.5 22.5 12 22.5 12 19 19.5 12 19.5 1.5 12 1.5 12Z"/><circle cx="12" cy="12" r="3.3"/></symbol>
+    <symbol id="computer" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M12 17v4m-4 0h8"/></symbol>
+    <symbol id="close" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
+    <symbol id="menu" viewBox="0 0 24 24"><path d="M3 8h18M3 16h18"/></symbol>
+  </svg>
+  <header>
+    <a class="brand" href="./"><img src="PaneScout.ico" width="34" height="34" alt="">PaneScout</a>
+    <nav id="navigation">
+      <a href="#features" data-en="Features">功能介绍</a>
+      <a href="#guide" data-en="Quick start">使用指南</a>
+      <a href="https://github.com/wangh00/PaneScout/releases" class="link"><span data-en="Changelog">更新日志</span><svg><use href="#external"/></svg></a>
+    </nav>
+    <div class="toolbar">
+      <button id="language"><svg><use href="#globe"/></svg><span data-en="中文">EN</span></button>
+      <button id="theme" aria-label="切换主题" data-label="Toggle theme"><svg><use href="#moon"/></svg></button>
+      <button id="toggle" aria-controls="navigation" aria-expanded="false" aria-label="导航菜单" data-label="Menu"><svg><use href="#menu"/></svg></button>
+    </div>
+  </header>
+  <main>
+    <section class="hero">
+      <div class="intro">
+        <h1>PaneScout</h1>
+        <p data-en="A lightweight dual-pane file manager for Windows.">轻巧、快速的 Windows 双栏文件管理器</p>
+        <div class="actions">
+          <a class="pill primary" href="https://github.com/wangh00/PaneScout/releases/latest/download/PaneScout.exe"><svg><use href="#windows"/></svg><span data-en="Download for Windows">下载 Windows 版</span></a>
+          <a class="pill glass" href="https://github.com/wangh00/PaneScout"><svg><use href="#github"/></svg>GitHub<svg class="arrow"><use href="#external"/></svg></a>
+        </div>
+        <div class="meta"><a href="https://github.com/wangh00/PaneScout/releases/latest">{{version}}</a> · {{size}} MB · <span data-en="Portable">免安装</span> · Windows 10 / 11 x64</div>
+      </div>
+      <div class="gallery" id="features">
+        <button class="frame" aria-label="放大查看程序界面" data-label="Enlarge screenshot">
+          <img id="screen" src="dual-pane.png" width="1320" height="800" alt="双栏浏览" fetchpriority="high">
+        </button>
+        <div class="tabs glass" role="group" aria-label="界面预览" data-label="Screenshots">
+          <button data-shot="dual-pane" aria-pressed="true"><svg><use href="#panes"/></svg><span data-en="Dual pane">双栏浏览</span></button>
+          <button data-shot="search" aria-pressed="false"><svg><use href="#find"/></svg><span data-en="Search">极速搜索</span></button>
+          <button data-shot="preview" aria-pressed="false"><svg><use href="#preview"/></svg><span data-en="Preview">快速预览</span></button>
+          <button data-shot="home" aria-pressed="false"><svg><use href="#computer"/></svg><span data-en="Single pane">单栏浏览</span></button>
+        </div>
+        <div class="descriptions" aria-live="polite">
+          <p data-en="Open two folders side by side. Press Ctrl + Shift + C to copy selected files across.">左右各打开一个目录，按 Ctrl + Shift + C 将选中的文件复制到对侧。</p>
+          <p hidden data-en="Press Ctrl + K to search indexed names as you type. Narrow results by extension, size or date.">按 Ctrl + K 边输入边查找文件，按扩展名、大小或日期缩小范围。</p>
+          <p hidden data-en="Select an image or text file and press Space to preview it while you browse.">选中图片或文本，按空格键预览。切换文件时，预览随之更新。</p>
+          <p hidden data-en="Use a single pane for a wider view. Press Ctrl + F to filter the current list.">单栏模式下留出更多空间查看文件名，按 Ctrl + F 筛选当前列表。</p>
+        </div>
+      </div>
+    </section>
+    <section class="demo content">
+      <div>
+        <h2 data-en="Find it by name.">只记得部分文件名？</h2>
+        <p data-en="PaneScout builds a local index the first time you search. Try a name, extension or exclusion on these sample files.">首次搜索时，PaneScout 会在本地建立索引。用示例文件试试关键词、扩展名或拼音首字母。</p>
+        <div class="examples"><button data-en="plan">合同</button><button>ext:pdf</button><button data-en="plan !draft">xmht</button></div>
+      </div>
+      <div class="sample">
+        <label><svg><use href="#find"/></svg><input type="search" maxlength="100" autocomplete="off" aria-label="搜索示例文件" data-label="Search sample files" placeholder="搜索示例文件"></label>
+        <ul aria-live="polite"></ul>
+      </div>
+    </section>
+    <section class="guide content" id="guide">
+      <h2 data-en="Quick start">使用指南</h2>
+      <div>
+        <details open>
+          <summary data-en="How do I get started?">下载后怎么用？</summary>
+          <p data-en="Save PaneScout.exe to its own writable folder and double-click it. No installation or account is required. Supports Windows 10 22H2 and Windows 11 on x64.">将 PaneScout.exe 放进单独的可写文件夹，双击运行。无需安装或登录，支持 Windows 10 22H2 和 Windows 11 x64。</p>
+        </details>
+        <details>
+          <summary data-en="How do I keep my settings when updating?">升级时如何保留设置和索引？</summary>
+          <p data-en="Close PaneScout and replace just PaneScout.exe. Leave the Data folder next to it in place to keep your settings, workspaces and indexes.">关闭程序，只替换原目录里的 PaneScout.exe。保留旁边的 Data 文件夹，就能继续使用原来的设置、工作区和搜索索引。</p>
+        </details>
+        <details>
+          <summary data-en="How do I find out what's taking up space?">怎么找出占用空间的文件夹？</summary>
+          <p data-en="Check the available space on each drive in This PC. Open a folder and select Space Analysis in the sidebar to see how much space each subfolder takes up. You can stop the scan at any time.">在「此电脑」查看每个盘的剩余容量。进入要检查的目录，点击侧栏的「空间分析」，即可逐层查看子文件夹占用的空间。扫描可以随时停止。</p>
+        </details>
+        <details>
+          <summary data-en="Why are some folder sizes blank?">为什么有些文件夹大小是空白的？</summary>
+          <p data-en="Smart mode measures visible folders on SSDs after scrolling stops. Hover on a hard drive or use the context menu for network and removable drives. Sizes appear once verified.">智能模式会在列表停稳后统计固态盘上的可见文件夹。机械盘默认悬停统计，网络目录与移动盘可右键手动统计。确认结果前，大小栏保持空白。</p>
+        </details>
+        <details>
+          <summary data-en="How do I restore both panes later?">怎么让两栏下次还在原来的位置？</summary>
+          <p data-en="Choose Save Workspace in the sidebar. Reopen that workspace to restore both sets of tabs, folders, filters, sort order and the split position.">点击侧栏的「保存工作区」。下次打开这个工作区，即可恢复两栏的标签页、路径、筛选条件、排序和分栏比例。</p>
+        </details>
+        <a class="link" href="https://github.com/wangh00/PaneScout/blob/main/docs/shortcuts.md"><span data-en="All keyboard shortcuts">查看全部快捷键</span><svg><use href="#external"/></svg></a>
+      </div>
+    </section>
+  </main>
+  <footer>
+    <a class="brand" href="./"><img src="PaneScout.ico" alt="" width="26" height="26">PaneScout</a>
+    <a href="https://github.com/wangh00/PaneScout/issues" data-en="Feedback">问题反馈</a>
+    <a href="https://github.com/wangh00/PaneScout/blob/main/LICENSE" data-en="License">许可证</a>
+    <a href="https://github.com/wangh00/PaneScout">GitHub</a>
+  </footer>
+  <dialog aria-label="界面大图" data-label="Full screenshot">
+    <button aria-label="关闭" data-label="Close"><svg><use href="#close"/></svg></button>
+    <div><img alt=""></div>
+  </dialog>
+</body>
+</html>

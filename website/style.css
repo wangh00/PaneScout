@@ -1,0 +1,187 @@
+* { box-sizing: border-box }
+:root {
+  color-scheme: light;
+  --paper: #fcfdff;
+  --ink: #141720;
+  --soft: #424a5d;
+  --muted: #586277;
+  --line: #26365d21;
+  --glaze: #ffffff68;
+  --rim: #ffffffea;
+  --panel: #ffffffec;
+  --accent: #e2edff;
+  --lilac: #eeeaff;
+  --shadow: 0 5px 16px #2c3a7510, 0 1px 3px #22365c16;
+  font: 16px/1.6 "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  scroll-behavior: smooth;
+}
+:root.dark {
+  color-scheme: dark;
+  --paper: #0d0f15;
+  --ink: #f6f7ff;
+  --soft: #d7dbea;
+  --muted: #b0b8ce;
+  --line: #dee6ff29;
+  --glaze: #21263687;
+  --rim: #ffffff38;
+  --panel: #1b1e2aff;
+  --accent: #1b2944;
+  --lilac: #28203d;
+  --shadow: 0 8px 18px #0002;
+}
+body, p, h1, h2, ul { margin: 0 }
+body { background: var(--paper); color: var(--ink); -webkit-font-smoothing: antialiased }
+a, button { color: inherit; text-decoration: none; -webkit-tap-highlight-color: transparent }
+button, input { border: 0; font: inherit; padding: 0; color: inherit; background: none }
+button, summary { cursor: pointer }
+a, button, summary { transition: transform .22s, background-color .22s, opacity .22s, box-shadow .22s }
+:focus-visible { outline: 3px solid #518cfc; outline-offset: 4px }
+svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round }
+.symbols { position: absolute; width: 0; height: 0 }
+header, nav, .brand, .toolbar, .link, .actions, .pill, .tabs, .tabs button, .toolbar button, label, footer, summary { display: flex; align-items: center }
+header, footer { width: min(88%, 1232px); margin: auto }
+header { justify-content: space-between; height: 82px; position: relative; z-index: 1 }
+.brand { gap: 10px; font: 700 22px/1 "Segoe UI", Arial, sans-serif; letter-spacing: -.9px }
+nav { position: absolute; left: 50%; transform: translateX(-50%); gap: clamp(28px,3.2vw,52px); white-space: nowrap }
+nav, .toolbar, footer { font-size: 14px; font-weight: 500 }
+nav a:hover, footer a:hover, .guide .link:hover, .meta a:hover { opacity: .62 }
+.link { gap: 4px }
+.link svg, svg.arrow { width: 16px; height: 16px }
+.toolbar { gap: 14px }
+.toolbar button { justify-content: center; gap: 8px; height: 38px; min-width: 38px; border-radius: 22px }
+.toolbar button:hover { background: var(--glaze) }
+#language { padding: 0 10px; position: relative }
+#language::after { content: ""; position: absolute; right: -8px; height: 17px; width: 1px; background: var(--line) }
+#toggle { display: none }
+.hero { position: relative; text-align: center; isolation: isolate }
+.hero::before, .hero::after {
+  content: ""; position: absolute; z-index: -1; inset: -82px 0 auto;
+  height: clamp(950px,85vw,1320px); pointer-events: none;
+  mask-image: linear-gradient(#000 55%, transparent 98%);
+}
+.hero::before {
+  background:
+    radial-gradient(ellipse 47% 47% at 49% 24%, var(--paper) 6%, transparent 95%),
+    radial-gradient(ellipse 55% 67% at 0 39%, var(--accent) 10%, transparent),
+    radial-gradient(ellipse 54% 60% at 100% 42%, var(--lilac) 15%, transparent),
+    linear-gradient(var(--paper),var(--accent));
+}
+.hero::after { background: url(ribbon.svg) center top / 100% 100% no-repeat }
+.dark .hero::after { opacity: .35; mix-blend-mode: luminosity; filter: brightness(.65) }
+.intro { padding: clamp(58px,5.2vw,92px) 18px 0; animation: rise .65s ease-out both }
+h1 {
+  font: 700 clamp(74px,7.45vw,118px)/1.09 "Segoe UI", Arial, sans-serif;
+  letter-spacing: -.051em; padding-right: .05em;
+  color: transparent; background: linear-gradient(160deg,var(--ink) 42%,var(--muted) 84%);
+  background-clip: text;
+}
+.intro p { margin: 16px 0 30px; color: var(--soft); font-size: clamp(19px,1.7vw,26px); letter-spacing: .035em }
+:lang(en) .intro p { letter-spacing: -.028em }
+.actions { justify-content: center; gap: 15px }
+.pill { border-radius: 40px; height: 54px; padding: 0 26px; gap: 11px; font-weight: 600; line-height: 1; white-space: nowrap }
+.primary, .tabs [aria-pressed=true] { color: var(--paper); background: var(--ink); box-shadow: 0 6px 14px #11204a26, inset 0 1px 2px #ffffff52 }
+.glass { background: var(--glaze); border: 1px solid var(--rim); box-shadow: var(--shadow); backdrop-filter: blur(18px) saturate(130%) }
+.pill.glass { padding: 0 22px }
+.pill.glass svg:first-child { width: 22px; height: 22px }
+.arrow { opacity: .67; margin-left: -4px }
+.pill:hover { transform: translateY(-2px); box-shadow: 0 9px 24px #2337632b }
+.pill:active, .tabs button:active { transform: scale(.97) }
+.meta { margin: 16px auto 0; font-size: 13px; color: var(--muted); word-spacing: 3px }
+.gallery { margin: clamp(42px,4.1vw,72px) auto 0; width: min(78%,1080px); scroll-margin-top: 24px; animation: rise .8s .08s ease-out both }
+.frame {
+  display: block; width: 100%; padding: 10px; border-radius: 26px; cursor: zoom-in;
+  background: linear-gradient(130deg,#ffffffa6,#ffffff36 42%,#ffffff84);
+  border: 1px solid var(--rim);
+  box-shadow: 0 34px 84px -20px #354f8642,0 9px 24px #354f8617,inset 0 1px 2px #fffc;
+}
+.dark .frame { background: var(--glaze); box-shadow: 0 30px 88px #0006 }
+.frame img { display: block; width: 100%; height: auto; border-radius: 16px; box-shadow: 0 0 0 1px #42578224 }
+.tabs { width: fit-content; margin: 38px auto 18px; padding: 5px; border-radius: 36px; gap: 3px }
+.tabs button { gap: 8px; padding: 11px 19px; font-size: 15px; border-radius: 32px }
+.tabs button[aria-pressed=false]:hover, .examples button:hover { background: var(--line) }
+.tabs svg { width: 18px; height: 18px }
+.descriptions { color: var(--soft); min-height: 3.2em }
+dialog { border: 0; padding: 0; background: none; max-width: 97vw; overflow: visible }
+dialog div { max-width: 96vw; max-height: 82dvh; overflow: auto; border-radius: 12px }
+dialog img { display: block; width: clamp(1000px, 96vw, 1320px); height: auto }
+body:has(dialog[open]) { overflow: hidden }
+dialog::backdrop { background: #080d1dbd; backdrop-filter: blur(10px) }
+dialog button { position: absolute; right: 0; bottom: calc(100% + 8px); border-radius: 50%; background: white; color: black; width: 36px; height: 36px; display: grid; place-items: center }
+.content { width: min(84%,1040px); margin: 100px auto; display: grid; grid-template-columns: 4fr 5fr; gap: 10%; scroll-margin-top: 40px }
+h2 { font-size: clamp(34px,3.1vw,50px); letter-spacing: -.045em; line-height: 1.25; text-wrap: balance }
+.content p { line-height: 1.9; color: var(--muted); margin: 22px 0 }
+.demo { align-items: center }
+.examples { display: flex; gap: 8px }
+.examples button { border: 1px solid var(--line); border-radius: 9px; font-size: 14px; padding: 4px 12px }
+.sample { padding: 20px; border: 1px solid var(--line); border-radius: 24px; background: var(--panel); box-shadow: 0 20px 60px -16px #5376ab36 }
+label { padding: 0 14px; gap: 10px; border-radius: 12px; background: var(--paper); border: 1px solid var(--line) }
+input { width: 100%; height: 48px; min-width: 0 }
+label:focus-within { outline: 2px solid #518cfc }
+input:focus-visible { outline: none }
+.sample ul { padding: 10px 12px 0; list-style: none; height: 202px; font-size: 15px }
+.sample li { display: flex; align-items: center; gap: 12px; height: 48px }
+.sample li[data-type]::before { content: attr(data-type); width: 38px; padding: 2px 0; font-size: 11px; font-weight: bold; border-radius: 6px; color: var(--soft); background: var(--accent); text-align: center }
+.sample li[data-type=PDF]::before { background: var(--lilac) }
+.guide { padding-top: 75px; border-top: 1px solid var(--line) }
+details { border-bottom: 1px solid var(--line) }
+summary { padding: 20px 0; justify-content: space-between; gap: 20px; font-size: 18px; font-weight: 600; list-style: none }
+summary::-webkit-details-marker { display: none }
+summary::after { content: "+"; font-size: 24px; font-weight: 400; line-height: 1 }
+details[open] summary::after { content: "−" }
+details p:first-of-type { margin-top: 0 }
+.guide .link { width: fit-content; margin-top: 26px }
+footer { gap: 26px; padding: 36px 0; border-top: 1px solid var(--line) }
+footer .brand { margin-right: auto; font-size: 18px }
+@keyframes rise { from { opacity: 0; transform: translateY(16px) } to { opacity: 1; transform: none } }
+@media (max-width: 900px) {
+  header, footer { width: 92% }
+  .brand { font-size: 20px }
+  .gallery { width: 90% }
+  .content { gap: 5%; width: 88% }
+  .toolbar { gap: 8px }
+  #language::after { display: none }
+  nav { gap: 20px }
+  .hero::after { height: 830px }
+}
+@media (max-width: 740px) {
+  header { height: 68px }
+  .brand { gap: 7px; font-size: 18px }
+  .brand img { width: 29px; height: 29px }
+  .toolbar { gap: 0 }
+  #toggle { display: flex }
+  nav { display: none; top: 96%; background: var(--panel); padding: 14px; border: 1px solid var(--rim); box-shadow: var(--shadow); border-radius: 20px; width: 100%; gap: 0 }
+  nav.open { display: grid }
+  nav a { padding: 10px }
+  .hero::before, .hero::after { top: -68px; height: 690px }
+  .hero::after { background-size: 125% 100% }
+  .intro { padding: 55px 10px 0 }
+  h1 { font-size: clamp(52px,14.5vw,80px) }
+  .intro p { margin: 14px 0 25px; font-size: clamp(15px,4.05vw,20px); letter-spacing: 0 }
+  .actions { gap: 10px }
+  .pill, .pill.glass { font-size: 14px; height: 46px; gap: 8px; padding: 0 17px }
+  .pill svg, .pill.glass svg:first-child { width: 17px; height: 17px }
+  .meta { font-size: 12px; word-spacing: 1px; margin-top: 14px }
+  .gallery { margin-top: 40px; width: 94% }
+  .frame { border-radius: 15px; padding: 5px }
+  .frame img { border-radius: 10px }
+  .tabs { margin: 24px auto 14px; gap: 0; border-radius: 18px; padding: 4px }
+  .tabs button { flex-direction: column; font-size: 12px; gap: 4px; padding: 8px 0; width: min(22vw,96px); border-radius: 14px }
+  .descriptions { font-size: 14px; margin: 0 auto; width: 90% }
+  .content { grid-template-columns: 1fr; gap: 26px; margin: 70px auto }
+  .content p { font-size: 15px }
+  .sample { padding: 14px }
+  .guide { padding-top: 48px }
+  summary { font-size: 16px }
+  footer { flex-wrap: wrap; gap: 18px }
+  footer .brand { width: 100% }
+}
+@media (max-width: 385px) {
+  .pill, .pill.glass { padding: 0 12px; font-size: 13px }
+  .arrow { display: none }
+  #language { padding: 0 4px }
+}
+@media (forced-colors: active) { h1 { color: CanvasText } }
+@media (prefers-reduced-motion: reduce) {
+  :root { scroll-behavior: auto }
+  * { animation: none !important; transition: none !important }
+}

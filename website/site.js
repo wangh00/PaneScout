@@ -1,0 +1,144 @@
+const root = document.documentElement;
+const theme = document.querySelector("#theme");
+const toggle = document.querySelector("#toggle");
+const navigation = document.querySelector("nav");
+const screenImage = document.querySelector("#screen");
+const tabs = document.querySelectorAll("[data-shot]");
+const descriptions = document.querySelectorAll(".descriptions p");
+const dialog = document.querySelector("dialog");
+const search = document.querySelector("input");
+const examples = document.querySelectorAll(".examples button");
+const results = document.querySelector(".sample ul");
+const motion = matchMedia("(prefers-reduced-motion: reduce)");
+
+function setDark(dark) {
+  root.classList.toggle("dark", dark);
+  theme.querySelector("use").setAttribute("href", dark ? "#sun" : "#moon");
+}
+const savedTheme = localStorage.getItem("panescout.theme");
+setDark(savedTheme ? savedTheme === "dark" : matchMedia("(prefers-color-scheme: dark)").matches);
+theme.onclick = () => {
+  const dark = !root.classList.contains("dark");
+  setDark(dark);
+  localStorage.setItem("panescout.theme", dark ? "dark" : "light");
+};
+
+function openMenu(open) {
+  navigation.classList.toggle("open", open);
+  toggle.setAttribute("aria-expanded", String(open));
+  toggle.querySelector("use").setAttribute("href", open ? "#close" : "#menu");
+}
+toggle.onclick = () => openMenu(!navigation.classList.contains("open"));
+document.addEventListener("click", event => {
+  if (!toggle.contains(event.target) && navigation.classList.contains("open")) openMenu(false);
+});
+document.addEventListener("keydown", event => {
+  if (event.key === "Escape" && navigation.classList.contains("open")) {
+    openMenu(false);
+    toggle.focus();
+  }
+});
+
+tabs.forEach((tab, index) => {
+  tab.onclick = () => {
+    if (tab.getAttribute("aria-pressed") === "true") return;
+    tabs.forEach((item, i) => {
+      item.setAttribute("aria-pressed", String(index === i));
+      descriptions[i].hidden = index !== i;
+    });
+    screenImage.src = tab.dataset.shot + ".png";
+    screenImage.alt = tab.textContent;
+  };
+});
+screenImage.onload = () => {
+  if (!motion.matches) screenImage.animate([{ opacity: .6 }, { opacity: 1 }], { duration: 240 });
+};
+document.querySelector(".frame").onclick = () => {
+  const image = dialog.querySelector("img");
+  image.src = screenImage.src;
+  image.alt = screenImage.alt;
+  dialog.showModal();
+  dialog.querySelector("div").scrollTo(0, 0);
+};
+dialog.onclick = event => {
+  if (event.target === dialog || event.target.closest("button")) dialog.close();
+};
+
+const files = [
+  { zh: "项目合同.pdf", initials: "xmht", en: "Launch plan.pdf" },
+  { zh: "项目合同草稿.docx", initials: "xmhtcg", en: "Launch plan draft.docx" },
+  { zh: "品牌手册.pdf", initials: "ppsc", en: "Brand guide.pdf" },
+  { zh: "年度预算.xlsx", initials: "ndys", en: "Annual budget.xlsx" },
+];
+
+function filterFiles() {
+  const english = root.lang === "en";
+  const terms = search.value.trim().toLowerCase().split(/\s+/);
+  results.replaceChildren();
+  for (const file of files) {
+    const name = english ? file.en : file.zh;
+    const extension = name.split(".").pop();
+    const matches = terms.every(term => {
+      if (term.startsWith("ext:")) return term.slice(4).split(",").includes(extension);
+      const exclude = term.startsWith("!");
+      const keyword = exclude ? term.slice(1) : term;
+      const found = name.toLowerCase().includes(keyword) || (!english && file.initials.includes(keyword));
+      return exclude ? !found : found;
+    });
+    if (!matches) continue;
+    const row = document.createElement("li");
+    row.dataset.type = extension.toUpperCase();
+    row.textContent = name;
+    results.append(row);
+  }
+  if (!results.childElementCount) {
+    const row = document.createElement("li");
+    row.textContent = english ? "No matching sample files" : "没有匹配的示例文件";
+    results.append(row);
+  }
+}
+let typing;
+search.oninput = () => {
+  clearInterval(typing);
+  filterFiles();
+};
+examples.forEach(button => {
+  button.onclick = () => {
+    clearInterval(typing);
+    const query = button.textContent;
+    search.value = "";
+    if (motion.matches) {
+      search.value = query;
+      filterFiles();
+      return;
+    }
+    typing = setInterval(() => {
+      search.value = query.slice(0, search.value.length + 1);
+      filterFiles();
+      if (search.value === query) clearInterval(typing);
+    }, 85);
+  };
+});
+
+function setLanguage(english) {
+  root.lang = english ? "en" : "zh-CN";
+  for (const node of document.querySelectorAll("[data-en]")) {
+    node.dataset.zh ??= node.textContent;
+    node.textContent = english ? node.dataset.en : node.dataset.zh;
+  }
+  for (const node of document.querySelectorAll("[data-label]")) {
+    node.dataset.zhLabel ??= node.getAttribute("aria-label");
+    node.setAttribute("aria-label", english ? node.dataset.label : node.dataset.zhLabel);
+  }
+  screenImage.alt = document.querySelector('[aria-pressed="true"]').textContent;
+  search.placeholder = search.getAttribute("aria-label");
+  clearInterval(typing);
+  search.value = "";
+  filterFiles();
+}
+const language = localStorage.getItem("panescout.lang") ?? navigator.language;
+setLanguage(!language.toLowerCase().startsWith("zh"));
+document.querySelector("#language").onclick = () => {
+  setLanguage(root.lang !== "en");
+  localStorage.setItem("panescout.lang", root.lang);
+};

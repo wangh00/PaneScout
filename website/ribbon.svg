@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 1100" fill="none" preserveAspectRatio="none">
+  <defs>
+    <linearGradient id="left" x1="70" y1="680" x2="292" y2="282" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#c4d9ff" stop-opacity="0"/>
+      <stop offset=".33" stop-color="#c3ccff" stop-opacity=".5"/>
+      <stop offset=".61" stop-color="#a0bbf7" stop-opacity=".74"/>
+      <stop offset=".77" stop-color="#bcd6ff"/>
+      <stop offset=".89" stop-color="#e1efff"/>
+      <stop offset="1" stop-color="white"/>
+    </linearGradient>
+    <linearGradient id="right" x1="1320" y1="330" x2="1560" y2="615" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#fbfcff"/>
+      <stop offset=".16" stop-color="#e2ecff"/>
+      <stop offset=".36" stop-color="#b7c9ff"/>
+      <stop offset=".61" stop-color="#c6bcff" stop-opacity=".79"/>
+      <stop offset="1" stop-color="#dedfff" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="fold" x1="1520" y1="200" x2="1630" y2="293" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#9faef6" stop-opacity="0"/>
+      <stop offset=".55" stop-color="#b3bbff" stop-opacity=".52"/>
+      <stop offset=".92" stop-color="#efecff"/>
+      <stop offset="1" stop-color="white"/>
+    </linearGradient>
+    <linearGradient id="edge">
+      <stop stop-color="#fff"/>
+      <stop offset=".32" stop-color="#fdf6ff"/>
+      <stop offset=".52" stop-color="#afbdef"/>
+      <stop offset=".88" stop-color="#e0e8ff"/>
+      <stop offset="1" stop-color="white"/>
+    </linearGradient>
+    <filter id="soft" x="-40%" y="-40%" width="180%" height="180%"><feGaussianBlur stdDeviation="25"/></filter>
+    <filter id="glow" x="-40%" y="-40%" width="180%" height="180%"><feGaussianBlur stdDeviation="6"/></filter>
+    <path id="arc" d="M-140 88C120 143 110 416 504 470S1330 374 1740 15"/>
+    <path id="wave" d="M-100 746C344 349 746 664 1165 461S1484 74 1730 4"/>
+  </defs>
+  <path d="M1065 514C1450 366 1460-90 1760-68L1810 349Z" fill="url(#fold)" opacity=".76"/>
+  <use href="#arc" stroke="#99bbf5" stroke-width="44" filter="url(#soft)" opacity=".46"/>
+  <path d="M-140 88C120 143 110 416 504 470S1330 374 1740 15V950H-140Z" fill="url(#left)"/>
+  <use href="#arc" stroke="#fff" stroke-width="12" filter="url(#glow)"/>
+  <use href="#arc" stroke="url(#edge)" stroke-width="2.5"/>
+  <path d="M-92 149C114 184 155 475 552 488S1314 392 1730 65" stroke="white" stroke-opacity=".65" stroke-width="1.4"/>
+  <path d="M-83 84C111 160 150 438 599 472S1426 263 1730 38" stroke="white" stroke-opacity=".82"/>
+  <use href="#wave" stroke="#9ca9ef" stroke-width="72" filter="url(#soft)" opacity=".48"/>
+  <path d="M-100 746C344 349 746 664 1165 461S1484 74 1730 4V990H-100Z" fill="url(#right)"/>
+  <use href="#wave" stroke="white" stroke-width="16" filter="url(#glow)"/>
+  <use href="#wave" stroke="#fff" stroke-width="2.5"/>
+  <path d="M-40 704C334 389 774 647 1165 470S1494 91 1730 11" stroke="white" stroke-opacity=".79"/>
+  <path d="M-103 768C376 343 712 797 1231 461S1537 139 1730 33" stroke="#f9faff" stroke-width="2" stroke-opacity=".7"/>
+  <path d="M-86 313C171 332 234 672 824 638S1429 282 1700 228" stroke="#f2faff" stroke-width="70" filter="url(#soft)"/>
+  <path d="M-86 313C171 332 234 672 824 638S1429 282 1700 228" stroke="white" stroke-width="2"/>
+</svg>
