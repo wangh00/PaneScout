@@ -247,6 +247,11 @@ void Window::frostBackdrop(HDC dc,RECT area) {
 
 void Window::glass(HDC dc,RECT rect,Material style,float opacity) {
     if (IsRectEmpty(&rect) || opacity<=0) return;
+    if (surface && style!=Material::Panel && style!=Material::Frame) {
+        const int margin=px(6);
+        if (rect.right+margin<=bounds.left || rect.left-margin>=bounds.right ||
+            rect.bottom+margin<=bounds.top || rect.top-margin>=bounds.bottom) return;
+    }
     const bool focus=style==Material::Focus;
     const bool hoverLayer=style==Material::Hover;
     const bool dark=style==Material::Primary;
@@ -339,7 +344,7 @@ void Window::glass(HDC dc,RECT rect,Material style,float opacity) {
         for (int x=region.left;x<region.right;++x) {
             const float dx=x+.5f-cx;
             const float vx=dx-std::clamp(dx,-half,half);
-            const float distance=std::sqrt(vx*vx+vy*vy);
+            const float distance=vx==0.f?std::abs(vy):std::sqrt(vx*vx+vy*vy);
             const float depth=radius-distance;
             if (depth<=-margin) continue;
             const auto original=samples[(y-region.top)*span+x-region.left];
@@ -357,6 +362,15 @@ void Window::glass(HDC dc,RECT rect,Material style,float opacity) {
             const int sy=std::clamp(int(y+.5f-ny*shift),int(region.top),int(region.bottom)-1);
             const auto sample=samples[(sy-region.top)*span+sx-region.left];
             const float light=std::max(0.f,1-((x-pointer.x)*float(x-pointer.x)+(y-pointer.y)*float(y-pointer.y))/(reach*reach));
+            // 远离边缘时折射高光为零，像素完全覆盖背景。
+            if (depth>=thickness && depth>=1.85f) {
+                const float exposure=1+(card?0.f:.065f*light);
+                const auto body=[&](BYTE source) {
+                    return BYTE(std::min(255.f,(source+(target-source)*tint)*exposure));
+                };
+                output[x]={body(sample.rgbBlue),body(sample.rgbGreen),body(sample.rgbRed),255};
+                continue;
+            }
             const float edge=std::clamp((1.85f-depth)*.82f,0.f,1.f);
             const float diagonal=nx*.5f+ny*.86f;
             const float bevel=bend*bend;

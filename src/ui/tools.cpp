@@ -489,16 +489,7 @@ void Window::toolCommand(Command action,int index) {
         if (compare) focus(int(right));
         return navigate(path.parent_path(),false,path);
     }
-    if (action==RenameTagged) {
-        Changes changes;
-        editing=true;
-        const bool accepted=editNames(hwnd,paths,changes);
-        editing=false;
-        if (!accepted || !applyNames(hwnd,changes,false)) return;
-        updateTagPaths(changes,false);
-        recordEdit({Rename,std::move(changes)});
-        return;
-    }
+    if (action==RenameTagged) return renameSelection(paths);
     if (action==CopyTagged || action==MoveTagged) {
         const auto target=chooseFolder(hwnd,action==MoveTagged?tr(Text::MoveSelected):tr(Text::CopySelected));
         if (target.empty()) return;

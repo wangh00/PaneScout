@@ -38,6 +38,7 @@ struct FolderIndex {
     Path path;
     Bytes id = 0;
     bool hidden = false;
+    uint32_t nameMask = 0;
     vector<IndexedName> items;
     vector<wchar_t> names;
     size_t pathKey = std::hash<wstring>{}(lower(path.wstring()));

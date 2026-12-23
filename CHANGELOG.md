@@ -1,5 +1,29 @@
 # Changelog
 
+## v0.9.3
+
+**[Download / 下载 PaneScout.exe · Windows x64](https://github.com/wangh00/PaneScout/releases/download/v0.9.3/PaneScout.exe)** · [Website / 官网](https://panescout.whyyzs.de/)
+
+### English
+
+- **Keep browsing when a shell extension stalls.** PaneScout loads Windows context menu extensions in a separate process. An eight-second timeout applies while loading the menu, so it won’t interrupt an open menu or a file operation. Press Shift+F10 to open the Windows menu directly.
+- **Use your preferred archive tool.** Right-click files or folders to find detected installations of WinRAR, 7-Zip and Bandizip alongside Compress to ZIP. Open the tool’s options or create an archive directly. Quick compression picks a numbered name when the target already exists.
+- **Search large indexes faster.** PaneScout skips folders that cannot contain a match and avoids sorting results that are already in order. Existing indexes work without a rebuild.
+- **Reduce work while browsing.** Icon and thumbnail caches now evict the least recently used entry without scanning the entire cache. Glass effects skip unnecessary drawing. Rapid view changes are saved together, including the last change before you close the window.
+- **Smaller portable download.** This release keeps the single EXE and prioritizes speed in search, folder scanning and rendering code.
+
+**Upgrading** — In v0.9.0 or v0.9.2, open Settings → Software update. On earlier versions, close PaneScout and replace the EXE in its original folder. Keep any existing `Data` folder for the first launch.
+
+### 中文说明
+
+- **修复 Windows 右键扩展卡住主窗口的问题**。扩展由独立进程按需加载，等待超过 8 秒会停止本次加载。已经打开的菜单和正在执行的文件操作不受这个时限影响。按 Shift+F10 可直接打开 Windows 菜单。
+- **右键直接使用常用压缩软件**。选中文件或文件夹后，「压缩为 ZIP」旁会列出检测到的 WinRAR、7-Zip 和 Bandizip。支持多选、打开压缩选项和快速打包。快速压缩遇到同名文件会自动加编号。
+- **加快大索引搜索**。跳过确定不匹配的目录，已排好序的结果无需重复排序。升级后可继续使用已有索引，无需重建。
+- **减少浏览时的重复计算**。图标和缩略图缓存满时，直接淘汰最久未使用的项目。玻璃效果减少了不必要的绘制。连续切换视图、排序或调整显示列时合并保存，关闭窗口前也会保存最后一次修改。
+- **缩小便携版体积**。继续采用单个 EXE，搜索、目录扫描和界面绘制等高频操作优先保证速度。
+
+**升级方式** — v0.9.0 和 v0.9.2 可打开「设置 → 软件更新」。更早版本请关闭程序，在原目录替换 EXE，首次启动时保留已有的 `Data` 文件夹。
+
 ## v0.9.2
 
 **[Download / 下载 PaneScout.exe · Windows x64](https://github.com/wangh00/PaneScout/releases/download/v0.9.2/PaneScout.exe)** · [Website / 官网](https://panescout.whyyzs.de/)

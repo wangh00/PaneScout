@@ -86,7 +86,7 @@ struct Analysis {
     std::atomic_bool cancelled=false, ready=false;
     std::atomic_size_t scanned=0, checked=0;
     vector<ToolRow> rows;
-    size_t skipped=0, differences=0, files=0;
+    size_t skipped=0, differences=0;
     Bytes total=0, capacity=0, free=0;
     wstring issue;
     std::mutex batchLock;

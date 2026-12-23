@@ -72,6 +72,7 @@ bool enumerateMft(HANDLE volume,Catalog& index,const Path& excluded,const Pulse&
         queue.pop_back();
         auto node=children.extract(folder.id);
         if (!node.empty()) {
+            folder.nameMask=node.mapped().nameMask;
             folder.items=std::move(node.mapped().items);
             folder.names=std::move(node.mapped().names);
         }

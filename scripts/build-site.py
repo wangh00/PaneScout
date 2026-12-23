@@ -22,13 +22,13 @@ else:
     (output / "update.json").unlink(missing_ok=True)
 page = (site / "index.html").read_text(encoding="utf-8")
 page = page.replace("{{version}}", escape(release["tagName"]))
-page = page.replace("{{size}}", f"{exe['size'] / 1024**2:.1f}")
+page = page.replace("{{size}}", f"{exe['size'] / 1024**2:.2f}")
 page = page.replace("{{asset_url}}", escape(exe["url"]))
 page = page.replace("{{sha256}}", exe["digest"].removeprefix("sha256:"))
 (output / "index.html").write_text(page, encoding="utf-8")
 for filename in ("style.css", "site.js", "ribbon.svg"):
     shutil.copyfile(site / filename, output / filename)
 for filename in ("dual-pane.png", "tags.png", "search.png", "preview.png", "home.png", "appearance.png",
-                 "space.png", "updates.png"):
+                 "space.png", "updates.png", "archive-zh.png", "archive-en.png"):
     shutil.copyfile(root / "docs" / "images" / filename, output / filename)
 shutil.copyfile(root / "resources" / "icons" / "PaneScout.ico", output / "PaneScout.ico")

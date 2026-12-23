@@ -1,6 +1,5 @@
 #include "watch.h"
 #include "operations/folder_sizes.h"
-#include <sstream>
 #include <unordered_set>
 
 wstring errorText(DWORD code) {
@@ -222,7 +221,9 @@ bool sortRows(vector<const Entry*>& rows, int column, bool descending, HANDLE ca
     constexpr size_t chunk = 8192;
     for (size_t begin = 0; begin < rows.size(); begin += chunk) {
         if (WaitForSingleObject(cancelled, 0) == WAIT_OBJECT_0) return false;
-        std::sort(rows.begin() + begin, rows.begin() + std::min(begin + chunk, rows.size()), compare);
+        const auto first=rows.begin()+begin;
+        const auto last=rows.begin()+std::min(begin+chunk,rows.size());
+        if (!std::is_sorted(first,last,compare)) std::sort(first,last,compare);
     }
     for (size_t width = chunk; width < rows.size(); width *= 2) {
         for (size_t begin = 0; begin + width < rows.size(); begin += 2 * width) {

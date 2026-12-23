@@ -242,7 +242,6 @@ void enumerate(Analysis& job,const Path& root,Visit visit) {
             auto path=folder/name;
             visit(path,size,flags);
             if (flags&FILE_ATTRIBUTE_DIRECTORY) stack.push_back(std::move(path));
-            if (!(flags&FILE_ATTRIBUTE_DIRECTORY)) ++job.files;
         });
         if (!error) continue;
         if (folder==root) {

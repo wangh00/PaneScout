@@ -1279,7 +1279,11 @@ LRESULT Window::message(UINT msg, WPARAM w, LPARAM l) {
     case AssociationsChanged:
         resetIcons();
         return 0;
+    case WM_QUERYENDSESSION:
+        flushViews();
+        return TRUE;
     case WM_DESTROY:
+        flushViews();
         stopMedia();
         RevokeDragDrop(hwnd);
         if (associationWatch) SHChangeNotifyDeregister(associationWatch);
@@ -1393,6 +1397,7 @@ LRESULT Window::message(UINT msg, WPARAM w, LPARAM l) {
         }
         return 0;
     case WM_ACTIVATE:
+        if (LOWORD(w)==WA_INACTIVE) flushViews();
         if (LOWORD(w)!=WA_INACTIVE && !popupMenu) loadSettings(true);
         break;
     case WM_SETFOCUS:
@@ -1669,6 +1674,8 @@ LRESULT Window::message(UINT msg, WPARAM w, LPARAM l) {
         tick();
         return 0;
     case WM_TIMER:
+        if (w==72) {pollShell();return 0;}
+        if (w==73) {flushViews();return 0;}
         if (w==70 || w==71) {
             KillTimer(hwnd,w);
             auto& p=panes[w-70];
@@ -1857,9 +1864,6 @@ LRESULT Window::message(UINT msg, WPARAM w, LPARAM l) {
     case TransferProgress: InvalidateRect(hwnd,nullptr,FALSE); return 0;
     case TransferReady: finishJob(); return 0;
     case WM_DROPFILES: drop(reinterpret_cast<HDROP>(w)); return 0;
-    case ShellActionsFinished:
-        if (--shellWorkers==0 && closing) DestroyWindow(hwnd);
-        return 0;
     case WM_CLOSE:
         if (transfer) {
             MessageBoxW(hwnd,tr(Text::Busy),L"PaneScout",MB_OK);

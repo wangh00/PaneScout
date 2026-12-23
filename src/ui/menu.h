@@ -3,6 +3,9 @@
 
 HRESULT sendToCompressedFolder(const vector<Path>& paths);
 
+int runShellMenu(HANDLE mapping,size_t length);
+HRESULT bindSelection(const vector<Path>& paths,REFGUID handler,REFIID iid,void** result);
+
 struct Popup {
     UINT id=0;
     wstring title,shortcut;

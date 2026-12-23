@@ -172,7 +172,7 @@ static INT_PTR CALLBACK renameProc(HWND dialog,UINT msg,WPARAM w,LPARAM l) {
     return TRUE;
 }
 
-bool editNames(HWND parent,const vector<Path>& paths,Changes& changes) {
+static bool editNames(HWND parent,const vector<Path>& paths,Changes& changes) {
     RenameDialog plan{changes};
     SYSTEMTIME time;
     GetLocalTime(&time);
@@ -205,6 +205,23 @@ bool editNames(HWND parent,const vector<Path>& paths,Changes& changes) {
     return result==IDOK && !changes.empty();
 }
 
+void Window::renameSelection(const vector<Path>& paths) {
+    Changes changes;
+    editing=true;
+    const bool accepted=editNames(hwnd,paths,changes);
+    editing=false;
+    if (!accepted || !applyNames(hwnd,changes,false)) return;
+    const bool browse=tool==Tool::Browse;
+    if (browse) {
+        auto& current=tab();
+        current.selection.clear();
+        current.top.clear();
+        for (const auto& row:changes) current.selection.insert(row.after.native());
+    }
+    updateTagPaths(changes,false);
+    recordEdit({Rename,std::move(changes)});
+    if (browse) start(active);
+}
 
 bool applyNames(HWND parent,Changes& changes,bool reverse) {
     vector<Path> sources,targets;

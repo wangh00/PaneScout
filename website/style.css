@@ -115,7 +115,10 @@ dialog button { position: absolute; right: 0; bottom: calc(100% + 8px); border-r
 .content { width: min(84%,1040px); margin: 100px auto; display: grid; grid-template-columns: 4fr 5fr; gap: 10%; scroll-margin-top: 40px }
 h2 { font-size: clamp(34px,3.1vw,50px); letter-spacing: -.045em; line-height: 1.25; text-wrap: balance }
 .content p { line-height: 1.9; color: var(--muted); margin: 22px 0 }
-.demo { align-items: center }
+.demo, .archives { align-items: center }
+.archives > div { min-width: 0 }
+.archives img { display: block; width: 100%; height: auto; border-radius: 18px; background: linear-gradient(120deg, var(--accent), var(--lilac)) }
+:root:lang(en) .archive-zh, :root:lang(zh) .archive-en { display: none }
 .examples { display: flex; gap: 8px }
 .examples button { border: 1px solid var(--line); border-radius: 9px; font-size: 14px; padding: 4px 12px }
 .sample { padding: 20px; border: 1px solid var(--line); border-radius: 24px; background: var(--panel); box-shadow: 0 20px 60px -16px #5376ab36 }

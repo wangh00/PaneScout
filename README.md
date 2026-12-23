@@ -85,7 +85,9 @@ Use **Ctrl+Shift+F** to combine fields. Choose the last 1, 7 or 30 days, or ente
 - **Keep your place.** Open a folder from indexed search and press **Alt+Left** to return to the same query, selection and scroll position. Middle-click a folder to open it in a new tab instead.
 - **Control transfers.** Drag to a folder, tab or pinned location. Open **Tasks** to pause, resume or cancel a copy or move.
 - **Inspect disk usage.** One scan shows folder sizes, the 200 largest files, file types and items to review. Switch views without rescanning. Select the skipped count to see paths and reasons or retry unreadable folders. Totals cover measured logical sizes and count hard links once per path.
-- **Pack and extract.** Create ZIP archives from the context menu. On systems without `tar.exe`, Windows handles naming and progress through **Send to → Compressed (zipped) folder**. Extraction of ZIP, 7z, RAR, TAR, TAR.GZ and TGZ depends on Windows archive components and the archive itself. Use **Shift+F10** for installed shell extensions.
+- **Create archives.** Right-click one or more files or folders and choose **Compress to ZIP**. When PaneScout detects WinRAR, 7-Zip or Bandizip, its submenu offers the app’s compression options and quick archive commands. Quick compression adds a number if the filename is taken. On systems without `tar.exe`, Windows handles naming and progress through **Send to → Compressed (zipped) folder**.
+- **Extract archives.** Support for ZIP, 7z, RAR, TAR, TAR.GZ and TGZ depends on the Windows archive components and the archive itself.
+- **Windows context menu.** Press **Shift+F10** to use installed shell extensions. PaneScout loads them in a separate process and limits menu loading to eight seconds. The timeout does not apply to file operations.
 
 | Folder view | Image preview |
 | --- | --- |

@@ -1,6 +1,7 @@
 #include "glass.h"
 #include <wrl/client.h>
 #include <chrono>
+#include <list>
 
 using Microsoft::WRL::ComPtr;
 
@@ -115,7 +116,7 @@ struct Tile {
     FILETIME modified{};
     int side=0;
     DWORD attributes=0;
-    ULONGLONG use=0;
+    std::list<Tile*>::iterator position;
     HBITMAP image{};
     std::atomic_bool ready=false;
     ~Tile() { if (image) DeleteObject(image); }
@@ -127,7 +128,7 @@ struct GridCache {
     std::deque<std::weak_ptr<Tile>> pending;
     bool busy=false;
     size_t bytes=0;
-    ULONGLONG clock=0;
+    std::list<Tile*> recent;
 
     void enqueue(HWND hwnd,const std::shared_ptr<Tile>& tile,std::weak_ptr<GridCache> owner) {
         std::lock_guard guard(lock);
@@ -205,23 +206,26 @@ LRESULT Window::drawGrid(Pane& p,NMLVCUSTOMDRAW& drawing) {
     if (!p.scrolling && (!tile || tile->side<side || CompareFileTime(&tile->modified,&entry.modified))) {
         if (tile) {
             cache.bytes-=4*tile->side*tile->side;
+            cache.recent.erase(tile->position);
             cache.entries.erase(found);
         }
         while (cache.entries.size()>=1024 || cache.bytes+4*side*side>16*1024*1024) {
-            auto oldest=std::ranges::min_element(cache.entries,{},[](const auto& pair){return pair.second->use;});
-            cache.bytes-=4*oldest->second->side*oldest->second->side;
-            cache.entries.erase(oldest);
+            const auto oldest=cache.recent.back();
+            cache.bytes-=4*oldest->side*oldest->side;
+            cache.recent.pop_back();
+            cache.entries.erase(oldest->path);
         }
         tile=std::make_shared<Tile>();
         tile->path=path;
         tile->side=side;
         tile->attributes=entry.attributes;
         tile->modified=entry.modified;
+        tile->position=cache.recent.insert(cache.recent.begin(),tile.get());
         cache.entries.emplace(path,tile);
         cache.bytes+=4*side*side;
         cache.enqueue(hwnd,tile,thumbnails);
     }
-    if (tile) tile->use=++cache.clock;
+    if (tile) cache.recent.splice(cache.recent.begin(),cache.recent,tile->position);
     const int cy=top+p.gridSide/2+px(4);
     if (tile && tile->ready && tile->image) {
         BITMAP bitmap{};

@@ -1,33 +1,41 @@
 cmake_minimum_required(VERSION 3.24)
-project(PaneScout VERSION 0.9.2 LANGUAGES CXX RC)
+project(PaneScout VERSION 0.9.3 LANGUAGES CXX RC)
 include(resources/locales/catalog.cmake)
-add_executable(PaneScout WIN32
-    src/app/language.cpp
-    src/app/main.cpp
-    src/app/update.cpp
-    src/app/workspace.cpp
+set(speed_sources
     src/ui/window.cpp
-    src/ui/icons.cpp
-    src/ui/drag.cpp
-    src/ui/navigation.cpp
-    src/ui/views.cpp
-    src/ui/computer.cpp
-    src/ui/commands.cpp
-    src/ui/menu.cpp
-    src/ui/search.cpp
-    src/ui/tools.cpp
-    src/ui/space.cpp
     src/ui/glass.cpp
+    src/ui/computer.cpp
+    src/ui/icons.cpp
+    src/ui/views.cpp
     src/operations/analysis.cpp
     src/operations/folder_sizes.cpp
     src/filesystem/directory.cpp
     src/search/query.cpp
     src/search/index.cpp
     src/search/ntfs.cpp
+)
+set(compact_sources
+    src/app/language.cpp
+    src/app/main.cpp
+    src/app/update.cpp
+    src/app/workspace.cpp
+    src/ui/drag.cpp
+    src/ui/navigation.cpp
+    src/ui/commands.cpp
+    src/ui/menu.cpp
+    src/ui/shell_menu.cpp
+    src/ui/search.cpp
+    src/ui/tools.cpp
+    src/ui/space.cpp
+    src/operations/archivers.cpp
     src/operations/transfer.cpp
     src/operations/archive.cpp
     src/operations/rename.cpp
     src/preview/preview.cpp
+)
+add_executable(PaneScout WIN32
+    ${speed_sources}
+    ${compact_sources}
     resources/app.rc
     resources/app.manifest
 )
@@ -44,6 +52,12 @@ target_compile_definitions(PaneScout PRIVATE
     "$<$<COMPILE_LANGUAGE:RC>:PANE_VERSION_PATCH=${PROJECT_VERSION_PATCH}>"
 )
 target_compile_options(PaneScout PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:/utf-8;/W4;/permissive-;/EHsc;/Zc:__cplusplus>")
+if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
+    string(REPLACE "/O2" "" CMAKE_CXX_FLAGS_RELEASE "${CMAKE_CXX_FLAGS_RELEASE}")
+    set_property(SOURCE ${speed_sources} APPEND PROPERTY COMPILE_OPTIONS "$<$<CONFIG:Release>:/O2>")
+    set_property(SOURCE ${compact_sources} APPEND PROPERTY COMPILE_OPTIONS "$<$<CONFIG:Release>:/O1;/GL>")
+    target_link_options(PaneScout PRIVATE "$<$<CONFIG:Release>:/LTCG>")
+endif()
 set_property(TARGET PaneScout PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 target_link_libraries(PaneScout PRIVATE comctl32 shell32 shlwapi ole32 uuid uxtheme windowscodecs runtimeobject gdiplus dwmapi winhttp bcrypt crypt32)
 install(TARGETS PaneScout RUNTIME DESTINATION .)

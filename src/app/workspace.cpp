@@ -105,13 +105,12 @@ JsonObject readConfig(const Path& file) {
     return JsonObject::Parse(winrt::to_hstring(bytes));
 }
 
-void mergeItem(JsonObject& latest,const JsonObject& changes,std::wstring_view key,const wstring& name) {
+void mergeItem(JsonObject& latest,const JsonArray& source,std::wstring_view key,const wstring& name) {
     const auto target=latest.GetNamedArray(key);
     const auto matches=[&](const auto& item) {
         if (key==L"pins") return item.GetString()==name;
         return item.GetObject().GetNamedString(L"name")==name;
     };
-    const auto source=changes.GetNamedArray(key);
     const auto updated=std::find_if(source.begin(),source.end(),matches);
     for (uint32_t i=0;i<target.Size();++i) {
         if (!matches(target.GetAt(i))) continue;
@@ -210,79 +209,93 @@ void Window::loadSettings(bool listsOnly) {
 
 void Window::saveView() {
     if (tab().searching()) return;
-    views[tab().path]=tab();
-    saveSettings(L"views",tab().path.native());
+    const auto& current=tab();
+    views[current.path]=current;
+    pendingViews[current.path]=current;
+    if (!SetTimer(hwnd,73,300,nullptr)) flushViews();
+}
+
+void Window::flushViews() {
+    if (!pendingViews.empty()) saveSettings(L"views");
 }
 
 void Window::saveSettings(std::wstring_view key,const wstring& name) {
+    KillTimer(hwnd,73);
     if (!configError.empty()) return;
-    JsonObject config;
-    config.SetNamedValue(L"language",JsonValue::CreateStringValue(languageCodes[int(preference())]));
-    config.SetNamedValue(L"folderSizes",JsonValue::CreateNumberValue(int(sizeMode)));
-    config.SetNamedValue(L"sizeHdd",JsonValue::CreateBooleanValue(sizeHdd));
-    config.SetNamedValue(L"sizeNetwork",JsonValue::CreateBooleanValue(sizeNetwork));
-    config.SetNamedValue(L"hidden",JsonValue::CreateBooleanValue(hidden));
-    config.SetNamedValue(L"extensions",JsonValue::CreateBooleanValue(extensions));
-    config.SetNamedValue(L"compact",JsonValue::CreateBooleanValue(compact));
-    JsonObject style;
-    JsonArray values;
-    for (const int value:transparency) values.Append(JsonValue::CreateNumberValue(value));
-    style.SetNamedValue(L"transparency",values);
-    style.SetNamedValue(L"wallpaper",JsonValue::CreateStringValue(wallpaperFile.c_str()));
-    config.SetNamedValue(L"appearance",style);
-    if (key==L"views") {
-        JsonObject folders;
-        folders.SetNamedValue(name,writeView(tab()));
-        config.SetNamedValue(key,folders);
-    }
-    if (key==L"tags") {
-        JsonObject colors;
-        for (const auto& [path,mask]:tags) colors.SetNamedValue(path.c_str(),JsonValue::CreateNumberValue(mask));
-        config.SetNamedValue(L"tags",colors);
-    }
-    JsonArray favorites;
-    for (const auto& path:pins) favorites.Append(JsonValue::CreateStringValue(path.c_str()));
-    config.SetNamedValue(L"pins",favorites);
-    JsonArray list;
-    for (const auto& space:spaces) {
-        list.Append(writeSpace(space));
-    }
-    config.SetNamedValue(L"workspaces",list);
     const auto file=data/L"settings.json";
     const auto write=[&] {
-        const auto mutex=CreateMutexW(nullptr,FALSE,L"Local\\PaneScout.Settings");
-        const auto close=[](HANDLE handle){CloseHandle(handle);};
-        const std::unique_ptr<void,decltype(close)> handle(mutex,close);
-        const auto wait=WaitForSingleObject(mutex,2000);
+        winrt::handle mutex(CreateMutexW(nullptr,FALSE,L"Local\\PaneScout.Settings"));
+        const auto wait=WaitForSingleObject(mutex.get(),2000);
         if (wait!=WAIT_OBJECT_0 && wait!=WAIT_ABANDONED) return false;
         const auto unlock=[](HANDLE handle){ReleaseMutex(handle);};
-        const std::unique_ptr<void,decltype(unlock)> owner(mutex,unlock);
+        const std::unique_ptr<void,decltype(unlock)> owner(mutex.get(),unlock);
         CreateDirectoryW(data.c_str(),nullptr);
+        WIN32_FILE_ATTRIBUTE_DATA info{};
+        const bool changed=GetFileAttributesExW(file.c_str(),GetFileExInfoStandard,&info) &&
+            CompareFileTime(&settingsModified,&info.ftLastWriteTime)!=0;
         try {
-            auto latest=readConfig(file);
-            if (latest) {
-                const bool listKey=(key==L"pins" && !name.empty()) || key==L"workspaces";
-                if (listKey) mergeItem(latest,config,key,name);
-                if (key==L"views") {
-                    auto folders=latest.GetNamedObject(key,JsonObject());
-                    folders.SetNamedValue(name,writeView(tab()));
-                    latest.SetNamedValue(key,folders);
-                }
-                if (!listKey && key!=L"views") latest.SetNamedValue(key,config.GetNamedValue(key));
-                readLists(latest,*this);
-                config=std::move(latest);
+            auto config=readConfig(file);
+            const bool fresh=!config;
+            if (fresh) config=JsonObject();
+            if (fresh || key==L"language")
+                config.SetNamedValue(L"language",JsonValue::CreateStringValue(languageCodes[int(preference())]));
+            if (fresh || key==L"folderSizes")
+                config.SetNamedValue(L"folderSizes",JsonValue::CreateNumberValue(int(sizeMode)));
+            const auto flag=[&](std::wstring_view field,bool value) {
+                if (fresh || key==field) config.SetNamedValue(field,JsonValue::CreateBooleanValue(value));
+            };
+            flag(L"sizeHdd",sizeHdd);
+            flag(L"sizeNetwork",sizeNetwork);
+            flag(L"hidden",hidden);
+            flag(L"extensions",extensions);
+            flag(L"compact",compact);
+            if (fresh || key==L"appearance") {
+                JsonObject style;
+                JsonArray values;
+                for (const int value:transparency) values.Append(JsonValue::CreateNumberValue(value));
+                style.SetNamedValue(L"transparency",values);
+                style.SetNamedValue(L"wallpaper",JsonValue::CreateStringValue(wallpaperFile.c_str()));
+                config.SetNamedValue(L"appearance",style);
             }
+            if (!pendingViews.empty()) {
+                auto folders=config.GetNamedObject(L"views",JsonObject());
+                for (const auto& [path,view]:pendingViews) folders.SetNamedValue(path.c_str(),writeView(view));
+                config.SetNamedValue(L"views",folders);
+            }
+            if (fresh || key==L"tags") {
+                JsonObject colors;
+                for (const auto& [path,mask]:tags) colors.SetNamedValue(path.c_str(),JsonValue::CreateNumberValue(mask));
+                config.SetNamedValue(L"tags",colors);
+            }
+            if (fresh || key==L"pins") {
+                JsonArray favorites;
+                for (const auto& path:pins) favorites.Append(JsonValue::CreateStringValue(path.c_str()));
+                if (fresh || name.empty()) config.SetNamedValue(L"pins",favorites);
+                if (!fresh && !name.empty()) mergeItem(config,favorites,key,name);
+            }
+            if (fresh || key==L"workspaces") {
+                JsonArray list;
+                for (const auto& space:spaces) list.Append(writeSpace(space));
+                if (fresh) config.SetNamedValue(L"workspaces",list);
+                if (!fresh) mergeItem(config,list,key,name);
+            }
+            if (changed) readLists(config,*this);
+            const auto tmp=data/L"settings.tmp";
+            std::ofstream output(tmp,std::ios::binary);
+            output<<winrt::to_string(config.Stringify());
+            output.close();
+            if (!output || !MoveFileExW(tmp.c_str(),file.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH))
+                return false;
+            if (!changed && GetFileAttributesExW(file.c_str(),GetFileExInfoStandard,&info))
+                settingsModified=info.ftLastWriteTime;
+            pendingViews.clear();
+            return true;
         } catch (const winrt::hresult_error&) {
             return false;
         }
-        const auto tmp=data/L"settings.tmp";
-        std::ofstream output(tmp,std::ios::binary);
-        output<<winrt::to_string(config.Stringify());
-        output.close();
-        return output && MoveFileExW(tmp.c_str(),file.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH);
     };
     if (!write()) showError(hwnd,tr(Text::SettingsWrite)+data.wstring());
-    InvalidateRect(hwnd,nullptr,FALSE);
+    if (key!=L"views") InvalidateRect(hwnd,nullptr,FALSE);
 }
 
 Workspace Window::captureSpace() const {

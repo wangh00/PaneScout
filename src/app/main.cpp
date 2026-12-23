@@ -1,4 +1,5 @@
 #include "ui/glass.h"
+#include "ui/menu.h"
 #include "update.h"
 #include "ids.h"
 #include <objidl.h>
@@ -110,6 +111,19 @@ LRESULT CALLBACK windowProcedure(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
 
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     OleInitialize(nullptr);
+    int argc;
+    const auto args=CommandLineToArgvW(GetCommandLineW(),&argc);
+    const wstring arg=argc>1?args[1]:L"";
+    if (argc==4 && arg==L"--shell-menu") {
+        const auto mapping=reinterpret_cast<HANDLE>(_wcstoui64(args[2],nullptr,10));
+        const auto length=_wcstoui64(args[3],nullptr,10);
+        LocalFree(args);
+        const auto result=runShellMenu(mapping,length);
+        OleUninitialize();
+        return result;
+    }
+    const DWORD pid=argc==3?wcstoul(args[2],nullptr,10):0;
+    LocalFree(args);
     const auto profile=knownFolder(FOLDERID_Profile);
     if (profile.empty()) {
         showError(nullptr,tr(Text::ProfileUnavailable));
@@ -117,11 +131,6 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         return 1;
     }
     Window::initializeData(profile);
-    int argc;
-    const auto args=CommandLineToArgvW(GetCommandLineW(),&argc);
-    const wstring arg=argc>1?args[1]:L"";
-    const DWORD pid=argc==3?wcstoul(args[2],nullptr,10):0;
-    LocalFree(args);
     if (pid && (arg==L"--update-restart" || arg==L"--update-exit")) {
         const auto code=applyUpdate(pid,arg==L"--update-restart");
         OleUninitialize();

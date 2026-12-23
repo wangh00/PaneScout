@@ -1,4 +1,4 @@
-#include "menu.h"
+#include "shell_menu.h"
 #include "glass.h"
 #include <windowsx.h>
 #include <objidl.h>
@@ -7,9 +7,7 @@
 #include <list>
 #include <wrl/client.h>
 
-namespace {
 constexpr UINT_PTR menuTimer=32;
-constexpr int actionCount=3;
 using Microsoft::WRL::ComPtr;
 
 HRESULT bindSelection(const vector<Path>& paths,REFGUID handler,REFIID iid,void** result) {
@@ -27,116 +25,7 @@ HRESULT bindSelection(const vector<Path>& paths,REFGUID handler,REFIID iid,void*
     return items->BindToHandler(nullptr,handler,iid,result);
 }
 
-void invokeCommand(HWND owner,IContextMenu* context,UINT choice,const Path& directory,POINT point,DWORD modifiers) {
-    CMINVOKECOMMANDINFOEX invoke{sizeof(invoke)};
-    invoke.fMask=CMIC_MASK_UNICODE|CMIC_MASK_PTINVOKE|modifiers;
-    invoke.hwnd=owner;
-    invoke.lpVerb=MAKEINTRESOURCEA(choice-1);
-    invoke.lpVerbW=MAKEINTRESOURCEW(choice-1);
-    invoke.lpDirectoryW=directory.c_str();
-    invoke.nShow=SW_SHOWNORMAL;
-    invoke.ptInvoke=point;
-    const auto hr=context->InvokeCommand(reinterpret_cast<CMINVOKECOMMANDINFO*>(&invoke));
-    if (FAILED(hr) && hr!=HRESULT_FROM_WIN32(ERROR_CANCELLED)) showError(owner,errorText(hr));
-}
-
-struct ShellActions {
-    HANDLE done=CreateEventW(nullptr,TRUE,FALSE,nullptr);
-    enum class Stage { Waiting, Archive, Complete };
-    std::atomic<Stage> ready=Stage::Waiting;
-    UINT choice=0;
-    DWORD modifiers=0;
-    struct Action {
-        Popup row;
-        UINT verb=0;
-    };
-    std::array<Action,actionCount> actions;
-    int filled=0;
-    ~ShellActions() { CloseHandle(done); }
-
-    void read(HWND owner,const vector<Path>& paths,POINT point) {
-        const bool archive=paths.size()==1 && canExtract(paths.front());
-        if (archive) {
-            actions[filled++]={{Extract,tr(Text::ExtractHere),L"",L"\uE8B7"}};
-            actions[filled++]={{ExtractTo,tr(Text::ExtractTo),L"",L"\uE8E5"}};
-            ready=Stage::Archive;
-            PostMessageW(owner,ShellActionsReady,0,0);
-        }
-        ComPtr<IContextMenu> context;
-        const auto native=CreatePopupMenu();
-        if (native && SUCCEEDED(bindSelection(paths,BHID_SFUIObject,IID_PPV_ARGS(&context))) &&
-            SUCCEEDED(context->QueryContextMenu(native,0,1,0x7fff,CMF_NORMAL))) {
-            struct Candidate { int priority; Action action; };
-            vector<Candidate> candidates;
-            const int count=GetMenuItemCount(native);
-            for (int i=0;i<count;++i) {
-                WCHAR text[512]{},verb[256]{};
-                MENUITEMINFOW item{sizeof(item)};
-                item.fMask=MIIM_ID|MIIM_STATE|MIIM_FTYPE|MIIM_SUBMENU|MIIM_STRING|MIIM_BITMAP;
-                item.dwTypeData=text;
-                item.cch=ARRAYSIZE(text);
-                if (!GetMenuItemInfoW(native,i,TRUE,&item) || !text[0] || item.hSubMenu ||
-                    item.fState&(MFS_DISABLED|MFS_DEFAULT) || item.fType&(MFT_OWNERDRAW|MFT_SEPARATOR) ||
-                    !item.wID || item.wID>0x7fff || IS_INTRESOURCE(item.hbmpItem) || item.hbmpItem==HBMMENU_CALLBACK) continue;
-                if (context->GetCommandString(item.wID-1,GCS_VERBW,nullptr,reinterpret_cast<LPSTR>(verb),ARRAYSIZE(verb))!=S_OK || !verb[0]) continue;
-                const auto key=lower(verb);
-                if (key==L"open" || key==L"openas" || key==L"properties" || key==L"cut" || key==L"copy" ||
-                    key==L"paste" || key==L"delete" || key==L"rename" || key==L"runas" || key==L"link" ||
-                    key.starts_with(L"windows.")) continue;
-                int priority=5;
-                const bool extract=key.find(L"extract")!=wstring::npos;
-                if (paths.size()==1 && extract && (!archive || !key.ends_with(L"extracthere"))) continue;
-                if (extract) priority=0;
-                if (key.ends_with(L"openarchive")) priority=1;
-                if (key.find(L"notepad++")!=wstring::npos) priority=1;
-                if (key.ends_with(L"addoptions") || key.find(L"pycharm")!=wstring::npos) priority=2;
-                if (key.ends_with(L"addarchive")) priority=3;
-                wstring title=text;
-                const auto suffix=title.find(L"(&");
-                if (suffix!=wstring::npos && suffix+3<title.size() && title[suffix+3]==L')') title.erase(suffix,4);
-                for (size_t pos=0;(pos=title.find(L'&',pos))!=wstring::npos;++pos) title.erase(pos,1);
-                Popup row{ShellAction,title,L"",L"\uECAA"};
-                row.bitmap=item.hbmpItem;
-                candidates.push_back({priority,{std::move(row),item.wID}});
-            }
-            std::stable_sort(candidates.begin(),candidates.end(),[](const auto& a,const auto& b) {
-                return a.priority<b.priority;
-            });
-            for (auto& candidate:candidates) {
-                if (std::ranges::any_of(actions,[&](const Action& item){return item.row.title==candidate.action.row.title;})) continue;
-                actions[filled++]=std::move(candidate.action);
-                if (filled==actionCount) break;
-            }
-        }
-        // 扩展和菜单位图留在创建它们的 STA 中，直到用户选定命令或关闭菜单。
-        ready=Stage::Complete;
-        PostMessageW(owner,ShellActionsReady,0,0);
-        DWORD index;
-        const auto wait=CoWaitForMultipleHandles(COWAIT_DEFAULT,INFINITE,1,&done,&index);
-        if (SUCCEEDED(wait) && choice)
-            invokeCommand(owner,context.Get(),choice,paths.front().parent_path(),point,modifiers);
-        if (native) DestroyMenu(native);
-    }
-};
-
-LRESULT CALLBACK shellProcedure(HWND owner,UINT msg,WPARAM w,LPARAM l,UINT_PTR id,DWORD_PTR data) {
-    if (msg==WM_NCDESTROY) RemoveWindowSubclass(owner,shellProcedure,id);
-    const bool drawing=(msg==WM_DRAWITEM || msg==WM_MEASUREITEM) && !w;
-    if (drawing || msg==WM_INITMENUPOPUP || msg==WM_UNINITMENUPOPUP || msg==WM_MENUCHAR) {
-        auto context=reinterpret_cast<IContextMenu*>(data);
-        ComPtr<IContextMenu3> menu3;
-        ComPtr<IContextMenu2> menu2;
-        LRESULT result=0;
-        if (SUCCEEDED(context->QueryInterface(IID_PPV_ARGS(&menu3)))) {
-            if (menu3->HandleMenuMsg2(msg,w,l,&result)==S_OK) return drawing?TRUE:result;
-        }
-        if (!menu3 && msg!=WM_MENUCHAR && SUCCEEDED(context->QueryInterface(IID_PPV_ARGS(&menu2)))) {
-            if (menu2->HandleMenuMsg(msg,w,l)==S_OK) return drawing?TRUE:0;
-        }
-    }
-    return DefSubclassProc(owner,msg,w,l);
-}
-
+namespace {
 LRESULT CALLBACK layerProcedure(HWND layer,UINT msg,WPARAM w,LPARAM l,UINT_PTR id,DWORD_PTR data) {
     const auto owner=reinterpret_cast<HWND>(data);
     switch (msg) {
@@ -364,18 +253,22 @@ struct Menu {
     RECT work;
     std::list<Panel> panels,leaving;
     int result=0;
-    double expandAt=0;
+    double expandAt=0,loadAt=0;
     const Popup* pressed=nullptr;
     Path file;
     vector<LPCWSTR> folderVerbs;
-    std::shared_ptr<ShellActions> extensions;
+    std::shared_ptr<ShellSession> extensions;
+    vector<Archiver> archivers;
+    vector<Path> sources;
+    wstring stem;
+    int archiveIndex=-1,option=0;
     int firstAction=0;
     vector<ComPtr<IAssocHandler>> handlers;
     int appIndex=-1;
 
-    Menu(Window& owner,Popup popup,POINT point,Command command)
-        :window(owner),root(std::move(popup)),source(command),origin(point) {
-        if (source==More && ListView_GetSelectedCount(owner.pane().list)) loadActions();
+    Menu(Window& owner,Popup popup,POINT point,Command command,vector<Path> selection)
+        :window(owner),root(std::move(popup)),source(command),origin(point),sources(std::move(selection)) {
+        if (!sources.empty()) loadActions();
         MONITORINFO monitor{sizeof(monitor)};
         GetMonitorInfoW(MonitorFromPoint(point,MONITOR_DEFAULTTONEAREST),&monitor);
         work=monitor.rcWork;
@@ -384,19 +277,29 @@ struct Menu {
         SetTimer(window.hwnd,menuTimer,15,nullptr);
     }
 
-    ~Menu() {
-        if (extensions) SetEvent(extensions->done);
-    }
-
     void loadActions() {
-        const auto at=std::ranges::find(root.rows,UINT(ShellMenu),&Popup::id);
+        auto at=std::ranges::find(root.rows,UINT(ShellMenu),&Popup::id);
         if (at==root.rows.end()) return;
-        firstAction=int(at-root.rows.begin());
         const auto& pane=window.pane();
-        auto paths=pane.selected();
+        const auto& paths=sources;
         if (paths.size()==1) file=paths.front();
-        if (pane.visible[ListView_GetNextItem(pane.list,-1,LVNI_SELECTED)]->directory()) {
-            if (paths.size()!=1 || file==file.root_path()) return;
+        const bool folder=pane.visible[ListView_GetNextItem(pane.list,-1,LVNI_SELECTED)]->directory();
+        if (paths.size()==1 && file==file.root_path()) return;
+        stem=folder?paths.front().filename().native():paths.front().stem().native();
+        if (paths.size()>1) stem=paths.front().parent_path().filename().native();
+        if (stem.empty()) stem=Path(tr(Text::ZipName)).stem().native();
+        archivers=installedArchivers();
+        for (const auto& app:archivers) {
+            Popup group{0,app.name,L"",L"\uE7B8"};
+            group.add(ArchiveAction,tr(Text::ArchiveOptions),L"\uE713");
+            const auto prefix=tr(Text::ArchiveNamed)+stem;
+            group.add(ArchiveAction,prefix+app.extension+tr(Text::ArchiveEnd),L"\uE7B8");
+            group.add(ArchiveAction,prefix+L".zip"+tr(Text::ArchiveEnd),L"\uE7B8");
+            at=root.rows.insert(at,std::move(group))+1;
+        }
+        firstAction=int(at-root.rows.begin());
+        if (folder) {
+            if (paths.size()!=1) return;
             // 部分目录扩展在后台 STA 中等待主线程，只读取已注册的静态命令。
             for (const auto verb:{L"git_shell",L"VSCode",L"PyCharm",L"Cursor",L"git_gui",L"ZCode.OpenInZCode"}) {
                 const auto key=wstring(L"Directory\\shell\\")+verb;
@@ -416,29 +319,14 @@ struct Menu {
             return;
         }
         root.rows.insert(at,actionCount,Popup{ShellAction,L" ",L"",L"\uECAA",false,true});
-        extensions=std::make_shared<ShellActions>();
-        ++window.shellWorkers;
-        std::thread([actions=extensions,hwnd=window.hwnd,paths=std::move(paths),point=origin] {
-            const auto hr=OleInitialize(nullptr);
-            if (FAILED(hr)) {
-                actions->ready=ShellActions::Stage::Complete;
-                PostMessageW(hwnd,ShellActionsReady,0,0);
-            }
-            if (SUCCEEDED(hr)) {
-                actions->read(hwnd,paths,point);
-                OleUninitialize();
-            }
-            PostMessageW(hwnd,ShellActionsFinished,0,0);
-        }).detach();
+        loadAt=animationTime()+80;
     }
 
     void populateActions() {
-        const auto stage=extensions->ready.exchange(ShellActions::Stage::Waiting);
-        if (stage==ShellActions::Stage::Waiting) return;
+        int count=0;
+        if (extensions && !extensions->receive(root.rows.data()+firstAction,count)) return;
         auto& sheet=panels.front();
-        const int count=stage==ShellActions::Stage::Archive?2:extensions->filled;
-        for (int i=0;i<count;++i) root.rows[firstAction+i]=extensions->actions[i].row;
-        if (stage==ShellActions::Stage::Complete && count<actionCount) {
+        if ((!extensions || extensions->received==2) && count<actionCount) {
             const int step=window.px(33);
             for (int i=firstAction+count+1;i<int(sheet.offsets.size());++i)
                 sheet.offsets[i]-=step*(std::min(i,firstAction+actionCount)-firstAction-count);
@@ -495,7 +383,7 @@ struct Menu {
             handlers.push_back(std::move(handler));
         }
         if (!handlers.empty()) apps.divider();
-        for (auto& option:options) apps.rows.push_back(std::move(option));
+        for (auto& entry:options) apps.rows.push_back(std::move(entry));
     }
 
     void openFile() const {
@@ -552,11 +440,10 @@ struct Menu {
         auto& row=sheet.rows[sheet.hot];
         if (row.rows.empty()) {
             result=row.id;
-            if (source==More && result==ShellAction) {
-                extensions->choice=extensions->actions[sheet.hot-firstAction].verb;
-                if (GetKeyState(VK_SHIFT)<0) extensions->modifiers|=CMIC_MASK_SHIFT_DOWN;
-                if (GetKeyState(VK_CONTROL)<0) extensions->modifiers|=CMIC_MASK_CONTROL_DOWN;
-                result=0;
+            if (source==More && result==ShellAction) option=sheet.hot-firstAction+1;
+            if (source==More && result==ArchiveAction) {
+                archiveIndex=panels.front().hot-firstAction+int(archivers.size());
+                option=sheet.hot;
             }
             if (source==More && (result==OpenWith || result==ChooseApp || result==FolderAction)) appIndex=sheet.hot;
             dismiss(panels.begin());
@@ -577,7 +464,12 @@ struct Menu {
         for (auto& sheet:panels) {
             if (sheet.visibility<1 && sheet.frame(now)) running=true;
         }
-        if (!running && leaving.empty() && !expandAt) KillTimer(window.hwnd,menuTimer);
+        if (loadAt && !panels.empty() && now>=loadAt) {
+            loadAt=0;
+            extensions=ShellSession::start(window,origin,ShellMode::Suggestions,std::move(sources));
+            if (!extensions) populateActions();
+        }
+        if (!running && leaving.empty() && !expandAt && (!loadAt || panels.empty())) KillTimer(window.hwnd,menuTimer);
     }
 
     void mouse(UINT msg,WPARAM w,POINT point) {
@@ -673,67 +565,30 @@ void Window::dragSelection(int side) {
     }
 }
 
-void Window::shellMenu(POINT point,bool extended) {
-    const auto paths=pane().selected();
-    const auto directory=paths.empty()?tab().path:paths.front().parent_path();
-    ComPtr<IContextMenu> context;
-    HRESULT hr=S_OK;
-    if (paths.empty()) {
-        ComPtr<IShellItem> item;
-        ComPtr<IShellFolder> folder;
-        hr=SHCreateItemFromParsingName(directory.c_str(),nullptr,IID_PPV_ARGS(&item));
-        if (SUCCEEDED(hr)) hr=item->BindToHandler(nullptr,BHID_SFObject,IID_PPV_ARGS(&folder));
-        if (SUCCEEDED(hr)) hr=folder->CreateViewObject(hwnd,IID_PPV_ARGS(&context));
+void Window::pollShell() {
+    const bool pending=popupMenu && popupMenu->extensions && popupMenu->extensions->received!=2 && !popupMenu->panels.empty();
+    if (pending) popupMenu->populateActions();
+    if (!pending && !shellSession) KillTimer(hwnd,72);
+    if (!shellSession || WaitForSingleObject(shellSession->process.get(),0)!=WAIT_OBJECT_0) return;
+    const auto finished=std::move(shellSession);
+    DWORD result;
+    GetExitCodeProcess(finished->process.get(),&result);
+    if (!result) return;
+    if (result==NewWindow && finished->paths.size()==1) {
+        launch(finished->paths.front());
+        return;
     }
-    if (!paths.empty()) hr=bindSelection(paths,BHID_SFUIObject,IID_PPV_ARGS(&context));
-    if (FAILED(hr)) return showError(hwnd,tr(Text::ShellError)+errorText(hr));
-
-    const auto native=CreatePopupMenu();
-    if (!native) return showError(hwnd,errorText(GetLastError()));
-    constexpr UINT first=1;
-    UINT flags=CMF_EXPLORE;
-    if (!paths.empty()) flags|=CMF_CANRENAME|CMF_ITEMMENU;
-    if (extended) flags|=CMF_EXTENDEDVERBS;
-    hr=context->QueryContextMenu(native,0,first,0x7fff,flags);
-    if (FAILED(hr) || !GetMenuItemCount(native)) {
-        DestroyMenu(native);
-        return showError(hwnd,FAILED(hr)?errorText(hr):tr(Text::NoShellAction));
+    if (result==Rename) {
+        if (tool==Tool::Browse && pane().selected()==finished->paths) command(Rename);
+        return;
     }
-    // 资源管理器将 opennewwindow 标为 OnlyInBrowserWindow，独立宿主需自行接入。
-    constexpr UINT openWindow=0x8000;
-    if (paths.size()==1 && pane().visible[ListView_GetNextItem(pane().list,-1,LVNI_SELECTED)]->directory()) {
-        HKEY key;
-        if (RegOpenKeyExW(HKEY_CLASSES_ROOT,L"Folder\\shell\\opennewwindow",0,KEY_READ,&key)==ERROR_SUCCESS) {
-            WCHAR resource[256]{},title[256]{};
-            DWORD size=sizeof(resource);
-            if (RegGetValueW(key,nullptr,L"OnlyInBrowserWindow",RRF_RT_ANY,nullptr,nullptr,nullptr)==ERROR_SUCCESS &&
-                RegGetValueW(key,nullptr,L"MUIVerb",RRF_RT_REG_SZ,nullptr,resource,&size)==ERROR_SUCCESS &&
-                SUCCEEDED(SHLoadIndirectString(resource,title,ARRAYSIZE(title),nullptr))) {
-                InsertMenuW(native,1,MF_BYPOSITION|MF_STRING,openWindow,title);
-            }
-            RegCloseKey(key);
-        }
-    }
-    SetWindowSubclass(hwnd,shellProcedure,1,reinterpret_cast<DWORD_PTR>(context.Get()));
-    const UINT choice=TrackPopupMenuEx(native,TPM_RETURNCMD|TPM_RIGHTBUTTON,point.x,point.y,hwnd,nullptr);
-    RemoveWindowSubclass(hwnd,shellProcedure,1);
-    DestroyMenu(native);
-    if (!choice) return;
-    if (choice==openWindow) {launch(paths.front());return;}
-
-    WCHAR verb[128]{};
-    if (context->GetCommandString(choice-first,GCS_VERBW,nullptr,reinterpret_cast<LPSTR>(verb),ARRAYSIZE(verb))==S_OK &&
-        _wcsicmp(verb,L"rename")==0) return command(Rename);
-
-    DWORD modifiers=0;
-    if (GetKeyState(VK_SHIFT)<0) modifiers|=CMIC_MASK_SHIFT_DOWN;
-    if (GetKeyState(VK_CONTROL)<0) modifiers|=CMIC_MASK_CONTROL_DOWN;
-    invokeCommand(hwnd,context.Get(),choice,directory,point,modifiers);
+    if (result==ERROR_TIMEOUT) return showError(hwnd,tr(Text::ShellTimeout));
+    showError(hwnd,tr(Text::ShellError)+errorText(result));
 }
 
-void Window::openMenu(Popup popup,POINT point,Command source) {
+void Window::openMenu(Popup popup,POINT point,Command source,vector<Path> selection) {
     SendMessageW(tooltips,TTM_POP,0,0);
-    popupMenu=std::make_shared<Menu>(*this,std::move(popup),point,source);
+    popupMenu=std::make_shared<Menu>(*this,std::move(popup),point,source,std::move(selection));
     SetCapture(hwnd);
 }
 
@@ -770,15 +625,26 @@ bool Window::menuKey(WPARAM key) {
 
 bool Window::menuMessage(UINT msg,WPARAM w,LPARAM l) {
     auto& menu=*popupMenu;
-    if (msg==ShellActionsReady) {
-        if (menu.extensions && !menu.panels.empty()) menu.populateActions();
-        return true;
-    }
     if (msg==WM_TIMER && w==menuTimer) {
         menu.tick();
         if (!menu.panels.empty() || !menu.leaving.empty()) return true;
         const auto closed=std::move(popupMenu);
         if (GetCapture()==hwnd) ReleaseCapture();
+        if (closed->archiveIndex>=0) {
+            const auto& paths=closed->extensions?closed->extensions->paths:closed->sources;
+            compressWith(*this,closed->archivers[closed->archiveIndex],closed->option,paths,closed->stem);
+            return true;
+        }
+        if (closed->source==More && closed->extensions && (closed->result==ShellAction || closed->result==ShellMenu)) {
+            shellSession=std::move(closed->extensions);
+            shellSession->choose(closed->result==ShellMenu?int(ShellMenu):closed->option);
+            SetTimer(hwnd,72,60,nullptr);
+            return true;
+        }
+        if (closed->source==More && closed->result==ShellMenu && !closed->sources.empty()) {
+            shellSession=ShellSession::start(*this,closed->origin,ShellMode::Native,std::move(closed->sources));
+            return true;
+        }
         if (closed->source==More && (closed->result==Extract || closed->result==ExtractTo)) {
             const auto& file=closed->file;
             const auto parent=closed->result==Extract?file.parent_path():chooseFolder(hwnd,tr(Text::ExtractDestination),file.parent_path());

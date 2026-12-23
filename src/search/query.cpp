@@ -177,7 +177,7 @@ struct Expression {
             token+=c;
         }
         parse(std::move(token));
-        if (extensions.size()==1) mask|=signature(extensions.front());
+        if (extensions.size()==1) mask|=signature(L"."+extensions.front());
         std::sort(terms.begin(),terms.end(),[](const Term& a,const Term& b) {
             return a.word.size()>b.word.size();
         });
@@ -202,12 +202,14 @@ struct Expression {
             for (size_t i=0;i+word.size()<=name.size();++i) {
                 const auto ch=name[i];
                 if (table.folded[ch]!=word.front() && !(term.initials && table.initials[ch]==word.front())) continue;
+                const auto last=name[i+word.size()-1];
+                if (table.folded[last]!=word.back() && !(term.initials && table.initials[last]==word.back())) continue;
                 size_t j=1;
-                for (;j<word.size();++j) {
+                for (;j+1<word.size();++j) {
                     const auto next=name[i+j];
                     if (table.folded[next]!=word[j] && !(term.initials && table.initials[next]==word[j])) break;
                 }
-                if (j==word.size()) {
+                if (j+1>=word.size()) {
                     found=true;
                     break;
                 }
@@ -223,6 +225,7 @@ struct Expression {
 
 void FolderIndex::add(std::wstring_view name,DWORD attributes,Bytes size,FILETIME modified) {
     items.push_back({size,modified,attributes,signature(name),uint32_t(names.size()),uint32_t(name.size())});
+    nameMask|=items.back().mask;
     names.insert(names.end(),name.begin(),name.end());
 }
 
@@ -245,7 +248,7 @@ Batch findNames(const vector<Catalog>& indexes,const SearchRequest& request,cons
         for (const auto& index:indexes) {
             if (!query.drive.empty() && lower(index.root.root_name().wstring())!=query.drive) continue;
             for (const auto& folder:index.folders) {
-                if (!request.hidden && folder.hidden) continue;
+                if ((folder.nameMask&query.mask)!=query.mask || (!request.hidden && folder.hidden)) continue;
                 std::shared_ptr<const Path> parent;
                 for (const auto& item:folder.items) {
                     if ((count++&1023)==0 && (stopping || WaitForSingleObject(request.scan->cancelled,0)==WAIT_OBJECT_0)) return {};

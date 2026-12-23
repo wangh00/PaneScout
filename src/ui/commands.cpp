@@ -183,7 +183,8 @@ void Window::changeTags(int color,bool remove) {
 void Window::menu(POINT point,bool context) {
     if (context && GetKeyState(VK_SHIFT)<0) return shellMenu(point,true);
     Popup popup;
-    const auto count=ListView_GetSelectedCount(pane().list);
+    auto paths=context?pane().selected():vector<Path>{};
+    const auto count=context?paths.size():ListView_GetSelectedCount(pane().list);
     const bool selected=count>0;
     if (selected && context) {
         popup.add(Open,tr(Text::Open),L"\uE8E5",L"Enter");
@@ -195,7 +196,7 @@ void Window::menu(POINT point,bool context) {
         }
         popup.add(Preview,tr(Text::QuickPreview),L"\uE8A1",L"Space",preview);
         popup.add(Reveal,tr(Text::Reveal),L"\uE838");
-        tagChoices(popup.group(tr(Text::Tags),L"\uE8EC"),pane().selected());
+        tagChoices(popup.group(tr(Text::Tags),L"\uE8EC"),paths);
         const auto& first=*pane().visible[ListView_GetNextItem(pane().list,-1,LVNI_SELECTED)];
         if (first.directory() && !tab().searching() && sizeMode!=SizeMode::Off) {
             const bool known=folderSizes.get(first.path(),hidden).measured!=0;
@@ -269,7 +270,7 @@ void Window::menu(POINT point,bool context) {
             remove.add(UINT(10000+i),spaces[i].name,L"\uE74D");
     }
     popup.add(Settings,tr(Text::Settings),L"\uE713",L"Ctrl+,");
-    openMenu(std::move(popup),point,More);
+    openMenu(std::move(popup),point,More,std::move(paths));
 }
 
 void Window::chooseMenu(Command source,int result,POINT point) {
@@ -669,18 +670,7 @@ void Window::command(Command action,int index) {
                 ListView_EditLabel(p.list,ListView_GetNextItem(p.list,-1,LVNI_SELECTED));
                 return;
             }
-            Changes changes;
-            editing=true;
-            const bool accepted=editNames(hwnd,paths,changes);
-            editing=false;
-            if (!accepted || !applyNames(hwnd,changes,false)) return;
-            t.selection.clear();
-            t.top.clear();
-            for (const auto& row:changes) t.selection.insert(row.after.native());
-            updateTagPaths(changes,false);
-            recordEdit({Rename,std::move(changes)});
-            start(active);
-            return;
+            return renameSelection(paths);
         }
         if (dual && (action==CopyAcross || action==MoveAcross)) {
             const auto target=panes[1-active].current().path;

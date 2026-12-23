@@ -86,6 +86,7 @@ bool load(const Path& file,Catalog& index,bool volumeAccess) {
         folder.names.resize(group.characters);
         if (!read(folder.items.data(),group.items) || !read(folder.names.data(),group.characters)) return false;
         for (const auto& item:folder.items) {
+            folder.nameMask|=item.mask;
             if (!item.length || item.length>255 || Bytes(item.offset)+item.length>group.characters) return false;
             const auto name=folder.name(item);
             if (name==L"." || name==L".." || name.find_first_of(L"\\/:",0,4)!=name.npos) return false;
@@ -226,6 +227,7 @@ bool update(Catalog& index,const ChangedPaths& paths,const Path& excluded,const 
             }
             const auto offset=uint32_t(next.names.size());
             next.names.insert(next.names.end(),name.begin(),name.end());
+            next.nameMask|=item.mask;
             next.items.push_back(item);
             next.items.back().offset=offset;
         }

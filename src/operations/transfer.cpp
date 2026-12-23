@@ -172,11 +172,10 @@ static Result compressZip(const Job& job) {
     const auto& tar=systemTar();
     wstring arguments=L"tar.exe --format zip --options zip:hdrcharset=UTF-8 -b 1 -cf - --";
     Path directory;
-    std::unordered_set<wstring> names;
+    if (const auto duplicate=duplicateArchiveName(job.sources);!duplicate.empty())
+        return {Text::ZipDuplicates,duplicate,{}};
     for (const auto& source:job.sources) {
         const auto name=source.filename().native();
-        if (!names.insert(lower(name)).second)
-            return {Text::ZipDuplicates,source,{}};
         if (directory!=source.parent_path()) {
             directory=source.parent_path();
             arguments+=L" -C \""+directory.native()+L"\\.\"";

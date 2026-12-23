@@ -1,5 +1,6 @@
 #include "window.h"
 #include <wincodec.h>
+#include <list>
 #include <wrl/client.h>
 
 using Microsoft::WRL::ComPtr;
@@ -10,14 +11,14 @@ struct FileIcons {
         bool byPath=false,loaded=false,stale=false;
         wstring type,detectedType;
         int slot=0;
-        unsigned long long used=0;
+        std::list<Item*>::iterator position;
         HICON icon{};
         ~Item() { if (icon) DestroyIcon(icon); }
     };
 
     static constexpr size_t limit=192;
     std::map<Path,std::shared_ptr<Item>,PathOrder> cache;
-    unsigned long long clock=0;
+    std::list<Item*> recent;
     std::mutex lock;
     std::deque<std::weak_ptr<Item>> pending;
     vector<std::shared_ptr<Item>> ready;
@@ -157,29 +158,27 @@ int Window::rowImage(const Path& path,DWORD attributes) {
     const auto found=state.cache.find(key);
     if (found!=state.cache.end() && !found->second->stale) {
         auto& item=*found->second;
-        item.used=++state.clock;
+        state.recent.splice(state.recent.begin(),state.recent,item.position);
         return item.loaded?item.slot+cut:fallback;
     }
 
     auto item=std::make_shared<FileIcons::Item>();
     item->key=key;
     item->byPath=byPath;
-    item->used=++state.clock;
     if (found!=state.cache.end()) {
         item->slot=found->second->slot;
-        item->type=found->second->type;
-        found->second=item;
-        state.request(hwnd,item,fileIcons);
-        return fallback;
+        item->type=std::move(found->second->type);
+        state.recent.erase(found->second->position);
+        state.cache.erase(found);
     }
-    item->slot=4+int(state.cache.size())*2;
     if (state.cache.size()==FileIcons::limit) {
-        const auto oldest=std::min_element(state.cache.begin(),state.cache.end(),[](const auto& a,const auto& b) {
-            return a.second->used<b.second->used;
-        });
-        item->slot=oldest->second->slot;
-        state.cache.erase(oldest);
+        const auto oldest=state.recent.back();
+        item->slot=oldest->slot;
+        state.recent.pop_back();
+        state.cache.erase(oldest->key);
     }
+    if (!item->slot) item->slot=4+int(state.cache.size())*2;
+    item->position=state.recent.insert(state.recent.begin(),item.get());
     state.cache.emplace(key,item);
     state.request(hwnd,item,fileIcons);
     return fallback;

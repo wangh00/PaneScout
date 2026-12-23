@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title data-en="PaneScout — A lightweight dual-pane file manager for Windows">PaneScout — 轻量双栏 Windows 文件管理器</title>
-  <meta name="description" content="PaneScout 是一款轻量便携的 Windows 双栏文件管理器，支持极速搜索、七色标签、文件缩略图、PDF 预览、空间分析和程序内更新。A portable Windows file manager with dual panes, indexed search, tags, thumbnails, PDF previews, disk usage analysis and in-app updates.">
+  <meta name="description" content="PaneScout 是一款轻量便携的 Windows 双栏文件管理器，支持极速搜索、七色标签、文件缩略图、PDF 预览、右键压缩、空间分析和程序内更新。A portable Windows file manager with dual panes, indexed search, tags, thumbnails, PDF previews, archive shortcuts, disk usage analysis and in-app updates.">
   <link rel="icon" href="PaneScout.ico">
   <link rel="stylesheet" href="style.css">
   <script src="site.js" defer></script>
@@ -52,7 +52,7 @@
           <a class="pill primary" href="https://github.com/wangh00/PaneScout/releases/latest/download/PaneScout.exe"><svg><use href="#windows"/></svg><span data-en="Download for Windows">下载 Windows 版</span></a>
           <a class="pill glass" href="https://github.com/wangh00/PaneScout"><svg><use href="#github"/></svg>GitHub<svg class="arrow"><use href="#external"/></svg></a>
         </div>
-        <div class="meta"><a href="https://github.com/wangh00/PaneScout/releases/latest">{{version}}</a> · {{size}} MB · <span data-en="Portable">免安装</span> · Windows 10 / 11 x64</div>
+        <div class="meta"><a href="https://github.com/wangh00/PaneScout/releases/latest">{{version}}</a> · {{size}} MiB · <span data-en="Portable">免安装</span> · Windows 10 / 11 x64</div>
         <button id="mirror" hidden data-url="https://gh-proxy.com/{{asset_url}}" data-sha256="{{sha256}}">
           <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M13 2 4 14h7l-1 8 10-12h-8Z"/></svg>
           <span data-en="Third-party download via gh-proxy.com">第三方加速下载 · gh-proxy.com</span>
@@ -89,12 +89,22 @@
     <section class="demo content">
       <div>
         <h2 data-en="Find it by name.">只记得部分文件名？</h2>
-        <p data-en="PaneScout builds a local index the first time you search. Try a name, extension or exclusion on these sample files.">首次搜索时，PaneScout 会在本地建立索引。用示例文件试试关键词、扩展名或拼音首字母。</p>
+        <p data-en="PaneScout builds a local index on first use and skips folders that can’t contain a match. Try a name, extension or exclusion on these sample files.">首次搜索时建立本地索引，之后查询会跳过确定不匹配的目录。用示例文件试试关键词、扩展名或拼音首字母。</p>
         <div class="examples"><button data-en="plan">合同</button><button>ext:pdf</button><button data-en="plan !draft">xmht</button></div>
       </div>
       <div class="sample">
         <label><svg><use href="#find"/></svg><input type="search" maxlength="100" autocomplete="off" aria-label="搜索示例文件" data-label="Search sample files" placeholder="搜索示例文件"></label>
         <ul aria-live="polite"></ul>
+      </div>
+    </section>
+    <section class="archives content">
+      <div>
+        <h2 data-en="Right-click to compress.">右键就能打包</h2>
+        <p data-en="Select files or folders and choose Compress to ZIP. If PaneScout detects WinRAR, 7-Zip or Bandizip, use its submenu to create an archive in one click or adjust the settings first.">选中文件或文件夹，右键选择「压缩为 ZIP」。如果检测到 WinRAR、7-Zip 或 Bandizip，还能在对应的子菜单里直接打包，或先调整压缩选项。</p>
+      </div>
+      <div>
+        <img class="archive-zh" src="archive-zh.png" width="874" height="267" loading="lazy" alt="右键菜单中的「压缩为 ZIP」和 WinRAR 子菜单，可直接生成 Studio.rar 或 Studio.zip">
+        <img class="archive-en" src="archive-en.png" width="937" height="267" loading="lazy" alt="Compress to ZIP and the WinRAR menu with shortcuts for Studio.rar and Studio.zip">
       </div>
     </section>
     <section class="guide content" id="guide">
@@ -115,6 +125,10 @@
         <details>
           <summary data-en="How do I open a folder without leaving my search?">怎么打开文件夹又保留搜索结果？</summary>
           <p data-en="Middle-click a folder to open it in a new tab. Drag tabs to reorder them or pull one out into a separate window. If you opened the folder in the current tab, use the Back button, a mouse side button or Alt + Left to restore your search.">用鼠标中键点击文件夹，在新标签页打开。拖动标签页可以排序，拖出窗口可以分开浏览。如果已在当前标签页进入文件夹，点击后退、按鼠标后退侧键或 Alt + 左方向键就能回到原来的搜索结果。</p>
+        </details>
+        <details>
+          <summary data-en="How do I open the Windows context menu?">怎么打开 Windows 原生右键菜单？</summary>
+          <p data-en="Select a file or folder and press Shift+F10. PaneScout loads Windows extensions in a separate process so you can keep browsing. If loading takes more than eight seconds, PaneScout stops the attempt. The time limit ends when the menu opens.">选中文件或文件夹，按 Shift+F10。PaneScout 在独立进程中加载 Windows 扩展，等待时仍能浏览文件。加载超过 8 秒会停止本次尝试，菜单打开后没有时间限制。</p>
         </details>
         <details>
           <summary data-en="How do I control a file transfer?">复制到一半，能暂停或取消吗？</summary>

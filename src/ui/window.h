@@ -21,7 +21,7 @@ enum Command {
     Details, SmallIcons, MediumIcons, LargeIcons, GroupDates, CrumbMenu, PauseJob, CancelJob,
     PreviousPage, NextPage, PlayMedia, SortName, SortDate, SortType, SortSize, ShowDate, ShowType, ShowSize,
     Splitter, PreviewSplitter, TabMenu, NewFile, Fast, Scope, Reindex, SearchHelp,
-    TreeToggle, TreeOpen, DriveOpen, RefreshDrives, OpenWith, ChooseApp, ShellMenu, ShellAction, FolderAction,
+    TreeToggle, TreeOpen, DriveOpen, RefreshDrives, OpenWith, ChooseApp, ShellMenu, ShellAction, FolderAction, ArchiveAction,
     CompressZip, Extract, ExtractTo, Settings, MeasureFolder, ShowTool, PickRoot, PickRight, ScanAgain, CancelScan, FilterReport,
     LocateItem, CopyTagged, MoveTagged, RenameTagged,
     SpaceUp, SpaceDrill, SpaceThreshold, SpacePreview, SpaceSkipped, LocateRight, ShowTag, EditTags, RemoveTag, OpenTagged, ToggleTags
@@ -118,8 +118,6 @@ struct PlaceItem {
 
 constexpr UINT DriveReady = WM_APP + 6;
 constexpr UINT BranchReady = WM_APP + 7;
-constexpr UINT ShellActionsReady = WM_APP + 8;
-constexpr UINT ShellActionsFinished = WM_APP + 9;
 constexpr UINT AnimationFrame = WM_APP + 10;
 constexpr UINT IconsReady = WM_APP + 12;
 constexpr UINT AssociationsChanged = WM_APP + 13;
@@ -231,17 +229,18 @@ struct Transfer {
 };
 void runTransfer(HWND hwnd, Job job, std::shared_ptr<Transfer> transfer);
 const Path& systemTar();
+Path duplicateArchiveName(const vector<Path>& paths);
 bool canExtract(const Path& source);
 Result extractArchive(const Job& job);
 
 bool validName(const wstring& name);
-bool editNames(HWND parent, const vector<Path>& paths, Changes& changes);
 bool applyNames(HWND parent, Changes& changes, bool reverse);
 wstring prompt(HWND parent, LPCWSTR caption, const wstring& initial);
 
 enum class Material;
 struct Popup;
 struct Menu;
+struct ShellSession;
 
 struct Transition {
     double start=0;
@@ -276,7 +275,9 @@ struct Window {
     int computerScroll=0, computerMaxScroll=0;
     vector<Path> pins, crumbChoices;
     std::map<Path,FolderView,PathOrder> views;
+    std::map<Path,FolderView,PathOrder> pendingViews;
     void saveView();
+    void flushViews();
     void openTab(Path path);
     void crumbMenu(int side,int index);
     unsigned crumbGeneration=0;
@@ -447,14 +448,17 @@ struct Window {
     void toolCommand(Command action,int index);
     LRESULT toolNotify(NMHDR* header);
     vector<Path> toolSelection(bool right=false) const;
+    void renameSelection(const vector<Path>& paths);
     void updateTagPaths(const Changes& changes,bool reverse);
     void hint(Command action);
     void command(Command action, int index = 0);
     void menu(POINT point, bool context);
     std::shared_ptr<Menu> popupMenu;
+    std::shared_ptr<ShellSession> shellSession;
+    void pollShell();
     int shellWorkers=0;
     bool closing=false;
-    void openMenu(Popup popup,POINT point,Command source);
+    void openMenu(Popup popup,POINT point,Command source,vector<Path> selection={});
     void chooseMenu(Command source,int result,POINT point);
     void shellMenu(POINT point,bool extended);
     bool menuKey(WPARAM key);
