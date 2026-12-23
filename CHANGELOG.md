@@ -1,16 +1,24 @@
 # Changelog
 
-## v0.7.0 (unreleased)
+## v0.7.0
 
-- Show folder sizes on demand or automatically, with a bounded portable cache. Sort Downloads by modification time, newest first.
-- Follow the Windows display language or select Simplified Chinese, Traditional Chinese or English in Settings. Changes apply across windows without restarting.
-- Open Settings from the sidebar gear, More menu or Ctrl+, to adjust language, hidden items, file extensions and list density. The executable includes all translations.
+### English
+
+- **Folder sizes** now appear in the file list. Smart mode measures visible folders on SSDs after scrolling stops. Hover over a folder on a hard disk or right-click to calculate its size. Network and removable drives default to manual calculation.
+- **The Size column stays blank** while a total is pending, incomplete or awaiting verification. An empty folder shows `0 B` once confirmed. You can clear the size cache in **Settings → Folder sizes**.
+- **Downloads** shows files and folders together, most recently modified first. Leaving Downloads restores the previous sort order for regular folders.
+- **Settings** opens from the sidebar gear, the More menu or `Ctrl+,`. Switch between English, Simplified Chinese and Traditional Chinese without restarting, or follow the Windows display language. You can also adjust hidden items, file extensions and list density.
+
+**Updating on Windows x64** — Close PaneScout, extract `PaneScout-v0.7.0-win-x64.zip` into the existing folder and keep the `Data` folder to retain your settings and indexes.
 
 ### 中文说明
 
-- 新增智能文件夹大小统计与便携缓存。下载目录默认按修改时间从新到旧排列。
-- 默认跟随 Windows 显示语言，支持手动选择简体中文、繁體中文和英文。同一进程的窗口同步切换，无需重启。
-- 通过左栏齿轮、“更多”菜单或 Ctrl+, 打开设置，调整语言、隐藏项目、文件扩展名和紧凑列表。三套语言资源均内置于程序。
+- **文件夹大小**直接显示在文件列表中。智能模式下，固态盘在滚动停止后自动统计可见文件夹，机械盘在鼠标悬停时统计。网络目录和可移动磁盘默认手动统计，也可以右键计算文件夹大小。
+- **大小栏只显示完整结果**。未统计、统计中、结果不完整或缓存待核实时，单元格留空。确认文件夹为空后显示 `0 B`。可在“设置 → 文件夹大小”中清空缓存。
+- **下载目录**默认按修改日期从新到旧混排文件和文件夹。离开“下载”后，恢复原先的普通目录排序。
+- **设置面板**可通过左栏齿轮、“更多”菜单或 `Ctrl+,` 打开。界面默认跟随 Windows 显示语言，也可以即时切换简体中文、繁體中文和英文，无需重启。面板还支持调整隐藏项目、文件扩展名和紧凑列表。
+
+**Windows x64 升级方法** — 关闭 PaneScout，将 `PaneScout-v0.7.0-win-x64.zip` 解压到原目录，保留 `Data` 文件夹即可沿用设置和索引。
 
 ## v0.6.0
 
