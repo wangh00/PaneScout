@@ -18,5 +18,4 @@ chcp 65001 >nul
 cmake -S . -B .cache\build -G Ninja -DCMAKE_CXX_COMPILER=cl -DCMAKE_BUILD_TYPE=Release || exit /b 1
 cmake --build .cache\build || exit /b 1
 cmake --install .cache\build --prefix dist || exit /b 1
-call "%~dp0package.cmd"
-exit /b %errorlevel%
+exit /b 0

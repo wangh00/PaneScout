@@ -11,7 +11,7 @@ cd PaneScout
 
 The script uses vswhere to locate MSVC and selects the x64 environment. It configures Ninja for Release, uses the static MSVC runtime and stages the executable in `dist`. Build files go in `.cache/build`. The script sets its temporary directories inside `.cache`.
 
-To repack an existing build, run `.\scripts\package.cmd`. It reads the product version from the executable. The ZIP contains `PaneScout.exe` and `LICENSE`. Extract it to a writable folder before launching.
+The portable executable embeds the license. To create an optional local ZIP, run `.\scripts\package.cmd`. It reads the product version from the executable. The ZIP contains `PaneScout.exe` and `LICENSE`. Extract it to a writable folder before launching.
 
 ## Interface translations
 
@@ -26,6 +26,6 @@ Edit the matching keys in [resources/locales](../resources/locales). CMake check
 
 ## Release process
 
-Update the version in [CMakeLists.txt](../CMakeLists.txt) and add a section to [the changelog](../CHANGELOG.md). The resource compiler uses that version for the Windows file properties. After verifying the build on main, push a matching tag such as `v0.6.0`. The release workflow verifies the version and publishes the x64 archive if a release does not already exist.
+Update the version in [CMakeLists.txt](../CMakeLists.txt) and add a section to [the changelog](../CHANGELOG.md). The resource compiler uses that version for the Windows file properties. After verifying the build on main, push a matching tag such as `v0.6.0`. The release workflow verifies the version and publishes only the x64 `PaneScout.exe` asset if a release does not already exist.
 
 [Architecture](architecture.md) · [Keyboard shortcuts](shortcuts.md)

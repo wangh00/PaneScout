@@ -2,7 +2,7 @@
 <h1 align="center">PaneScout</h1>
 <p align="center">轻量便携的 Windows 文件管理器，支持双栏浏览、极速搜索和批量整理。</p>
 <p align="center">
-  <a href="https://github.com/wangh00/PaneScout/releases/latest"><strong>下载 Windows x64 便携版</strong></a> ·
+  <a href="https://github.com/wangh00/PaneScout/releases/latest/download/PaneScout.exe"><strong>下载 Windows x64 便携版</strong></a> ·
   <a href="README.md">English</a> ·
   <a href="docs/shortcuts.md">快捷键</a> ·
   <a href="CHANGELOG.md">更新日志</a>
@@ -14,8 +14,8 @@
 
 ## 开始使用
 
-1. 在 [Releases](https://github.com/wangh00/PaneScout/releases/latest) 的附件中下载 `PaneScout-v…-win-x64.zip`。
-2. 解压到可写目录，运行 **PaneScout.exe**。压缩包内附带[许可证](LICENSE)。
+1. 下载 [PaneScout.exe](https://github.com/wangh00/PaneScout/releases/latest/download/PaneScout.exe)，保存到单独的可写目录。
+2. 双击 **PaneScout.exe** 即可运行，无需安装或解压。程序已内嵌[许可证](LICENSE)。
 3. 从「此电脑」打开磁盘，也可以在命令行指定起始目录。
 
 ```powershell
@@ -81,11 +81,11 @@ Windows 的“下载”目录默认按修改日期从新到旧混排文件和文
 
 ## 本地数据与更新
 
-设置、搜索索引和批量改名恢复记录保存在程序旁的 `Data\` 目录。这些文件可能包含本地路径，分享便携包时请保留在本机。更新时关闭 PaneScout，解压新版到原目录，保留 `Data\` 即可沿用设置。
+设置、搜索索引和批量改名恢复记录保存在程序旁的 `Data\` 目录。这些文件可能包含本地路径，分享程序时请将这些文件留在本机。更新时关闭 PaneScout，只替换原目录中的 `PaneScout.exe`，保留 `Data\` 即可沿用设置。
 
 ## 从源码构建
 
-安装 Visual Studio 2022 C++ 桌面开发工具、Windows SDK、CMake 3.24 或更新版本和 Ninja。在项目根目录执行 `.\scripts\build.cmd`。生成的 x64 Release 程序和带版本号的 ZIP 位于 `dist\`，构建缓存和临时文件位于 `.cache\`。
+安装 Visual Studio 2022 C++ 桌面开发工具、Windows SDK、CMake 3.24 或更新版本和 Ninja。在项目根目录执行 `.\scripts\build.cmd`。生成的 x64 Release 程序位于 `dist\PaneScout.exe`，构建缓存和临时文件位于 `.cache\`。
 
 [开发指南](docs/development.md) · [工程结构](docs/architecture.md) · [参与贡献](CONTRIBUTING.md)
 

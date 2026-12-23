@@ -24,4 +24,4 @@ A pane starts a scan for its current tab. Workers queue batches and notify the w
 
 ## Local files
 
-The executable location determines the data directory. `Data/settings.json` holds view settings, pins and workspaces. `Data/Index/*.mfi` contains the search catalog. Batch rename can write a recovery record in `Data/Recovery` before renaming items. These files can include private file names and paths. The release script packages only the executable and the license.
+The executable location determines the data directory. `Data/settings.json` holds view settings, pins and workspaces. `Data/Index/*.mfi` contains the search catalog. Batch rename can write a recovery record in `Data/Recovery` before renaming items. These files can include private file names and paths. The release workflow uploads only `PaneScout.exe`, which embeds the license.

@@ -2,6 +2,8 @@
 
 ## v0.7.2
 
+**[Download / 下载 PaneScout.exe · Windows x64](https://github.com/wangh00/PaneScout/releases/download/v0.7.2/PaneScout.exe)**
+
 ### English
 
 - **Dialogs** now open over a dimmed PaneScout window. Click the shaded area to dismiss Settings, Advanced Search, Create, Rename, Batch Rename or Save Workspace without clicking through to the file list. Settings take effect immediately. Dismissing a search leaves it unsubmitted.
@@ -9,7 +11,7 @@
 - **Large folders on local NTFS drives** can reuse size data for up to 98,304 directories per tree, up from 8,192. PaneScout checks the change journal and updates affected directories after file edits and common subfolder additions or deletions. Moving a folder or losing journal history can still require a full scan.
 - **Folder size caching** keeps the same 2 MiB budget for paths and directory records. When space runs low, PaneScout drops older details first so recently calculated totals can stay visible. If files change during a scan, the Size column stays blank until the result is verified.
 
-**Windows x64 update** — Close PaneScout, extract `PaneScout-v0.7.2-win-x64.zip` into the existing directory and keep `Data` to retain settings and search indexes. PaneScout rebuilds the folder size cache on demand after upgrading.
+**Windows x64 update** — Close PaneScout, replace `PaneScout.exe` in the existing directory and keep `Data` to retain settings and search indexes. PaneScout rebuilds the folder size cache on demand after upgrading.
 
 ### 中文说明
 
@@ -18,7 +20,7 @@
 - **本地 NTFS 大目录**的单棵目录树缓存上限从 8,192 个目录提高到 98,304 个。PaneScout 会核对变更日志，修改文件、增删子文件夹时通常只需更新受影响的目录。移动文件夹或日志记录不完整时，仍可能需要重新扫描。
 - **文件夹大小缓存**的路径和目录记录仍共用 2 MiB 预算。空间不足时优先释放旧明细，尽量保留已算出的大小。扫描期间有文件变化时，大小栏会留空，核验后再显示。
 
-**Windows x64 升级方法** — 关闭 PaneScout，将 `PaneScout-v0.7.2-win-x64.zip` 解压到原目录，保留 `Data` 文件夹即可沿用设置和搜索索引。升级后，程序会按需重建文件夹大小缓存。
+**Windows x64 升级方法** — 关闭 PaneScout，替换原目录中的 `PaneScout.exe`，保留 `Data` 文件夹即可沿用设置和搜索索引。升级后，程序会按需重建文件夹大小缓存。
 
 ## v0.7.1
 

@@ -2,7 +2,7 @@
 <h1 align="center">PaneScout</h1>
 <p align="center">A portable Windows file manager with indexed search and two independent panes.</p>
 <p align="center">
-  <a href="https://github.com/wangh00/PaneScout/releases/latest"><strong>Download for Windows x64</strong></a> ·
+  <a href="https://github.com/wangh00/PaneScout/releases/latest/download/PaneScout.exe"><strong>Download for Windows x64</strong></a> ·
   <a href="README.zh-CN.md">简体中文</a> ·
   <a href="docs/shortcuts.md">Keyboard shortcuts</a> ·
   <a href="CHANGELOG.md">Changelog</a>
@@ -14,8 +14,8 @@ Open a project on the left and a delivery folder on the right. Search across fol
 
 ## Get started
 
-1. Download the `PaneScout-v…-win-x64.zip` asset from [Releases](https://github.com/wangh00/PaneScout/releases/latest).
-2. Extract it to a writable folder and run **PaneScout.exe**. The package includes the [license](LICENSE).
+1. Download [PaneScout.exe](https://github.com/wangh00/PaneScout/releases/latest/download/PaneScout.exe) to a writable folder of its own.
+2. Double-click **PaneScout.exe** to run it. The [license](LICENSE) is embedded in the executable.
 3. Open a drive from **This PC**, or pass a folder to the executable.
 
 ```powershell
@@ -81,11 +81,11 @@ Use **Ctrl+Shift+F** to combine fields. Choose the last 1, 7 or 30 days, or ente
 
 ## Local data and updates
 
-PaneScout stores settings, file indexes and rename recovery records in `Data\` beside the executable. These files can contain local paths. Keep that folder when updating and leave it out of shared packages. To update, close PaneScout and extract the new release into the same directory.
+PaneScout stores settings, file indexes and rename recovery records in `Data\` beside the executable. These files can contain local paths. Keep that folder when updating and leave it out of shared packages. To update, close PaneScout and replace only `PaneScout.exe` in the same directory.
 
 ## Build
 
-Install Visual Studio 2022 Build Tools with Desktop development with C++, a Windows SDK, CMake 3.24+ and Ninja. From the repository root run `.\scripts\build.cmd`. It creates an x64 Release build and a versioned ZIP under `dist\`. Build intermediates stay in `.cache\`.
+Install Visual Studio 2022 Build Tools with Desktop development with C++, a Windows SDK, CMake 3.24+ and Ninja. From the repository root run `.\scripts\build.cmd`. It builds the x64 Release executable at `dist\PaneScout.exe`. Build intermediates stay in `.cache\`.
 
 [Development guide](docs/development.md) · [Architecture](docs/architecture.md) · [Contributing](CONTRIBUTING.md)
 
