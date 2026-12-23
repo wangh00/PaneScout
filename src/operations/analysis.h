@@ -2,7 +2,7 @@
 #include "filesystem/directory.h"
 #include <functional>
 
-enum class Tool { Browse, Basket, Compare, Space, Computer, Tags };
+enum class Tool { Browse, Compare, Space, Computer, Tags };
 enum class Difference { Equal, Left, Right, Content, Type, Unreadable };
 
 enum class SizeState { Pending, Counting, Complete, Partial };

@@ -9,6 +9,20 @@
 
 using namespace Gdiplus;
 
+constexpr int frameRadius=20;
+
+void clipFrame(HWND target,HWND owner) {
+    if (IsZoomed(owner)) {
+        SetWindowRgn(target,nullptr,FALSE);
+        return;
+    }
+    RECT area;
+    GetClientRect(owner,&area);
+    const int diameter=2*MulDiv(frameRadius,GetDpiForWindow(owner),96);
+    const auto region=CreateRoundRectRgn(0,0,area.right+1,area.bottom+1,diameter,diameter);
+    if (!SetWindowRgn(target,region,FALSE)) DeleteObject(region);
+}
+
 namespace {
 LRESULT CALLBACK shadeProc(HWND layer,UINT msg,WPARAM w,LPARAM l,UINT_PTR,DWORD_PTR data) {
     const auto dialog=reinterpret_cast<HWND>(data);
@@ -68,8 +82,9 @@ void positionShade(HWND owner,HWND layer) {
 }
 
 LRESULT CALLBACK shadeOwnerProc(HWND owner,UINT msg,WPARAM w,LPARAM l,UINT_PTR,DWORD_PTR data) {
-    if (msg==WM_WINDOWPOSCHANGED && !IsIconic(owner))
-        positionShade(owner,reinterpret_cast<HWND>(data));
+    const auto layer=reinterpret_cast<HWND>(data);
+    if (msg==WM_WINDOWPOSCHANGED && !IsIconic(owner)) positionShade(owner,layer);
+    if (msg==WM_SIZE && w!=SIZE_MINIMIZED) clipFrame(layer,owner);
     return DefSubclassProc(owner,msg,w,l);
 }
 }
@@ -104,6 +119,7 @@ void DialogShade::open(HWND dialog,float opacity) {
     SetWindowSubclass(layer,shadeProc,1,reinterpret_cast<DWORD_PTR>(dialog));
     SetWindowSubclass(owner,shadeOwnerProc,1,reinterpret_cast<DWORD_PTR>(layer));
     positionShade(owner,layer);
+    clipFrame(layer,owner);
     fade(opacity);
     SetWindowPos(layer,dialog,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE|SWP_SHOWWINDOW);
 }
@@ -241,10 +257,12 @@ void Window::glass(HDC dc,RECT rect,Material style,float opacity) {
     const float width=float(rect.right-rect.left), height=float(rect.bottom-rect.top);
     const bool panelLayer=style==Material::Panel;
     const bool menuHighlight=style==Material::MenuHighlight;
+    const bool frame=style==Material::Frame;
     const float radius=panelLayer || card?float(px(21)):std::min(width,height)*(input || focus?.42f:.5f);
-    if (hoverLayer || focus || input || panelLayer || menuHighlight || !surface) {
+    if (hoverLayer || focus || input || panelLayer || menuHighlight || frame || !surface) {
         const float x=rect.left+.5f,y=rect.top+.5f,w=width-1,h=height-1;
-        const float d=menuHighlight?float(px(26)):2*radius-1;
+        const float outlineRadius=frame?float(px(frameRadius)):radius;
+        const float d=menuHighlight?float(px(26)):2*outlineRadius-1;
         Graphics g(dc);
         g.SetSmoothingMode(SmoothingModeAntiAlias);
         GraphicsPath path;
@@ -253,6 +271,11 @@ void Window::glass(HDC dc,RECT rect,Material style,float opacity) {
         path.AddArc(x+w-d,y+h-d,d,d,0,90);
         path.AddArc(x,y+h-d,d,d,90,90);
         path.CloseFigure();
+        if (frame) {
+            Pen edge(Color(0x38262930),1.f);
+            g.DrawPath(&edge,&path);
+            return;
+        }
         if (menuHighlight) {
             LinearGradientBrush tint(PointF(x,y),PointF(x,y+h),Color(0xf6525559),Color(0xf3212326));
             Pen glint(Color(0xaaffffff),1.f);
@@ -462,13 +485,6 @@ static void drawSymbol(HDC dc,RECT box,Command cmd,int index,COLORREF color,int 
         }
         return;
     }
-    if (cmd==AddBasket || index==int(Tool::Basket)) {
-        const Point tray[]{{2,11},{6,4},{14,4},{18,11},{18,16},{2,16}};
-        const Point rim[]{{2,11},{7,11},{8,13},{12,13},{13,11},{18,11}};
-        g.DrawPolygon(&pen,tray,ARRAYSIZE(tray));
-        g.DrawLines(&pen,rim,ARRAYSIZE(rim));
-        return;
-    }
     if (index==int(Tool::Compare)) {
         const Point top[]{{3,6},{17,6},{14,3}};
         const Point bottom[]{{17,14},{3,14},{6,17}};
@@ -499,13 +515,12 @@ void Window::button(HDC dc,RECT r,Command cmd,int side,int index,const wstring& 
     const bool hot=hover==id && enabled;
     hits.push_back({r,cmd,side,index,enabled});
     if (r.right<=bounds.left || r.left>=bounds.right || r.bottom<=bounds.top || r.top>=bounds.bottom) return;
-    const bool primary=cmd==NewFolder || cmd==BasketCopy;
+    const bool primary=cmd==NewFolder;
     const float pulse=pressMotion.duration && EqualRect(&r,&pressBox)?
         std::sin(3.141593f*pressMotion.value):0.f;
     const int inset=int(px(2)*pulse+.5f);
     InflateRect(&r,-inset,-inset);
     const bool toolAction=cmd==OpenTagged || cmd==EditTags || cmd==RemoveTag || cmd==SpaceDrill || cmd==PickRoot || cmd==PickRight || cmd==RefreshDrives || cmd==ScanAgain || cmd==CancelScan ||
-        cmd==BasketMove || cmd==RemoveBasket || cmd==ClearBasket || cmd==BasketRename ||
         cmd==SpaceUp || cmd==LocateItem || cmd==LocateRight;
     const bool utility=cmd==ShowTool && index>0;
     const bool sideItem=cmd==ShowTag || cmd==DriveOpen || cmd==TreeOpen || cmd==Place || cmd==LoadSpace || cmd==SaveSpace || utility;
@@ -521,7 +536,7 @@ void Window::button(HDC dc,RECT r,Command cmd,int side,int index,const wstring& 
         if (!name.empty()) box.right=r.left+px(36);
         const bool tiny=cmd==CloseTab || cmd==ClearFilter || cmd==Pin || cmd==NewTab;
         const bool folder=icon==L"\uE8B7";
-        const bool vectorIcon=(utility && index!=int(Tool::Computer)) || cmd==AddBasket || cmd==Dual || cmd==Preview ||
+        const bool vectorIcon=(utility && index!=int(Tool::Computer)) || cmd==Dual || cmd==Preview ||
             (cmd==Place && index<int(places.size()));
         if (folder) {
             int cellWidth,cellHeight;
@@ -820,7 +835,7 @@ LRESULT Window::styleRows(NMLVCUSTOMDRAW& drawing) {
     const auto list=paint.hdr.hwndFrom;
     const bool paper=wallpaper && backdropLayout.right && transparency[2];
     const bool mark=!tags.empty() && (list==panes[0].list || list==panes[1].list ||
-                    (list==results && (tool==Tool::Tags || tool==Tool::Basket)));
+                    (list==results && tool==Tool::Tags));
     const bool tracking=paint.hdr.hwndFrom==hoverList && hoverRow>=0;
     constexpr COLORREF hoverShade=RGB(229,233,238),selectedHover=RGB(197,202,208);
     if (paint.dwDrawStage==CDDS_PREPAINT) {

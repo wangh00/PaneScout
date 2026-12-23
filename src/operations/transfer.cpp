@@ -267,13 +267,13 @@ void Window::finishJob() {
                 result.detail.clear();
             }
         }
-        if ((job.action==Cut && (!basket.empty() || !tags.empty())) || (job.action==Recycle && !tags.empty())) {
+        if (!tags.empty() && (job.action==Cut || job.action==Recycle)) {
             Changes moved;
             for (const auto& row:transfer->results) {
                 if (row.state!=Text::Completed) continue;
                 if (job.action==Recycle || !row.actual.empty()) moved.push_back({row.source,row.actual});
             }
-            updateBasket(moved,false);
+            updateTagPaths(moved,false);
         }
         if (!transfer->moves.empty()) undo.push_back(std::move(transfer->moves));
         const auto sequence=job.clipboardSequence;

@@ -19,7 +19,6 @@ void Window::drop(HDROP files) {
     DragQueryPoint(files,&pt);
     auto items=droppedPaths(files);
     DragFinish(files);
-    if (tool==Tool::Basket) return addBasket(items);
     if (tool!=Tool::Browse) return;
     if (dual) focus(pt.x>=panes[1].area.left);
     const auto target=tab().path;
@@ -94,11 +93,17 @@ void Window::tagChoices(Popup& popup,const vector<Path>& paths) const {
     }
 }
 
-void Window::tagMenu(POINT point) {
+void Window::tagMenu(POINT point,bool context) {
     const auto paths=toolSelection(false);
     if (paths.empty()) return;
     Popup popup;
     tagChoices(popup,paths);
+    if (context) {
+        popup.divider();
+        popup.add(CopyTagged,tr(Text::CopyTo),L"\uE8C8");
+        popup.add(MoveTagged,tr(Text::MoveTo),L"\uE8DE");
+        popup.add(RenameTagged,tr(Text::Rename),L"\uE8AC",L"F2");
+    }
     openMenu(std::move(popup),point,EditTags);
 }
 
@@ -155,7 +160,6 @@ void Window::menu(POINT point,bool context) {
     }
     if (selected) {
         popup.add(CopyPath,tr(Text::CopyPath),L"\uE71B");
-        popup.add(AddBasket,tr(Text::AddBasket),L"\uE7BF",L"Ctrl+Shift+B");
         if (dual) {
             popup.add(CopyAcross,tr(Text::CopyAcross),L"\uE8C8",L"Ctrl+Shift+C");
             popup.add(MoveAcross,tr(Text::MoveAcross),L"\uE8DE",L"Ctrl+Shift+M");
@@ -184,7 +188,6 @@ void Window::menu(POINT point,bool context) {
     view.add(Compact,tr(Text::Compact),L"\uE8FD",L"",compact);
     auto& tools=popup.group(tr(Text::Tools),L"\uE90F");
     tools.add(600+int(Tool::Computer),tr(Text::Computer),L"\uE7F4");
-    tools.add(600+int(Tool::Basket),tr(Text::Basket),L"\uE7BF",L"Ctrl+B");
     tools.add(600+int(Tool::Compare),tr(Text::Compare),L"\uE8AB");
     tools.add(600+int(Tool::Space),tr(Text::Space),L"\uEB05");
     auto& work=spaces.empty()?popup:popup.group(tr(Text::Workspaces),L"\uE8B7");
@@ -240,6 +243,10 @@ void Window::scopeMenu() {
 
 void Window::command(Command action,int index) {
     if (action==TreeOpen) return navigate(tree[index].path);
+    const bool knownFolder=action==Place && index>0 && size_t(index)<places.size();
+    if (tool==Tool::Computer && (action==DriveOpen || knownFolder)) {
+        if (!computerExpanded || (foldIndex==-1 && !opening)) toggleBranch(-1);
+    }
     if (action==DriveOpen) return navigate(drives[index].path);
     if (action==Place) {
         const size_t id=index;
@@ -468,7 +475,7 @@ void Window::command(Command action,int index) {
     }
     case Undo:
         if (undo.empty() || !applyNames(hwnd,undo.back(),true)) return;
-        updateBasket(undo.back(),true);
+        updateTagPaths(undo.back(),true);
         undo.pop_back();
         for (int i=0;i<=int(dual);++i) refresh(i);
         return;
@@ -509,7 +516,7 @@ void Window::command(Command action,int index) {
             t.selection.clear();
             t.top.clear();
             for (const auto& row:changes) t.selection.insert(row.after.native());
-            updateBasket(changes,false);
+            updateTagPaths(changes,false);
             undo.push_back(std::move(changes));
             start(active);
             return;
@@ -541,11 +548,6 @@ bool Window::key(MSG& msg) {
         settings();
         return true;
     }
-    if (ctrl && key=='B') {
-        if (!shift) showTool(Tool::Basket);
-        if (shift && tool==Tool::Browse) command(AddBasket);
-        return true;
-    }
     if (tool==Tool::Computer) {
         if (key==VK_F5) {refreshDrives();return true;}
         if (key==VK_ESCAPE || key==VK_BACK || (alt && key==VK_LEFT)) {
@@ -559,8 +561,7 @@ bool Window::key(MSG& msg) {
         if (key==VK_F5) {command(ScanAgain);return true;}
         if (key==VK_RETURN) {command(tool==Tool::Tags?OpenTagged:tool==Tool::Space?SpaceDrill:LocateItem);return true;}
         if (key==VK_DELETE && tool==Tool::Tags) {command(RemoveTag);return true;}
-        if (key==VK_DELETE && tool==Tool::Basket) {command(RemoveBasket);return true;}
-        if (key==VK_F2 && tool==Tool::Basket) {command(BasketRename);return true;}
+        if (key==VK_F2 && tool==Tool::Tags) {command(RenameTagged);return true;}
         if (ctrl && key=='A') {
             ListView_SetItemState(results,-1,LVIS_SELECTED,LVIS_SELECTED);
             return true;

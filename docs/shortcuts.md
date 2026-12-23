@@ -21,12 +21,11 @@ Use these shortcuts with the file list focused. Text fields keep their own editi
 | Ctrl+K / Ctrl+Shift+K | Indexed search in this folder / local fixed drives | 极速搜索当前目录 / 全部本地固定磁盘 |
 | F5 | Refresh or rebuild the active search index | 刷新或重建当前搜索索引 |
 | Space | Toggle the preview pane | 开关预览 |
-| Ctrl+Shift+B / Ctrl+B | Add to basket / view basket | 加入 / 查看暂存篮 |
 | Ctrl+Shift+C / Ctrl+Shift+M | Copy / move to the other pane | 复制 / 移动到对侧 |
 | Ctrl+Shift+N | Create a folder | 新建文件夹 |
 | F2 | Rename the selection | 单个或批量改名 |
 | Ctrl+Z | Undo a supported rename or same-volume move | 撤销可确认文件身份的改名或同卷移动 |
-| Delete | Recycle the selection, or remove entries in the basket | 移入回收站，在暂存篮中仅移出记录 |
+| Delete | Recycle selected files in a folder. In a tag view, remove the current color or clear all colors in All tags | 文件夹中移入回收站，标签页仅移除当前颜色，「所有标签」中清除全部颜色 |
 | Alt+Enter | Properties | 属性 |
 | Shift+F10 | Windows context menu | Windows 经典右键菜单 |
 | Esc | Stop a scan, clear a filter or leave the current mode | 按当前状态停止扫描、清空筛选或退出当前模式 |

@@ -591,10 +591,6 @@ void Window::paint(HDC dc) {
         edit(Recycle,L"\uE74D",has);
         edit(More,L"\uE712",true);
         x+=px(8);
-        const int basketWidth=px(tiny?32:tight?38:76);
-        glass(dc,{x,px(9),x+basketWidth,px(47)},Material::Glass);
-        button(dc,{x,px(9),x+basketWidth,px(47)},AddBasket,active,0,L"\uE7BF",tight?L"":tr(Text::Stage),false,has);
-        x+=basketWidth+px(8);
         const bool iconsOnly=span<px(860);
         const int slot=px(tiny?31:iconsOnly?40:92);
         const int previewSlot=iconsOnly?slot:px(114);
@@ -1119,9 +1115,14 @@ LRESULT Window::message(UINT msg, WPARAM w, LPARAM l) {
         GetClientRect(hwnd,&rect);
         if (!IsZoomed(hwnd)) {
             const int border=px(6);
+            const int corner=px(14);
+            if (cursor.y<corner || cursor.y>=rect.bottom-corner) {
+                if (cursor.x<corner) return cursor.y<corner?HTTOPLEFT:HTBOTTOMLEFT;
+                if (cursor.x>=rect.right-corner) return cursor.y<corner?HTTOPRIGHT:HTBOTTOMRIGHT;
+            }
             const bool left=cursor.x<border, right=cursor.x>=rect.right-border;
-            if (cursor.y<border) return left?HTTOPLEFT:right?HTTOPRIGHT:HTTOP;
-            if (cursor.y>=rect.bottom-border) return left?HTBOTTOMLEFT:right?HTBOTTOMRIGHT:HTBOTTOM;
+            if (cursor.y<border) return HTTOP;
+            if (cursor.y>=rect.bottom-border) return HTBOTTOM;
             if (left || right) return left?HTLEFT:HTRIGHT;
         }
         const int frame=frameButton(cursor);
@@ -1171,7 +1172,9 @@ LRESULT Window::message(UINT msg, WPARAM w, LPARAM l) {
             InflateRect(&dirty,px(24),px(24));
             IntersectRect(&bounds,&r,&dirty);
         }
-        paint(paintBuffer?buffer:dc);
+        const auto canvas=paintBuffer?buffer:dc;
+        paint(canvas);
+        if (!IsZoomed(hwnd)) glass(canvas,r,Material::Frame);
         if (paintBuffer) EndBufferedPaint(paintBuffer,TRUE);
         surface=nullptr;
         EndPaint(hwnd,&ps);
@@ -1207,7 +1210,10 @@ LRESULT Window::message(UINT msg, WPARAM w, LPARAM l) {
         if (launchMotion.duration) finishLaunch();
         if (w==SIZE_MINIMIZED)
             for (auto& p:panes) if (p.sizing && !p.manualSize) p.sizing->cancelled=true;
-        if (w!=SIZE_MINIMIZED && log) layout();
+        if (w!=SIZE_MINIMIZED && log) {
+            clipFrame(hwnd,hwnd);
+            layout();
+        }
         return 0;
     case WM_ACTIVATE:
         if (LOWORD(w)!=WA_INACTIVE && !popupMenu) loadSettings(true);

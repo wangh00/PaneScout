@@ -20,8 +20,8 @@ enum Command {
     CopyAcross, MoveAcross, NewWindow, Hidden, Extensions, Compact, Undo, Stop, CancelPending,
     Splitter, PreviewSplitter, TabMenu, NewFile, Fast, Scope, Reindex, SearchHelp,
     TreeToggle, TreeOpen, DriveOpen, RefreshDrives, OpenWith, ChooseApp, ShellMenu, ShellAction, FolderAction,
-    CompressZip, Extract, ExtractTo, Settings, MeasureFolder, ShowTool, AddBasket, PickRoot, PickRight, ScanAgain, CancelScan, FilterReport,
-    LocateItem, RemoveBasket, ClearBasket, BasketCopy, BasketMove, BasketRename,
+    CompressZip, Extract, ExtractTo, Settings, MeasureFolder, ShowTool, PickRoot, PickRight, ScanAgain, CancelScan, FilterReport,
+    LocateItem, CopyTagged, MoveTagged, RenameTagged,
     SpaceUp, SpaceDrill, LocateRight, ShowTag, EditTags, RemoveTag, OpenTagged, ToggleTags
 };
 
@@ -203,7 +203,7 @@ struct Window {
     vector<PlaceItem> places;
     vector<Drive> drives;
     vector<TreeItem> tree;
-    bool computerExpanded=true;
+    bool computerExpanded=false;
     bool tagsExpanded=true;
     int computerScroll=0, computerMaxScroll=0;
     vector<Path> pins;
@@ -220,12 +220,11 @@ struct Window {
     wstring configError;
     FILETIME settingsModified{};
     Tool tool=Tool::Browse;
-    vector<Path> basket;
     TagMap tags;
     int tagFilter=allTags;
     unsigned tagMask(const Path& path) const;
     void tagChoices(Popup& popup,const vector<Path>& paths) const;
-    void tagMenu(POINT point);
+    void tagMenu(POINT point,bool context);
     void changeTags(int color,bool remove=false);
     std::shared_ptr<Analysis> report;
     vector<size_t> rowIndex;
@@ -327,8 +326,7 @@ struct Window {
     void toolCommand(Command action,int index);
     LRESULT toolNotify(NMHDR* header);
     vector<Path> toolSelection(bool right=false) const;
-    void addBasket(const vector<Path>& paths);
-    void updateBasket(const Changes& changes,bool reverse);
+    void updateTagPaths(const Changes& changes,bool reverse);
     void hint(Command action);
     void command(Command action, int index = 0);
     void menu(POINT point, bool context);

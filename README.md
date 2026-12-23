@@ -79,7 +79,7 @@ Use **Ctrl+Shift+F** to combine fields. Choose the last 1, 7 or 30 days, or ente
 
 ## Organize a project
 
-- **Collect files from different locations.** Add selections with **Ctrl+Shift+B** and open the basket with **Ctrl+B**. It holds paths until you close the window. Removing a basket entry leaves the original file in place.
+- **Organize files across folders.** Open a color in the sidebar, select the items you need and right-click to copy, move or rename them. Press **Delete** in a color view to remove just that tag. In **All tags**, it clears all colors from the selection.
 - **Check a backup.** Directory comparison pairs entries by relative path and compares equal-sized files byte by byte. Review missing or changed items before copying.
 - **Review a batch.** Preview images and text, then press **F2** on a selection to review a rename plan and conflicts.
 - **Inspect disk usage.** This PC shows drive capacity immediately. Space analysis reports logical sizes as it walks the folder tree. Hard links count once per path.

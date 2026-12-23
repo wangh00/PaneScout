@@ -5,12 +5,14 @@
 #include <unordered_map>
 
 namespace {
-constexpr Text titles[]{Text::App,Text::Basket,Text::Compare,Text::Space,Text::Computer,Text::Tags};
+constexpr Text titles[]{Text::App,Text::Compare,Text::Space,Text::Computer,Text::Tags};
 constexpr Text differences[]{Text::Equal,Text::LeftOnly,Text::RightOnly,Text::ContentDiff,Text::TypeDiff,Text::Unreadable};
 constexpr Text columns[][4]{
-    {},{Text::Name,Text::Type,Text::Size,Text::ParentFolder},
+    {},
     {Text::RelativePath,Text::Comparison,Text::LeftSize,Text::RightSize},
-    {Text::Name,Text::Files,Text::LogicalSize,Text::Share}
+    {Text::Name,Text::Files,Text::LogicalSize,Text::Share},
+    {},
+    {Text::Name,Text::Type,Text::Size,Text::ParentFolder}
 };
 
 }
@@ -64,7 +66,6 @@ void Window::hint(Command action) {
     case Recycle: tip=tr(Text::RecycleTip); break;
     case Settings: tip=wstring(tr(Text::Settings))+L"  Ctrl+,"; break;
     case More: tip=tr(Text::More); break;
-    case AddBasket: tip=tr(Text::BasketTip); break;
     case NewFolder: tip=tr(Text::NewFolderTip); break;
     case Preview: tip=tr(Text::Preview); break;
     case Dual: tip=tr(Text::Split); break;
@@ -74,7 +75,6 @@ void Window::hint(Command action) {
     case Pin: tip=tr(Text::PinTip); break;
     case PickRoot: tip=report->root.native(); break;
     case PickRight: tip=report->right.native(); break;
-    case ClearBasket: tip=tr(Text::RemoveTip); break;
     default: tip.clear();
     }
 }
@@ -142,10 +142,6 @@ void Window::beginReport(Path root,Path right) {
     if (tool==Tool::Tags) {
         for (const auto& [path,mask]:tags)
             if (tagFilter==allTags || (mask&(1u<<tagFilter))) report->rows.push_back({path});
-    }
-    if (tool==Tool::Basket) {
-        report->rows.reserve(basket.size());
-        for (const auto& path:basket) report->rows.push_back({path});
     }
     scanning=true;
     largest.clear();
@@ -251,7 +247,7 @@ void Window::layoutTool() {
         ShowWindow(results,SW_HIDE);
         return;
     }
-    reportY=px(tool==Tool::Space?304:tool==Tool::Basket?152:198);
+    reportY=px(tool==Tool::Space?304:198);
     if (tool==Tool::Tags) reportY=px(132);
     const int width=content.right-content.left-px(32);
     MoveWindow(results,content.left+px(16),reportY,width,content.bottom-reportY,TRUE);
@@ -261,7 +257,7 @@ void Window::layoutTool() {
     const int sizes[]{available-last-px(202),px(98),px(104),last};
     for (int i=0;i<4;++i) {
         LVCOLUMNW col{LVCF_TEXT|LVCF_WIDTH};
-        col.pszText=const_cast<LPWSTR>(tr(columns[int(tool==Tool::Tags?Tool::Basket:tool)][i]));
+        col.pszText=const_cast<LPWSTR>(tr(columns[int(tool)][i]));
         col.cx=sizes[i];
         ListView_SetColumn(results,i,&col);
     }
@@ -276,7 +272,6 @@ void Window::drawTool(HDC dc) {
     button(dc,{left,px(10),left+px(116),px(48)},ShowTool,active,0,L"\uE72B",tr(Text::BackToFiles));
     const int edge=content.right-px(142);
     const bool tagged=tool==Tool::Tags;
-    const bool collection=tagged || tool==Tool::Basket;
     const bool colored=tagged && tagFilter!=allTags;
     if (colored) tagDot(dc,left+px(140),px(29),px(18),tagFilter);
     label(dc,{left+px(colored?158:130),0,edge-px(116),px(58)},tr(tagged?tagNames[tagFilter]:titles[int(tool)]),titleFont,ink);
@@ -286,11 +281,11 @@ void Window::drawTool(HDC dc) {
     }
     const auto& job=*report;
     const auto selected=ListView_GetSelectedCount(results);
-    const auto scanLabel=collection?tr(Text::Refresh):tr(Text::Rescan);
+    const auto scanLabel=tagged?tr(Text::Refresh):tr(Text::Rescan);
     button(dc,{edge-px(108),px(10),edge,px(48)},scanning?CancelScan:ScanAgain,active,0,
            scanning?L"\uE711":L"\uE72C",scanning?tr(Text::Stop):scanLabel);
     int y=px(66);
-    if (!collection) {
+    if (!tagged) {
         const bool compare=tool==Tool::Compare;
         const int mid=left+width/2;
         const int pathEnd=compare?mid-px(4):right;
@@ -310,14 +305,6 @@ void Window::drawTool(HDC dc) {
         action(LocateItem,tr(Text::Reveal),148,selected==1);
         action(EditTags,tr(Text::EditTags),110,selected);
         action(RemoveTag,tr(colored?Text::RemoveTag:Text::ClearTags),118,selected);
-    }
-    if (tool==Tool::Basket) {
-        action(BasketCopy,tr(Text::CopyTo),94,selected);
-        action(BasketMove,tr(Text::MoveTo),94,selected);
-        action(BasketRename,tr(Text::Rename),80,selected);
-        action(LocateItem,tr(Text::Locate),68,selected==1);
-        action(RemoveBasket,tr(Text::Remove),84,selected);
-        action(ClearBasket,tr(Text::Clear),60,!basket.empty());
     }
     if (tool==Tool::Compare) {
         const bool wide=width>=px(640);
@@ -350,8 +337,6 @@ void Window::drawTool(HDC dc) {
     if (!scanning && !job.cancelled && !job.issue.empty()) status=job.issue;
     if (ready) {
         if (tagged && rowIndex.empty()) status=tr(Text::TagsEmpty);
-        if (tool==Tool::Basket) status=basket.empty()?tr(Text::BasketEmpty):
-            tr(Text::Total)+to_wstring(basket.size())+tr(Text::BasketSummary);
         if (tool==Tool::Compare) status=to_wstring(job.differences)+tr(Text::DiffCount)+
             to_wstring(job.rows.size()-job.differences)+tr(Text::SameCount);
         if (job.skipped) status+=tr(Text::SkippedCount)+to_wstring(job.skipped)+tr(Text::Items);
@@ -429,7 +414,7 @@ LRESULT Window::toolNotify(NMHDR* header) {
     if (tool==Tool::Tags && header->code==NM_RCLICK) {
         auto point=reinterpret_cast<NMITEMACTIVATE*>(header)->ptAction;
         ClientToScreen(results,&point);
-        tagMenu(point);
+        tagMenu(point,true);
         return 0;
     }
     if (header->code==NM_DBLCLK && reinterpret_cast<NMITEMACTIVATE*>(header)->iItem>=0)
@@ -443,7 +428,7 @@ LRESULT Window::toolNotify(NMHDR* header) {
     wstring value;
     const bool waiting=row.state==SizeState::Pending;
     const bool measuring=row.state==SizeState::Counting;
-    const bool collection=tool==Tool::Basket || tool==Tool::Tags;
+    const bool tagged=tool==Tool::Tags;
     switch (item.iSubItem) {
     case 0:
         value=tool==Tool::Compare?path.lexically_relative(row.path.empty()?report->right:report->root).wstring():
@@ -451,7 +436,7 @@ LRESULT Window::toolNotify(NMHDR* header) {
         break;
     case 1:
         if (tool==Tool::Compare) value=tr(differences[int(row.difference)]);
-        if (collection) value=row.difference==Difference::Unreadable?tr(Text::Unavailable):row.directory()?tr(Text::Folder):tr(Text::File);
+        if (tagged) value=row.difference==Difference::Unreadable?tr(Text::Unavailable):row.directory()?tr(Text::Folder):tr(Text::File);
         if (tool==Tool::Space) {
             value=to_wstring(row.count);
             if (waiting) value=tr(Text::Pending);
@@ -460,14 +445,14 @@ LRESULT Window::toolNotify(NMHDR* header) {
         }
         break;
     case 2:
-        if (row.path.empty() || (collection && row.difference==Difference::Unreadable)) break;
+        if (row.path.empty() || (tagged && row.difference==Difference::Unreadable)) break;
         if (tool==Tool::Tags && row.directory()) break;
         if (tool==Tool::Space && row.state!=SizeState::Complete) break;
         value=row.directory() && tool!=Tool::Space?tr(Text::Folder):formatSize(row.size);
         break;
     case 3:
         if (tool==Tool::Space) value=waiting || (measuring && !row.size)?L"—":percent(row.size,report->total);
-        if (collection) value=path.parent_path().wstring();
+        if (tagged) value=path.parent_path().wstring();
         if (tool==Tool::Compare && !row.other.empty()) {
             const bool dir=row.difference==Difference::Type?!row.directory():row.directory();
             value=dir?tr(Text::Folder):formatSize(row.second);
@@ -488,57 +473,31 @@ vector<Path> Window::toolSelection(bool right) const {
     return paths;
 }
 
-void Window::addBasket(const vector<Path>& paths) {
-    std::unordered_set<wstring> seen;
-    for (const auto& path:basket) seen.insert(lower(path.native()));
-    for (const auto& path:paths)
-        if (seen.insert(lower(path.native())).second) basket.push_back(path);
-    if (tool==Tool::Basket) beginReport(tab().path);
-    InvalidateRect(hwnd,nullptr,FALSE);
-}
-
-void Window::updateBasket(const Changes& changes,bool reverse) {
-    if (changes.empty() || (basket.empty() && tags.empty())) return;
+void Window::updateTagPaths(const Changes& changes,bool reverse) {
+    if (changes.empty() || tags.empty()) return;
     std::unordered_map<wstring,Path> moved;
     for (const auto& change:changes) {
         const auto& from=reverse?change.after:change.before;
         moved.emplace(lower(from.native()),reverse?change.before:change.after);
     }
-    const auto relocate=[&](Path& path) {
-        Path parent=path;
-        while (parent.has_relative_path()) {
+    TagMap updated;
+    bool changed=false;
+    for (const auto& [path,mask]:tags) {
+        auto next=path;
+        for (auto parent=path;parent.has_relative_path();parent=parent.parent_path()) {
             const auto found=moved.find(lower(parent.native()));
-            if (found!=moved.end()) {
-                if (found->second.empty()) {
-                    path.clear();
-                    return true;
-                }
-                path=parent==path?found->second:found->second/path.lexically_relative(parent);
-                return true;
-            }
-            parent=parent.parent_path();
+            if (found==moved.end()) continue;
+            changed=true;
+            next=found->second;
+            if (!next.empty() && parent!=path) next/=path.lexically_relative(parent);
+            break;
         }
-        return false;
-    };
-    if (!tags.empty()) {
-        TagMap updated;
-        bool changed=false;
-        for (const auto& [path,mask]:tags) {
-            auto next=path;
-            changed|=relocate(next);
-            if (!next.empty()) updated[std::move(next)]|=mask;
-        }
-        if (changed) {
-            tags=std::move(updated);
-            saveSettings(L"tags");
-            if (tool==Tool::Tags) beginReport(tab().path);
-        }
+        if (!next.empty()) updated[std::move(next)]|=mask;
     }
-    if (changes.front().after.empty()) return;
-    for (auto& path:basket) relocate(path);
-    std::unordered_set<wstring> seen;
-    std::erase_if(basket,[&](const Path& path){return !seen.insert(lower(path.native())).second;});
-    if (tool==Tool::Basket) beginReport(tab().path);
+    if (!changed) return;
+    tags=std::move(updated);
+    saveSettings(L"tags");
+    if (tool==Tool::Tags) beginReport(tab().path);
 }
 
 void Window::toolCommand(Command action,int index) {
@@ -551,10 +510,9 @@ void Window::toolCommand(Command action,int index) {
     if (action==EditTags) {
         POINT point;
         GetCursorPos(&point);
-        return tagMenu(point);
+        return tagMenu(point,false);
     }
     if (action==ShowTool) return showTool(Tool(index));
-    if (action==AddBasket) return addBasket(pane().selected());
     if (action==PickRoot || action==PickRight) {
         const auto path=chooseFolder(hwnd,action==PickRight?tr(Text::ChooseRight):tr(Text::ChooseScan));
         if (path.empty()) return;
@@ -575,10 +533,6 @@ void Window::toolCommand(Command action,int index) {
         reportFilter=index;
         play(filterMotion,400);
         return displayRows();
-    }
-    if (action==ClearBasket) {
-        basket.clear();
-        return beginReport(tab().path);
     }
     auto paths=toolSelection(action==LocateRight);
     if (paths.empty()) return;
@@ -608,28 +562,23 @@ void Window::toolCommand(Command action,int index) {
         if (compare) focus(int(right));
         return navigate(path.parent_path(),false,path);
     }
-    if (action==RemoveBasket) {
-        const std::unordered_set<Path> selected(paths.begin(),paths.end());
-        std::erase_if(basket,[&](const Path& path){return selected.contains(path);});
-        return beginReport(tab().path);
-    }
-    if (action==BasketRename) {
+    if (action==RenameTagged) {
         Changes changes;
         editing=true;
         const bool accepted=editNames(hwnd,paths,changes);
         editing=false;
         if (!accepted || !applyNames(hwnd,changes,false)) return;
-        updateBasket(changes,false);
+        updateTagPaths(changes,false);
         undo.push_back(std::move(changes));
         return;
     }
-    if (action==BasketCopy || action==BasketMove) {
-        const auto target=chooseFolder(hwnd,action==BasketMove?tr(Text::MoveSelected):tr(Text::CopySelected));
+    if (action==CopyTagged || action==MoveTagged) {
+        const auto target=chooseFolder(hwnd,action==MoveTagged?tr(Text::MoveSelected):tr(Text::CopySelected));
         if (target.empty()) return;
-        if (action==BasketMove && MessageBoxW(hwnd,(tr(Text::MovePrefix)+to_wstring(paths.size())+tr(Text::MoveSuffix)+
+        if (action==MoveTagged && MessageBoxW(hwnd,(tr(Text::MovePrefix)+to_wstring(paths.size())+tr(Text::MoveSuffix)+
             target.wstring()+tr(Text::Question)).c_str(),tr(Text::MoveFiles),MB_OKCANCEL|MB_ICONQUESTION)!=IDOK) return;
         tasks=true;
         showTool(Tool::Browse);
-        queue({action==BasketMove?Cut:Copy,std::move(paths),target});
+        queue({action==MoveTagged?Cut:Copy,std::move(paths),target});
     }
 }

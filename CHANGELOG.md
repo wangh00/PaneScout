@@ -1,5 +1,27 @@
 # Changelog
 
+## v0.8.1
+
+**[Download / 下载 PaneScout.exe · Windows x64](https://github.com/wangh00/PaneScout/releases/download/v0.8.1/PaneScout.exe)** · [Website / 官网](https://panescout.whyyzs.de/)
+
+### English
+
+- **Rounded window corners** scale with your display. The dimmed backdrop follows the same outline when you open a dialog. Maximize the window to use the full work area, then restore it to bring the rounded corners back.
+- **A shorter sidebar at startup** keeps tags, tools and workspaces in view. PaneScout still opens on the drive overview. Open a drive or a folder such as Desktop or Downloads from there to expand **This PC** and highlight your destination.
+- **Organize files from the tag view.** Select items from different folders and right-click to copy, move or rename them together. **F2** also opens the rename dialog. The temporary basket and its **Ctrl+B** and **Ctrl+Shift+B** shortcuts have been removed.
+- **Delete in a tag view** removes the current color. In **All tags**, it clears all colors from the selection. Both actions keep the original files.
+
+**Upgrade** — Close PaneScout and replace only `PaneScout.exe`. Keep the adjacent `Data` folder to retain tags, settings, workspaces and indexes.
+
+### 中文说明
+
+- **窗口圆角**随系统缩放比例调整，打开弹窗时遮罩贴合主窗口轮廓。最大化时四角贴边，还原后恢复圆角。
+- **启动时折叠左栏「此电脑」**，给标签、整理工具和工作区留出更多空间。主页仍显示磁盘总览。点击磁盘或桌面、下载等常用文件夹，左栏会自动展开并高亮对应位置。
+- **跨目录批量操作移到标签页**。选中来自不同目录的项目，右键即可统一复制、移动或改名，也可以按 **F2** 改名。移除暂存篮和对应的 **Ctrl+B**、**Ctrl+Shift+B** 快捷键。
+- **在标签页按 Delete** 只移除当前颜色。在「所有标签」中按 Delete 会清除选中项的全部颜色，两种操作都会保留原文件。
+
+**升级方法** — 关闭 PaneScout，只替换原目录中的 `PaneScout.exe`，保留旁边的 `Data` 文件夹即可沿用标签、设置、工作区和索引。
+
 ## v0.8.0
 
 **[Download / 下载 PaneScout.exe · Windows x64](https://github.com/wangh00/PaneScout/releases/download/v0.8.0/PaneScout.exe)** · [Website / 官网](https://panescout.whyyzs.de/)

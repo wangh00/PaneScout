@@ -191,7 +191,7 @@ void Window::drawSidebar(HDC dc) {
     const int foldTop=computer+(foldIndex+2)*step;
     const int tagsTop=computer+(1+count)*step+gap+height-hiddenHeight;
     const int tools=tagsTop+(tagsExpanded?(allTags+1)*step:0)+gap+height;
-    const int workspaces=tools+3*step+gap+height;
+    const int workspaces=tools+2*step+gap+height;
     maxScroll=std::max(0,workspaces+(1+int(spaces.size()))*step+gap-int(view.bottom));
     scroll=std::min(scroll,maxScroll);
     const int begin=std::max(0,(scroll-computer-step)/step);
@@ -210,7 +210,8 @@ void Window::drawSidebar(HDC dc) {
     int selected=-1;
     if (tool==Tool::Computer) selected=computer;
     if (tool==Tool::Tags && tagsExpanded) selected=tagsTop+tagFilter*step;
-    if (tool>=Tool::Basket && tool<=Tool::Space) selected=tools+(int(tool)-1)*step;
+    if (tool==Tool::Compare) selected=tools;
+    if (tool==Tool::Space) selected=tools+step;
     if (tool==Tool::Browse) {
         const auto current=[&](const Path& path) {return !_wcsicmp(path.c_str(),tab().path.c_str());};
         if (current(places[0].path)) selected=quick;
@@ -308,9 +309,8 @@ void Window::drawSidebar(HDC dc) {
             row(tagsTop+i*step,ShowTag,i,L"\uE8EC",tr(tagNames[i]),gap);
     }
     group(tools,tr(Text::Tools));
-    row(tools,ShowTool,int(Tool::Basket),L"\uE7BF",basket.empty()?tr(Text::Basket):tr(Text::BasketCount)+to_wstring(basket.size()),gap);
-    row(tools+step,ShowTool,int(Tool::Compare),L"\uE8AB",tr(Text::Compare),gap);
-    row(tools+2*step,ShowTool,int(Tool::Space),L"\uEB05",tr(Text::Space),gap);
+    row(tools,ShowTool,int(Tool::Compare),L"\uE8AB",tr(Text::Compare),gap);
+    row(tools+step,ShowTool,int(Tool::Space),L"\uEB05",tr(Text::Space),gap);
     group(workspaces,tr(Text::Workspaces));
     for (int i=0;i<int(spaces.size());++i)
         row(workspaces+step*i,LoadSpace,i,L"\uE8B7",spaces[i].name,gap);
