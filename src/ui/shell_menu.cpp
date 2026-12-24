@@ -228,7 +228,7 @@ void readShortcuts(HMENU menu,IContextMenu* context,ShellChannel& channel,size_t
 
 int serve(ShellChannel& channel,const Path& directory,const vector<Path>& paths) {
     const auto point=channel.point;
-    const auto owner=CreateWindowExW(WS_EX_TOOLWINDOW,WC_STATICW,L"PaneScout.Menu",WS_POPUP,
+    const auto owner=CreateWindowExW(WS_EX_TOOLWINDOW,WC_STATICW,L"Wclar.Menu",WS_POPUP,
                                     point.x,point.y,1,1,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
     if (!owner) return ERROR_INVALID_WINDOW_HANDLE;
     const bool suggestions=channel.mode==ShellMode::Suggestions;

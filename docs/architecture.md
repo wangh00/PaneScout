@@ -1,6 +1,6 @@
-# PaneScout architecture
+# Wclar architecture
 
-PaneScout is a native C++20 application. Each top-level Win32 window owns a `Window` instance with two panes. Each pane keeps its own tabs, navigation history, sort order and selection. The window thread runs the message loop and owns the controls.
+Wclar is a native C++20 application. Each top-level Win32 window owns a `Window` instance with two panes. Each pane keeps its own tabs, navigation history, sort order and selection. The window thread runs the message loop and owns the controls.
 
 | Directory | Responsibility |
 | --- | --- |
@@ -20,7 +20,7 @@ A pane starts a scan for its current tab. Workers queue batches and notify the w
 
 - **Filter** matches the names already held by the pane.
 - **Conditional search** enumerates the directory tree on demand. It can filter by name, extension, size and modification date.
-- **Indexed search** keeps a catalog per root, persists it under `%USERPROFILE%/.panescout/Index` and checks cached data against the volume. Full-volume NTFS enumeration and journal updates depend on access and volume support. Directory walking and change notifications cover other cases.
+- **Indexed search** keeps a catalog per root, persists it under `%USERPROFILE%/.wclar/Index` and checks cached data against the volume. Full-volume NTFS enumeration and journal updates depend on access and volume support. Directory walking and change notifications cover other cases.
 
 ## Folder size cache
 
@@ -32,7 +32,7 @@ The database is capped at 32 MiB and 30,000 independent roots. Eviction removes 
 
 ## Local files
 
-The data directory is `.panescout` under the Windows profile folder (`FOLDERID_Profile`). On creation, PaneScout imports recognized files from the legacy `Data` directory beside the executable. `settings.json` holds preferences, tags, pins and workspaces. `Index/*.mfi` contains search catalogs and `FolderSize/tree.db` stores folder totals. Batch rename can write a recovery record in `Recovery` before renaming items. These files can include private file names and paths. The release workflow publishes the license-bearing `PaneScout.exe` and a signed `update.json` manifest.
+The data directory is `.wclar` under the Windows profile folder (`FOLDERID_Profile`). On creation, Wclar imports user data from `.panescout` or, for older installations, the `Data` directory beside the executable. The startup mutex serializes the import. Wclar stages settings before publishing the new profile. It can hard-link immutable index snapshots and move a clean folder size database without copying either cache. Executables and lock files stay behind. `settings.json` holds preferences, tags, pins and workspaces. `Index/*.mfi` contains search catalogs and `FolderSize/tree.db` stores folder totals. Batch rename can write a recovery record in `Recovery` before renaming items. These files can include private file names and paths. The release workflow publishes the license-bearing `Wclar.exe` and a signed `update.json` manifest.
 
 ## Software updates
 

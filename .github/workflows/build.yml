@@ -30,7 +30,7 @@ jobs:
         shell: python
         run: |
           from pathlib import Path
-          exe = Path("dist/PaneScout.exe").read_bytes()
+          exe = Path("dist/Wclar.exe").read_bytes()
           if not exe.startswith(b"MZ") or Path("LICENSE").read_bytes() not in exe:
               raise SystemExit("Expected a Windows executable with the embedded license")
           if b"api-ms-win-core-errorhandling-l1-1-3.dll" in exe.lower():

@@ -22,7 +22,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $tag = $env:GITHUB_REF_NAME
-          $exe = Get-Item dist/PaneScout.exe
+          $exe = Get-Item dist/Wclar.exe
           $version = $exe.VersionInfo.ProductVersion
           if ($tag -cne "v$version") { throw "Tag $tag does not match version $version" }
           gh release view $tag --repo $env:GITHUB_REPOSITORY --json url
@@ -35,12 +35,14 @@ jobs:
       - name: Sign the update manifest
         if: steps.prepare.outputs.publish == 'true'
         env:
-          PANESCOUT_UPDATE_KEY: ${{ secrets.PANESCOUT_UPDATE_KEY }}
+          WCLAR_UPDATE_KEY: ${{ secrets.PANESCOUT_UPDATE_KEY }}
         run: .\scripts\sign-update.ps1
-      - name: Publish PaneScout and the signed manifest
+      - name: Publish Wclar and the signed manifest
         if: steps.prepare.outputs.publish == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           $tag = $env:GITHUB_REF_NAME
-          gh release create $tag dist/PaneScout.exe dist/update.json --repo $env:GITHUB_REPOSITORY --verify-tag --title "PaneScout $tag" --notes-file .cache/notes.md
+          # Existing clients request the old filename and verify the same signed bytes.
+          Copy-Item -LiteralPath dist/Wclar.exe -Destination dist/PaneScout.exe
+          gh release create $tag dist/Wclar.exe dist/PaneScout.exe dist/update.json --repo $env:GITHUB_REPOSITORY --verify-tag --title "Wclar $tag" --notes-file .cache/notes.md

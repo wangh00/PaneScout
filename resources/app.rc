@@ -3,17 +3,17 @@
 #include <commctrl.h>
 #include "ids.h"
 
-ID_APP_ICON ICON "icons/PaneScout.ico"
+ID_APP_ICON ICON "icons/Wclar.ico"
 ID_UPDATE_KEY RCDATA "update-key.bin"
 "LICENSE" RCDATA "../LICENSE"
 
 #define STRINGIFY_IMPL(x) #x
 #define STRINGIFY(x) STRINGIFY_IMPL(x)
-#define VERSION_TEXT STRINGIFY(PANE_VERSION_MAJOR) "." STRINGIFY(PANE_VERSION_MINOR) "." STRINGIFY(PANE_VERSION_PATCH)
+#define VERSION_TEXT STRINGIFY(WCLAR_VERSION_MAJOR) "." STRINGIFY(WCLAR_VERSION_MINOR) "." STRINGIFY(WCLAR_VERSION_PATCH)
 
 VS_VERSION_INFO VERSIONINFO
-FILEVERSION PANE_VERSION_MAJOR,PANE_VERSION_MINOR,PANE_VERSION_PATCH,0
-PRODUCTVERSION PANE_VERSION_MAJOR,PANE_VERSION_MINOR,PANE_VERSION_PATCH,0
+FILEVERSION WCLAR_VERSION_MAJOR,WCLAR_VERSION_MINOR,WCLAR_VERSION_PATCH,0
+PRODUCTVERSION WCLAR_VERSION_MAJOR,WCLAR_VERSION_MINOR,WCLAR_VERSION_PATCH,0
 FILEOS VOS_NT_WINDOWS32
 FILETYPE VFT_APP
 BEGIN
@@ -21,13 +21,13 @@ BEGIN
     BEGIN
         BLOCK "040904B0"
         BEGIN
-            VALUE "FileDescription", "PaneScout File Manager"
+            VALUE "FileDescription", "Wclar File Manager"
             VALUE "FileVersion", VERSION_TEXT
-            VALUE "InternalName", "PaneScout"
+            VALUE "InternalName", "Wclar"
             VALUE "LegalCopyright", "Copyright (c) 2026 wangh00"
             VALUE "Comments", "MIT + NO CLAUDE License (MITNC-1.0)"
-            VALUE "OriginalFilename", "PaneScout.exe"
-            VALUE "ProductName", "PaneScout"
+            VALUE "OriginalFilename", "Wclar.exe"
+            VALUE "ProductName", "Wclar"
             VALUE "ProductVersion", VERSION_TEXT
         END
     END

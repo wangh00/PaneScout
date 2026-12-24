@@ -14,10 +14,10 @@ wstring controlText(HWND control) {
 }
 
 void showError(HWND owner, const wstring& message) {
-    MessageBoxW(owner, message.c_str(), L"PaneScout", MB_OK | MB_ICONWARNING);
+    MessageBoxW(owner, message.c_str(), L"Wclar", MB_OK | MB_ICONWARNING);
 }
 
-static constexpr wchar_t windowClass[] = L"PaneScout.Window";
+static constexpr wchar_t windowClass[] = L"Wclar.Window";
 static int windows = 0;
 static HWND broker;
 static wstring brokerClass;
@@ -82,11 +82,11 @@ static LRESULT CALLBACK brokerProcedure(HWND hwnd,UINT msg,WPARAM w,LPARAM l) {
 
 static bool startInstance(HINSTANCE instance,const Path& profile,const Path& folder,bool separate) {
     const auto id=to_wstring(std::hash<wstring>{}(lower(profile.native())));
-    brokerClass=L"PaneScout.Instance."+id;
+    brokerClass=L"Wclar.Instance."+id;
     wchar_t exe[32768];
     GetModuleFileNameW(nullptr,exe,ARRAYSIZE(exe));
     const auto title=to_wstring(std::hash<wstring>{}(lower(exe)))+(IsUserAnAdmin()?L".admin":L".user");
-    const auto mutex=CreateMutexW(nullptr,FALSE,(L"Local\\PaneScout.Start."+id).c_str());
+    const auto mutex=CreateMutexW(nullptr,FALSE,(L"Local\\Wclar.Start."+id).c_str());
     const auto wait=WaitForSingleObject(mutex,5000);
     if (wait!=WAIT_OBJECT_0 && wait!=WAIT_ABANDONED) {
         CloseHandle(mutex);
@@ -117,6 +117,7 @@ static bool startInstance(HINSTANCE instance,const Path& profile,const Path& fol
             }
         }
     }
+    if (!Window::initializeData(profile)) return false;
     WNDCLASSW channel{};
     channel.lpfnWndProc=brokerProcedure;
     channel.hInstance=instance;
@@ -128,7 +129,7 @@ static bool startInstance(HINSTANCE instance,const Path& profile,const Path& fol
         showError(nullptr,errorText(GetLastError()));
         return false;
     }
-    writerMutex=CreateMutexW(nullptr,FALSE,(L"Local\\PaneScout.Writer."+id).c_str());
+    writerMutex=CreateMutexW(nullptr,FALSE,(L"Local\\Wclar.Writer."+id).c_str());
     return true;
 }
 
@@ -185,7 +186,7 @@ bool launch(const Path& path,const Tab* detached) {
     const UINT dpi = GetDpiForSystem();
     const int width = std::min(GetSystemMetrics(SM_CXSCREEN) - 40, MulDiv(1200, dpi, 96));
     const int height = std::min(GetSystemMetrics(SM_CYSCREEN) - 90, MulDiv(760, dpi, 96));
-    const auto hwnd = CreateWindowExW(0, windowClass, L"PaneScout", WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
+    const auto hwnd = CreateWindowExW(0, windowClass, L"Wclar", WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
         CW_USEDEFAULT, CW_USEDEFAULT, width, height, nullptr, nullptr, GetModuleHandleW(nullptr),
         &request);
     if (!hwnd) {
@@ -282,7 +283,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         return 1;
     }
     if (pid && (arg==L"--update-restart" || arg==L"--update-exit")) {
-        Window::initializeData(profile);
+        Window::data=profile/L".wclar";
         const auto code=applyUpdate(pid,arg==L"--update-restart");
         OleUninitialize();
         return code;
@@ -293,7 +294,6 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         OleUninitialize();
         return 0;
     }
-    Window::initializeData(profile);
     claimWriter();
     INITCOMMONCONTROLSEX controls{sizeof(controls), ICC_LISTVIEW_CLASSES | ICC_STANDARD_CLASSES | ICC_BAR_CLASSES};
     InitCommonControlsEx(&controls);

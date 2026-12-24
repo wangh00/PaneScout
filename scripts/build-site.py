@@ -6,16 +6,17 @@ from pathlib import Path
 
 root = Path(__file__).resolve().parents[1]
 site = root / "website"
-output = root / ".cache" / "pages" / "PaneScout"
+output = root / ".cache" / "pages" / "Wclar"
 output.mkdir(parents=True, exist_ok=True)
 
 release = json.loads(subprocess.check_output([
-    "gh", "release", "view", "--repo", "wangh00/PaneScout", "--json", "tagName,assets"
+    "gh", "release", "view", "--repo", "wangh00/Wclar", "--json", "tagName,assets"
 ]))
-exe = next(asset for asset in release["assets"] if asset["name"] == "PaneScout.exe")
+assets = {asset["name"]: asset for asset in release["assets"]}
+exe = assets.get("Wclar.exe") or assets["PaneScout.exe"]
 if any(asset["name"] == "update.json" for asset in release["assets"]):
     subprocess.run([
-        "gh", "release", "download", release["tagName"], "--repo", "wangh00/PaneScout",
+        "gh", "release", "download", release["tagName"], "--repo", "wangh00/Wclar",
         "--pattern", "update.json", "--dir", str(output), "--clobber"
     ], check=True)
 else:
@@ -23,6 +24,7 @@ else:
 page = (site / "index.html").read_text(encoding="utf-8")
 page = page.replace("{{version}}", escape(release["tagName"]))
 page = page.replace("{{size}}", f"{exe['size'] / 1024**2:.2f}")
+page = page.replace("{{asset_name}}", escape(exe["name"]))
 page = page.replace("{{asset_url}}", escape(exe["url"]))
 page = page.replace("{{sha256}}", exe["digest"].removeprefix("sha256:"))
 (output / "index.html").write_text(page, encoding="utf-8")
@@ -31,4 +33,4 @@ for filename in ("style.css", "site.js", "ribbon.svg"):
 for filename in ("dual-pane.png", "tags.png", "search.png", "preview.png", "home.png", "appearance.png",
                  "space.png", "updates.png", "archive-zh.png", "archive-en.png"):
     shutil.copyfile(root / "docs" / "images" / filename, output / filename)
-shutil.copyfile(root / "resources" / "icons" / "PaneScout.ico", output / "PaneScout.ico")
+shutil.copyfile(root / "resources" / "icons" / "Wclar.ico", output / "Wclar.ico")

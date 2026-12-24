@@ -38,7 +38,7 @@ mirror.onclick = async () => {
     }
     const link = document.createElement("a");
     link.href = URL.createObjectURL(file);
-    link.download = "PaneScout.exe";
+    link.download = mirror.dataset.name;
     link.click();
     setTimeout(() => URL.revokeObjectURL(link.href), 30000);
     showDownloadStatus("verified");
@@ -53,12 +53,12 @@ function setDark(dark) {
   root.classList.toggle("dark", dark);
   theme.querySelector("use").setAttribute("href", dark ? "#sun" : "#moon");
 }
-const savedTheme = localStorage.getItem("panescout.theme");
+const savedTheme = localStorage.getItem("wclar.theme") ?? localStorage.getItem("panescout.theme");
 setDark(savedTheme ? savedTheme === "dark" : matchMedia("(prefers-color-scheme: dark)").matches);
 theme.onclick = () => {
   const dark = !root.classList.contains("dark");
   setDark(dark);
-  localStorage.setItem("panescout.theme", dark ? "dark" : "light");
+  localStorage.setItem("wclar.theme", dark ? "dark" : "light");
 };
 
 function openMenu(open) {
@@ -174,9 +174,9 @@ function setLanguage(english) {
   search.value = "";
   filterFiles();
 }
-const language = localStorage.getItem("panescout.lang") ?? navigator.language;
+const language = localStorage.getItem("wclar.lang") ?? localStorage.getItem("panescout.lang") ?? navigator.language;
 setLanguage(!language.toLowerCase().startsWith("zh"));
 document.querySelector("#language").onclick = () => {
   setLanguage(root.lang !== "en");
-  localStorage.setItem("panescout.lang", root.lang);
+  localStorage.setItem("wclar.lang", root.lang);
 };

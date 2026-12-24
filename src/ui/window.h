@@ -490,7 +490,7 @@ struct Window {
     Workspace captureSpace() const;
     bool saveSession() const;
     bool restoreSession();
-    static void initializeData(const Path& profile);
+    static bool initializeData(const Path& profile);
     wstring configError;
     FILETIME settingsModified{};
     Tool tool=Tool::Browse;

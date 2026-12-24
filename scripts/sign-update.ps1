@@ -1,6 +1,6 @@
 using namespace System.Security.Cryptography
 $ErrorActionPreference = 'Stop'
-$exe = Get-Item dist/PaneScout.exe
+$exe = Get-Item dist/Wclar.exe
 $version = $exe.VersionInfo.ProductVersion
 if ($env:GITHUB_REF_NAME -cne "v$version" -or $exe.Length -gt 16MB) { throw 'Invalid release version or size' }
 $notes = Get-Content .cache/notes.md -Encoding utf8
@@ -24,7 +24,7 @@ $payload = [ordered]@{
 $key = [ECDsaCng]::new()
 try {
     $read = 0
-    $key.ImportPkcs8PrivateKey([Convert]::FromBase64String($env:PANESCOUT_UPDATE_KEY), [ref]$read)
+    $key.ImportPkcs8PrivateKey([Convert]::FromBase64String($env:WCLAR_UPDATE_KEY), [ref]$read)
     $public = $key.Key.Export([CngKeyBlobFormat]::EccPublicBlob)
     $expected = [IO.File]::ReadAllBytes((Resolve-Path resources/update-key.bin))
     if ([Convert]::ToBase64String($public) -cne [Convert]::ToBase64String($expected)) {

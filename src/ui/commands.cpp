@@ -915,7 +915,7 @@ void Window::command(Command action,int index) {
         const auto& first=paths.front();
         if (action==Properties && paths.size()>1) return multiProperties(paths);
         if (action==Open && paths.size()>1) {
-            if (paths.size()>15 && MessageBoxW(hwnd,tr(Text::OpenMany),L"PaneScout",
+            if (paths.size()>15 && MessageBoxW(hwnd,tr(Text::OpenMany),L"Wclar",
                 MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2)!=IDYES) return;
             vector<Path> folders;
             for (const auto& path:paths) {

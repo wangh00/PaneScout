@@ -214,7 +214,7 @@ void Window::displayRows() {
 
 void Window::layoutTool() {
     const auto name=tool==Tool::Shell?shellTitle():wstring(tr(titles[int(tool)]));
-    const auto title=name+L"  —  PaneScout";
+    const auto title=name+L"  —  Wclar";
     if (controlText(hwnd)!=title) SetWindowTextW(hwnd,title.c_str());
     if (tool==Tool::Shell) {
         ShowWindow(results,SW_HIDE);

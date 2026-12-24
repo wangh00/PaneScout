@@ -1,8 +1,34 @@
 # Changelog
 
+## v1.0.0
+
+**[Download / 下载 Wclar.exe · Windows x64](https://github.com/wangh00/Wclar/releases/download/v1.0.0/Wclar.exe)** · [Website / 官网](https://panescout.whyyzs.de/)
+
+### English
+
+- **PaneScout is now Wclar.** The original icon stays. The sidebar shows the new name above your pinned folders and the version beside Settings.
+- **Keep your setup.** On first launch Wclar imports settings, tags, pins, workspaces, saved windows, update preferences and rename recovery records from `%USERPROFILE%\.panescout` into `.wclar`. Compatible search indexes and folder sizes can be reused.
+- **Restore more of your workspace.** Saved tabs remember search terms, scope, column filters, sorting, scroll position and up to 256 selected items per tab.
+- **Manage transfers.** Reorder or cancel waiting tasks. Before retrying a copy or move, Wclar checks whether the source was replaced. Right-click a folder to paste into it, or press Ctrl+Shift+V to paste shortcuts in the current folder.
+- **See more file details.** Add columns for media, owner, space on disk and cloud sync status. Wclar requests extra properties as needed. Press Alt+Shift+P for the details pane.
+- **Use familiar shortcuts.** Ctrl+Shift+9 switches to compact details and Ctrl+Shift+6 restores normal spacing. Ctrl+Space toggles one item without clearing other selections. Shift+F10 also works in the sidebar.
+
+**Upgrading** — In PaneScout v0.9.0 or later, open Settings → Software update. Updates keep your current executable name so shortcuts work. The two EXE downloads are identical. New users only need `Wclar.exe`. For v0.8.1 or earlier, launch it beside your old `Data` folder.
+
+### 中文说明
+
+- **PaneScout 正式更名为 Wclar**。保留原图标，在左上角显示产品名，左下角设置旁可查看版本。
+- **沿用原来的配置**。首次启动会从 `%USERPROFILE%\.panescout` 向 `.wclar` 导入设置、标签、固定目录、工作区、保存的窗口、更新偏好和批量改名恢复记录，并尽量复用搜索索引和文件夹大小缓存。
+- **恢复工作现场**。工作区可保留搜索词、搜索范围、列筛选、排序和滚动位置，每个标签页最多恢复 256 个选中项。
+- **管理传输队列**。支持调整等待顺序、取消排队任务。重试复制或移动前会检查源文件是否被同名文件替换。右键文件夹可直接粘贴到该目录，Ctrl+Shift+V 在当前目录创建快捷方式。
+- **按需查看文件详情**。可添加媒体信息、所有者、占用空间和云盘同步状态等列。按 Alt+Shift+P 打开详细信息窗格。
+- **补齐常用快捷键**。Ctrl+Shift+9 切换紧凑详细信息，Ctrl+Shift+6 恢复正常行距。Ctrl+空格切换焦点项的选中状态并保留其他选择，侧栏也可用 Shift+F10 打开右键菜单。
+
+**升级方式** — PaneScout v0.9.0 起可在「设置 → 软件更新」中升级，原文件名不变，已有快捷方式仍可使用。两个 EXE 内容完全相同，首次下载只需选择 `Wclar.exe`。v0.8.1 或更早版本请将新版程序放在原来的 `Data` 文件夹旁运行。
+
 ## v0.9.5
 
-**[Download / 下载 PaneScout.exe · Windows x64](https://github.com/wangh00/PaneScout/releases/download/v0.9.5/PaneScout.exe)** · [Website / 官网](https://panescout.whyyzs.de/)
+**[Download / 下载 PaneScout.exe · Windows x64](https://github.com/wangh00/Wclar/releases/download/v0.9.5/PaneScout.exe)** · [Website / 官网](https://panescout.whyyzs.de/)
 
 ### English
 
@@ -30,7 +56,7 @@
 
 ## v0.9.4
 
-**[Download / 下载 PaneScout.exe · Windows x64](https://github.com/wangh00/PaneScout/releases/download/v0.9.4/PaneScout.exe)** · [Website / 官网](https://panescout.whyyzs.de/)
+**[Download / 下载 PaneScout.exe · Windows x64](https://github.com/wangh00/Wclar/releases/download/v0.9.4/PaneScout.exe)** · [Website / 官网](https://panescout.whyyzs.de/)
 
 ### English
 
@@ -56,7 +82,7 @@
 
 ## v0.9.3
 
-**[Download / 下载 PaneScout.exe · Windows x64](https://github.com/wangh00/PaneScout/releases/download/v0.9.3/PaneScout.exe)** · [Website / 官网](https://panescout.whyyzs.de/)
+**[Download / 下载 PaneScout.exe · Windows x64](https://github.com/wangh00/Wclar/releases/download/v0.9.3/PaneScout.exe)** · [Website / 官网](https://panescout.whyyzs.de/)
 
 ### English
 
@@ -80,7 +106,7 @@
 
 ## v0.9.2
 
-**[Download / 下载 PaneScout.exe · Windows x64](https://github.com/wangh00/PaneScout/releases/download/v0.9.2/PaneScout.exe)** · [Website / 官网](https://panescout.whyyzs.de/)
+**[Download / 下载 PaneScout.exe · Windows x64](https://github.com/wangh00/Wclar/releases/download/v0.9.2/PaneScout.exe)** · [Website / 官网](https://panescout.whyyzs.de/)
 
 ### English
 
@@ -110,7 +136,7 @@
 
 ## v0.9.0
 
-**[Download / 下载 PaneScout.exe · Windows x64](https://github.com/wangh00/PaneScout/releases/download/v0.9.0/PaneScout.exe)** · [Website / 官网](https://panescout.whyyzs.de/)
+**[Download / 下载 PaneScout.exe · Windows x64](https://github.com/wangh00/Wclar/releases/download/v0.9.0/PaneScout.exe)** · [Website / 官网](https://panescout.whyyzs.de/)
 
 ### English
 
@@ -134,7 +160,7 @@
 
 ## v0.8.1
 
-**[Download / 下载 PaneScout.exe · Windows x64](https://github.com/wangh00/PaneScout/releases/download/v0.8.1/PaneScout.exe)** · [Website / 官网](https://panescout.whyyzs.de/)
+**[Download / 下载 PaneScout.exe · Windows x64](https://github.com/wangh00/Wclar/releases/download/v0.8.1/PaneScout.exe)** · [Website / 官网](https://panescout.whyyzs.de/)
 
 ### English
 
@@ -156,7 +182,7 @@
 
 ## v0.8.0
 
-**[Download / 下载 PaneScout.exe · Windows x64](https://github.com/wangh00/PaneScout/releases/download/v0.8.0/PaneScout.exe)** · [Website / 官网](https://panescout.whyyzs.de/)
+**[Download / 下载 PaneScout.exe · Windows x64](https://github.com/wangh00/Wclar/releases/download/v0.8.0/PaneScout.exe)** · [Website / 官网](https://panescout.whyyzs.de/)
 
 ### English
 
@@ -180,7 +206,7 @@
 
 ## v0.7.2
 
-**[Download / 下载 PaneScout.exe · Windows x64](https://github.com/wangh00/PaneScout/releases/download/v0.7.2/PaneScout.exe)**
+**[Download / 下载 PaneScout.exe · Windows x64](https://github.com/wangh00/Wclar/releases/download/v0.7.2/PaneScout.exe)**
 
 ### English
 

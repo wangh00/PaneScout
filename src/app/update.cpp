@@ -9,7 +9,7 @@
 
 using namespace winrt::Windows::Data::Json;
 
-const wchar_t* currentVersion() { return PANE_VERSION; }
+const wchar_t* currentVersion() { return WCLAR_VERSION; }
 
 namespace {
 constexpr DWORD maxManifest=64*1024, maxExe=16*1024*1024;
@@ -104,6 +104,7 @@ Release parse(const std::string& bytes) {
         const auto value=JsonObject::Parse(payload);
         const auto size=value.GetNamedNumber(L"size");
         const wstring version=value.GetNamedString(L"version").c_str();
+        // PaneScout clients verify this signed identifier and wait for the original restart event.
         if (value.GetNamedString(L"product")!=L"PaneScout" || versionOf(version)==Version{} ||
             size<1 || size>maxExe || size!=DWORD(size)) return {};
         return {version,value.GetNamedString(L"sha256").c_str(),value.GetNamedString(L"en").c_str(),
@@ -125,7 +126,7 @@ struct UpdateJob {
         bytes.clear();
         received=0;
         using Http=std::unique_ptr<void,decltype(&WinHttpCloseHandle)>;
-        Http session(WinHttpOpen(L"PaneScout/" PANE_VERSION,WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+        Http session(WinHttpOpen(L"Wclar/" WCLAR_VERSION,WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
             WINHTTP_NO_PROXY_NAME,WINHTTP_NO_PROXY_BYPASS,0),WinHttpCloseHandle);
         if (!session) return false;
         WinHttpSetTimeouts(session.get(),5000,5000,8000,10000);
@@ -155,8 +156,8 @@ struct UpdateJob {
     }
 
     void execute(bool download,int route) {
-        const wstring repo=L"/wangh00/PaneScout/releases/";
-        const auto path=repo+(download?L"download/v"+release.version+L"/PaneScout.exe":L"latest/download/update.json");
+        const wstring repo=L"/wangh00/Wclar/releases/";
+        const auto path=repo+(download?L"download/v"+release.version+L"/Wclar.exe":L"latest/download/update.json");
         const auto get=[&](const wchar_t* host,const wstring& url) {
             if (!fetch(host,url,download?release.size:maxManifest)) return false;
             if (!download) release=parse(bytes);
@@ -179,7 +180,7 @@ void refresh() {
     EnumThreadWindows(GetCurrentThreadId(),[](HWND hwnd,LPARAM)->BOOL {
         wchar_t name[64];
         GetClassNameW(hwnd,name,ARRAYSIZE(name));
-        if (!wcscmp(name,L"PaneScout.Window")) InvalidateRect(hwnd,nullptr,FALSE);
+        if (!wcscmp(name,L"Wclar.Window")) InvalidateRect(hwnd,nullptr,FALSE);
         return TRUE;
     },0);
     if (updates.panel) PostMessageW(updates.panel,Updates::changed,0,0);
@@ -214,7 +215,7 @@ void CALLBACK poll(HWND,UINT,UINT_PTR timer,DWORD) {
             state.ready=false;
             if (!store(manifest,finished->bytes)) state.status=Text::UpdateWrite;
         }
-        if (versionOf(state.latest.version)<=versionOf(PANE_VERSION)) {
+        if (versionOf(state.latest.version)<=versionOf(WCLAR_VERSION)) {
             state.latest={};
             state.status=Text::UpdateCurrent;
             DeleteFileW(package.c_str());
@@ -239,8 +240,8 @@ void Updates::start() {
     directory=Window::data/L"Updates";
     CreateDirectoryW(directory.c_str(),nullptr);
     manifest=directory/L"update.json";
-    package=directory/L"PaneScout.new.exe";
-    helper=directory/L"PaneScout.previous.exe";
+    package=directory/L"Wclar.new.exe";
+    helper=directory/L"Wclar.previous.exe";
     const auto bytes=readFile(directory/L"options.json",4096);
     if (!bytes.empty()) {
         try {
@@ -259,7 +260,7 @@ void Updates::start() {
     if (!cached.empty()) {
         latest=parse(cached);
         if (!latest.size) status=Text::UpdateInvalid;
-        if (latest.size && versionOf(latest.version)<=versionOf(PANE_VERSION)) {
+        if (latest.size && versionOf(latest.version)<=versionOf(WCLAR_VERSION)) {
             latest={};
             status=Text::UpdateCurrent;
             DeleteFileW(package.c_str());
@@ -401,7 +402,7 @@ bool Updates::install(Window& window,bool restart) {
 
 int applyUpdate(DWORD pid,bool restart) {
     const auto folder=Window::data/L"Updates";
-    const auto previous=folder/L"PaneScout.previous.exe";
+    const auto previous=folder/L"Wclar.previous.exe";
     if (runningImage()!=previous || IsUserAnAdmin()) return 1;
     winrt::handle parent(OpenProcess(SYNCHRONIZE|PROCESS_QUERY_LIMITED_INFORMATION,FALSE,pid));
     wchar_t path[32768];
@@ -411,8 +412,8 @@ int applyUpdate(DWORD pid,bool restart) {
     const auto original=readFile(previous,maxExe);
     if (original.empty() || readFile(target,maxExe)!=original || target.parent_path()==folder) return 1;
     const auto release=parse(readFile(folder/L"update.json",maxManifest));
-    const auto next=folder/L"PaneScout.new.exe";
-    if (versionOf(release.version)<=versionOf(PANE_VERSION) || !matches(readFile(next,maxExe),release)) return 1;
+    const auto next=folder/L"Wclar.new.exe";
+    if (versionOf(release.version)<=versionOf(WCLAR_VERSION) || !matches(readFile(next,maxExe),release)) return 1;
     const auto access=CreateFileW(path,DELETE,FILE_SHARE_READ|FILE_SHARE_DELETE,nullptr,OPEN_EXISTING,0,nullptr);
     if (access==INVALID_HANDLE_VALUE) return 1;
     CloseHandle(access);

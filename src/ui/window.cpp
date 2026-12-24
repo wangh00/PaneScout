@@ -975,7 +975,7 @@ void Window::focus(int side) {
     if (active!=side) networkRequest.reset();
     active = side;
     SetFocus(pane().list);
-    SetWindowTextW(hwnd,(tab().path.wstring()+L"  —  PaneScout").c_str());
+    SetWindowTextW(hwnd,(tab().path.wstring()+L"  —  Wclar").c_str());
     schedulePreview();
     InvalidateRect(hwnd,nullptr,FALSE);
 }
@@ -1077,7 +1077,7 @@ void Window::start(int side, bool rebuildIndex, std::shared_ptr<Scan> previousSc
         std::thread(readDirectory,hwnd,side,p.scan,t.path,hidden,t.sort,t.descending,t.recursive,t.query,t.downloads).detach();
     }
     if (side==active) {
-        SetWindowTextW(hwnd,(t.path.wstring()+L"  —  PaneScout").c_str());
+        SetWindowTextW(hwnd,(t.path.wstring()+L"  —  Wclar").c_str());
         schedulePreview();
     }
     InvalidateRect(hwnd,nullptr,FALSE);
@@ -1335,7 +1335,7 @@ LRESULT Window::notify(NMHDR* header) {
         sidebarFocus=false;
         revealTree.clear();
         active=side;
-        SetWindowTextW(hwnd,(tab().path.wstring()+L"  —  PaneScout").c_str());
+        SetWindowTextW(hwnd,(tab().path.wstring()+L"  —  Wclar").c_str());
         schedulePreview();
         break;
     case LVN_ENDSCROLL:
@@ -2220,7 +2220,7 @@ LRESULT Window::message(UINT msg, WPARAM w, LPARAM l) {
     case WM_DROPFILES: drop(reinterpret_cast<HDROP>(w)); return 0;
     case WM_CLOSE:
         if (transfer) {
-            MessageBoxW(hwnd,tr(Text::Busy),L"PaneScout",MB_OK);
+            MessageBoxW(hwnd,tr(Text::Busy),L"Wclar",MB_OK);
             return 0;
         }
         if (shellWorkers) {

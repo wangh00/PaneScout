@@ -1,17 +1,17 @@
-# Building PaneScout
+# Building Wclar
 
 Use Windows x64 with Visual Studio 2022 or Build Tools 2022. Select **Desktop development with C++**, the MSVC x64 tools, a Windows SDK and the CMake tools including Ninja. CMake 3.24 or newer is required.
 
 ```powershell
-git clone https://github.com/wangh00/PaneScout.git
-cd PaneScout
+git clone https://github.com/wangh00/Wclar.git
+cd Wclar
 .\scripts\build.cmd
-.\dist\PaneScout.exe
+.\dist\Wclar.exe
 ```
 
 The script uses vswhere to locate MSVC and selects the x64 environment. It configures Ninja for Release, uses the static MSVC runtime and stages the executable in `dist`. Build files go in `.cache/build`. The script sets its temporary directories inside `.cache`.
 
-The portable executable embeds the license. To create an optional local ZIP, run `.\scripts\package.cmd`. It reads the product version from the executable. The ZIP contains `PaneScout.exe` and `LICENSE`. Extract it before launching. User data is stored in `%USERPROFILE%\.panescout`.
+The portable executable embeds the license. To create an optional local ZIP, run `.\scripts\package.cmd`. It reads the product version from the executable. The ZIP contains `Wclar.exe` and `LICENSE`. Extract it before launching. User data is stored in `%USERPROFILE%\.wclar`.
 
 ## Interface translations
 
@@ -31,7 +31,7 @@ Run the same x64 executable on Windows 10 version 1607 (14393), Enterprise LTSC 
 
 ## Release process
 
-Update the version in [CMakeLists.txt](../CMakeLists.txt) and add a changelog entry with bullet points under **### English** and **### 中文说明**. After verifying the build on main, push a matching version tag. The release workflow verifies the tag against the EXE version and publishes `PaneScout.exe` and `update.json` together. Pages copies the signed manifest from that release.
+Update the version in [CMakeLists.txt](../CMakeLists.txt) and add a changelog entry with bullet points under **### English** and **### 中文说明**. After verifying the build on main, push a matching version tag. The release workflow verifies the tag against the EXE version and publishes `Wclar.exe` and `update.json` together. Pages copies the signed manifest from that release. The workflow also uploads an identical `PaneScout.exe` for v0.9.x clients. Preserve the signed `PaneScout` product ID, the restart event name, the old GitHub repository redirect and the website manifest URL for these clients.
 
 Only the signing step receives the repository secret `PANESCOUT_UPDATE_KEY` (base64 PKCS#8, ECDSA P-256). The script checks the corresponding public key against `resources/update-key.bin` before signing the UTF-8 payload with SHA-256 and a 64-byte P1363 signature. A missing or mismatched key stops publication. Keep private keys out of the repository. Existing clients trust the embedded public key, so replacing it requires a migration plan.
 

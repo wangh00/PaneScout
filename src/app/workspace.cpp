@@ -236,26 +236,36 @@ void mergeItem(JsonObject& latest,const JsonArray& source,std::wstring_view key,
 }
 }
 
-void Window::initializeData(const Path& profile) {
-    data=profile/L".panescout";
-    if (!CreateDirectoryW(data.c_str(),nullptr)) {
-        if (GetLastError()!=ERROR_ALREADY_EXISTS) showError(nullptr,tr(Text::SettingsWrite)+data.wstring());
-        return;
-    }
+bool Window::initializeData(const Path& profile) {
+    namespace fs=std::filesystem;
+    data=profile/L".wclar";
+    if (GetFileAttributesW(data.c_str())!=INVALID_FILE_ATTRIBUTES) return true;
 
-    wchar_t exe[32768];
-    GetModuleFileNameW(nullptr,exe,ARRAYSIZE(exe));
-    const auto legacy=Path(exe).parent_path()/L"Data";
     const auto local=[](const Path& path) {
         const auto flags=GetFileAttributesW(path.c_str());
         return flags!=INVALID_FILE_ATTRIBUTES && !(flags&FILE_ATTRIBUTE_REPARSE_POINT);
     };
-    if (!local(legacy)) return;
-    namespace fs=std::filesystem;
+    wchar_t exe[32768];
+    GetModuleFileNameW(nullptr,exe,ARRAYSIZE(exe));
+    const auto previous=profile/L".panescout";
+    const bool fromProfile=local(previous);
+    const auto legacy=fromProfile?previous:Path(exe).parent_path()/L"Data";
+    if (!local(legacy)) {
+        if (CreateDirectoryW(data.c_str(),nullptr)) return true;
+        showError(nullptr,tr(Text::SettingsWrite)+data.wstring());
+        return false;
+    }
+
+    // Publish the new profile only after its user data is complete.
+    const auto staging=profile/(L".wclar.import-"+to_wstring(GetCurrentProcessId()));
+    if (!CreateDirectoryW(staging.c_str(),nullptr)) {
+        showError(nullptr,tr(Text::SettingsWrite)+staging.wstring());
+        return false;
+    }
     const auto copy=[&](const Path& relative) {
-        const auto target=data/relative;
+        const auto target=staging/relative;
         fs::create_directories(target.parent_path());
-        fs::copy_file(legacy/relative,target,fs::copy_options::skip_existing);
+        fs::copy_file(legacy/relative,target);
     };
     try {
         const auto settings=legacy/L"settings.json";
@@ -263,6 +273,12 @@ void Window::initializeData(const Path& profile) {
             const auto config=readConfig(settings);
             if (config && config.HasKey(L"pins") && config.HasKey(L"workspaces"))
                 copy(L"settings.json");
+        }
+        if (fromProfile && local(legacy/L"windows.json")) copy(L"windows.json");
+        if (fromProfile && local(legacy/L"Updates")) {
+            if (local(legacy/L"Updates/options.json")) copy(L"Updates/options.json");
+            if (local(legacy/L"Updates/update.json")) copy(L"Updates/update.json");
+            if (resume && local(legacy/L"Updates/session.json")) copy(L"Updates/session.json");
         }
         for (const Path dir:{L"Recovery",L"Index"}) {
             if (!local(legacy/dir)) continue;
@@ -273,14 +289,32 @@ void Window::initializeData(const Path& profile) {
                     name.find_first_not_of(L"0123456789")!=wstring::npos)) continue;
                 GUID guid;
                 if (dir==L"Recovery" && (path.extension()!=L".tsv" || FAILED(IIDFromString(name.c_str(),&guid)))) continue;
-                if (local(path) && entry.is_regular_file()) copy(dir/path.filename());
+                if (!local(path) || !entry.is_regular_file()) continue;
+                if (dir==L"Index" && fromProfile) {
+                    // Index snapshots are replaced atomically. Reuse the bytes without copying a whole drive index.
+                    fs::create_directories(staging/dir);
+                    CreateHardLinkW((staging/dir/path.filename()).c_str(),path.c_str(),nullptr);
+                    continue;
+                }
+                copy(dir/path.filename());
             }
         }
+        fs::rename(staging,data);
+        const auto sizes=legacy/L"FolderSize";
+        if (fromProfile && local(sizes) && local(sizes/L"tree.db") &&
+            !local(sizes/L"tree.db-journal") && !local(sizes/L"tree.db-wal")) {
+            CreateDirectoryW((data/L"FolderSize").c_str(),nullptr);
+            MoveFileW((sizes/L"tree.db").c_str(),(data/L"FolderSize/tree.db").c_str());
+        }
+        return true;
     } catch (const fs::filesystem_error& error) {
         showError(nullptr,tr(Text::MigrationError)+legacy.wstring()+L"\n"+errorText(error.code().value()));
     } catch (const winrt::hresult_error&) {
         showError(nullptr,tr(Text::MigrationError)+legacy.wstring());
     }
+    std::error_code ignored;
+    fs::remove_all(staging,ignored);
+    return false;
 }
 
 void Window::loadSettings(bool refreshSettings) {
@@ -356,7 +390,7 @@ void Window::saveSettings(std::wstring_view key,const wstring& name,const std::f
     if (!configError.empty()) return;
     const auto file=data/L"settings.json";
     const auto write=[&] {
-        winrt::handle mutex(CreateMutexW(nullptr,FALSE,L"Local\\PaneScout.Settings"));
+        winrt::handle mutex(CreateMutexW(nullptr,FALSE,L"Local\\Wclar.Settings"));
         const auto wait=WaitForSingleObject(mutex.get(),2000);
         if (wait!=WAIT_OBJECT_0 && wait!=WAIT_ABANDONED) return false;
         const auto unlock=[](HANDLE handle){ReleaseMutex(handle);};

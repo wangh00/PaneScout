@@ -238,7 +238,7 @@ void Window::refreshDrives(bool force,DWORD changedMask) {
             EnumThreadWindows(ui,[](HWND target,LPARAM)->BOOL {
                 wchar_t name[64];
                 GetClassNameW(target,name,ARRAYSIZE(name));
-                if (!wcscmp(name,L"PaneScout.Window")) PostMessageW(target,DriveReady,0,0);
+                if (!wcscmp(name,L"Wclar.Window")) PostMessageW(target,DriveReady,0,0);
                 return TRUE;
             },0);
         }).detach();
@@ -575,7 +575,7 @@ bool Window::navigationKey(UINT key,bool shift) {
 
 void Window::drawSidebar(HDC dc) {
     const int step=px(34), height=px(32), gap=px(10), right=sidebar.right-px(8);
-    const int quick=px(39);
+    const int quick=px(50);
     const RECT view{0,0,sidebar.right,sidebar.bottom-px(52)};
     const int computer=quick+step*(1+int(pins.size()))+gap;
     const int count=computerExpanded?int(tree.size()):0;
@@ -667,7 +667,11 @@ void Window::drawSidebar(HDC dc) {
         const Gdiplus::Point shape[]{{-2,-4},{2,0},{-2,4}};
         g.DrawLines(&pen,shape,3);
     };
-    group(quick,tr(Text::QuickAccess));
+    if (scroll<quick) {
+        const auto icon=reinterpret_cast<HICON>(GetClassLongPtrW(hwnd,GCLP_HICON));
+        DrawIconEx(dc,px(16),px(11)-scroll,icon,px(28),px(28),0,nullptr,DI_NORMAL);
+        label(dc,{px(52),-scroll,right,quick-scroll},tr(Text::App),titleFont,ink);
+    }
     row(quick,Place,0,places[0].icon,tr(places[0].name),gap);
     for (int i=0;i<int(pins.size());++i) {
         const auto& path=pins[i];

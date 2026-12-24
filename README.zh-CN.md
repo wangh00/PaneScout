@@ -1,10 +1,11 @@
-<p align="center"><img src="resources/icons/PaneScout.png" width="104" alt="PaneScout"></p>
-<h1 align="center">PaneScout</h1>
+<p align="center"><img src="resources/icons/Wclar.png" width="104" alt="Wclar"></p>
+<h1 align="center">Wclar</h1>
 <p align="center">轻量便携的 Windows 文件管理器，支持双栏浏览、极速搜索和批量整理。</p>
 <p align="center">
-  <a href="https://github.com/wangh00/PaneScout/releases/latest/download/PaneScout.exe"><strong>下载 Windows x64 便携版</strong></a> ·
+  <a href="https://github.com/wangh00/Wclar/releases/latest/download/Wclar.exe"><strong>下载 Windows x64 便携版</strong></a> ·
   <a href="README.md">English</a> ·
   <a href="docs/shortcuts.md">快捷键</a> ·
+  <a href="https://panescout.whyyzs.de/">官网</a> ·
   <a href="CHANGELOG.md">更新日志</a>
 </p>
 
@@ -14,27 +15,27 @@
 
 ## 开始使用
 
-1. 下载 [PaneScout.exe](https://github.com/wangh00/PaneScout/releases/latest/download/PaneScout.exe)，保存到任意方便打开的位置。
-2. 双击 **PaneScout.exe** 即可运行，无需安装或解压。程序已内嵌[许可证](LICENSE)。
+1. 下载 [Wclar.exe](https://github.com/wangh00/Wclar/releases/latest/download/Wclar.exe)，保存到任意方便打开的位置。
+2. 双击 **Wclar.exe** 即可运行，无需安装或解压。程序已内嵌[许可证](LICENSE)。
 3. 从「此电脑」打开磁盘，也可以在命令行指定起始目录。
 
 ```powershell
-.\PaneScout.exe "D:\项目资料"
+.\Wclar.exe "D:\项目资料"
 ```
 
-再次运行同一个 EXE 或按 **Ctrl+N** 可打开新窗口。各窗口的标签页和搜索条件相互独立，共用文件夹大小缓存，相同搜索范围共用一份索引。需要独立进程时运行 `.\PaneScout.exe --new-process`，参数后可加目录路径。安装更新前请关闭其他窗口。
+再次运行同一个 EXE 或按 **Ctrl+N** 可打开新窗口。各窗口的标签页和搜索条件相互独立，共用文件夹大小缓存，相同搜索范围共用一份索引。需要独立进程时运行 `.\Wclar.exe --new-process`，参数后可加目录路径。安装更新前请关闭其他窗口。
 
-**Windows x64** 最低兼容目标为 Windows 10 1607，重点适配 Windows 10 企业版 LTSC 2019（1809）和 LTSC 2021（21H2）。这三个版本仍需实机验证。推荐 Windows 10 22H2 或 Windows 11。PaneScout 与系统资源管理器并存，无需安装、登录或常驻服务。
+**Windows x64** 最低兼容目标为 Windows 10 1607，重点适配 Windows 10 企业版 LTSC 2019（1809）和 LTSC 2021（21H2）。这三个版本仍需实机验证。推荐 Windows 10 22H2 或 Windows 11。Wclar 与系统资源管理器并存，无需安装、登录或常驻服务。
 
 ### 语言与视图
 
-从 v0.7.0 起，PaneScout 默认跟随 Windows 显示语言，支持简体中文、繁體中文和 English，其他语言使用英文。点击左下角的设置按钮或按 **Ctrl+,** 打开设置，选中语言后立即生效。这里也可以切换隐藏项目、文件扩展名和紧凑列表。设置保存在`%USERPROFILE%\.panescout\settings.json`。Windows 系统对话框和第三方菜单使用各自的语言设置。
+从 v0.7.0 起，Wclar 默认跟随 Windows 显示语言，支持简体中文、繁體中文和 English，其他语言使用英文。点击左下角的设置按钮或按 **Ctrl+,** 打开设置，选中语言后立即生效。这里也可以切换隐藏项目、文件扩展名和紧凑列表。设置保存在`%USERPROFILE%\.wclar\settings.json`。Windows 系统对话框和第三方菜单使用各自的语言设置。
 
 在 **设置 → 外观与壁纸** 中分别调节侧栏和顶栏的透明度。选择图片后，壁纸会居中裁切铺满整个窗口，内容区也可以单独调节透明度。程序只记录图片路径，请保留原图。
 
 ### 窗口、路径与网络
 
-- 右键标签页选择「固定标签页」，可避免中键或 Ctrl+W 误关。设置里的「启动时恢复上次的窗口和标签页」默认关闭。开启后，连续关闭的窗口会一起恢复，间隔超过 10 秒会重新计数。会话保存在 `%USERPROFILE%\.panescout\windows.json`。指定路径启动和 `--new-process` 会跳过恢复。
+- 右键标签页选择「固定标签页」，可避免中键或 Ctrl+W 误关。设置里的「启动时恢复上次的窗口和标签页」默认关闭。开启后，连续关闭的窗口会一起恢复，间隔超过 10 秒会重新计数。会话保存在 `%USERPROFILE%\.wclar\windows.json`。指定路径启动和 `--new-process` 会跳过恢复。
 - 按 **Alt+↓** 打开浏览历史。「输入过的路径」最多保留 16 个地址栏输入的目录或服务器，可在子菜单中清空。
 - 进入「此电脑 → 网络 → 网络位置」，添加 `\\服务器` 或 `\\服务器\共享`，之后从左栏「快速访问」打开。在共享根目录按 **Alt+↑** 返回服务器。按 **Esc** 可取消等待网络地址解析。
 - 在「视图 → 文件夹模板」选择常规项目、图片、音乐或视频。图片显示尺寸，音乐显示时长，视频两列都显示。系统图片、音乐、视频目录的子目录优先使用自己保存的视图，其次沿用对应系统目录的设置。
@@ -43,7 +44,7 @@
 
 选中一个或多个文件、文件夹，右键打开 **标签**，选择七种颜色中的一种。重复操作可添加其他颜色，或取消已选颜色。点击左栏的颜色或 **所有标签**，即可集中查看、打开或定位这些项目。移除标签会保留原文件。
 
-PaneScout 将标签按路径保存在`%USERPROFILE%\.panescout\settings.json`。在 PaneScout 里移动或重命名文件夹时，里面文件的标签会一起更新。在其他程序里重命名或移动后，PaneScout 会尝试根据系统通知和文件标识找回标签。
+Wclar 将标签按路径保存在`%USERPROFILE%\.wclar\settings.json`。在 Wclar 里移动或重命名文件夹时，里面文件的标签会一起更新。在其他程序里重命名或移动后，Wclar 会尝试根据系统通知和文件标识找回标签。
 
 ![在蓝色标签下查看多个目录的文件和文件夹](docs/images/tags.png)
 
@@ -51,13 +52,13 @@ PaneScout 将标签按路径保存在`%USERPROFILE%\.panescout\settings.json`。
 
 在 **设置 → 文件夹大小** 中选择智能、自动、悬停、手动或关闭。智能模式在列表停稳后统计固态盘上的可见文件夹。机械盘和无法识别的本地固定盘默认悬停统计，网络目录与可移动磁盘默认手动统计。右键文件夹可计算或重新计算大小。
 
-文件夹大小是其中所有文件的逻辑大小之和，遵循“显示隐藏项目”的设置。首次统计完成前或结果不完整时，大小栏保持空白。确认文件夹为空后显示 `0 B`。缓存位于 `%USERPROFILE%\.panescout\FolderSize`，可以在设置中清空。空间分析和有完整文件大小的当前目录搜索索引也可提供统计结果。
+文件夹大小是其中所有文件的逻辑大小之和，遵循“显示隐藏项目”的设置。首次统计完成前或结果不完整时，大小栏保持空白。确认文件夹为空后显示 `0 B`。缓存位于 `%USERPROFILE%\.wclar\FolderSize`，可以在设置中清空。空间分析和有完整文件大小的当前目录搜索索引也可提供统计结果。
 
 在支持变更日志的本地 NTFS 盘上，同一进程内的窗口和双栏共用目录树。计算父目录时会保存已完成的子目录，反过来也能复用。中断扫描后，已完成的分支仍可使用。文件变化时只需更新受影响的分支，并向上汇总。
 
 目录树缓存最多保留 30,000 个独立根目录，子目录明细共享 32 MiB 的数据库空间。新版首次访问时会按需重建旧版未记录的父子关系。
 
-重新进入本地固定盘目录或重启程序时，PaneScout 会在后台核对可见文件夹的 NTFS 变更日志。确认未变的文件夹直接显示缓存大小。内容已变、只有总数或日志不完整时，大小栏先留空，程序按所选模式更新。自动统计会等列表停稳约半秒后开始，手动模式需右键刷新。网络目录大小在 60 秒后过期，在智能或自动模式中启用网络目录统计后，会按需更新可见目录。
+重新进入本地固定盘目录或重启程序时，Wclar 会在后台核对可见文件夹的 NTFS 变更日志。确认未变的文件夹直接显示缓存大小。内容已变、只有总数或日志不完整时，大小栏先留空，程序按所选模式更新。自动统计会等列表停稳约半秒后开始，手动模式需右键刷新。网络目录大小在 60 秒后过期，在智能或自动模式中启用网络目录统计后，会按需更新可见目录。
 
 「下载」默认按修改日期从新到旧混排文件和文件夹。在详细信息视图中，右键打开 **视图 → 分组方式**，按名称、修改日期、类型或大小分组。选择「不分组」即可隐藏分组标题。各目录分别记住视图、排序和显示列。
 
@@ -103,7 +104,7 @@ PaneScout 将标签按路径保存在`%USERPROFILE%\.panescout\settings.json`。
 - **查看磁盘占用**。「空间分析」一次扫描即可查看目录占用、最大的 200 个文件、文件类型和清理建议。点击跳过的项目可查看路径、原因，或重试无法读取的目录。统计只包含已读取文件的逻辑大小，硬链接按路径分别计入。
 - **创建压缩包**。选中一个或多个文件、文件夹，右键选择「压缩为 ZIP」。检测到 WinRAR、7-Zip 或 Bandizip 时，可在对应子菜单中设置压缩参数或快速打包。快速压缩遇到同名文件会自动加编号。系统缺少 `tar.exe` 时，由 Windows「发送到 → 压缩(zipped)文件夹」处理，进度和文件命名由系统管理。
 - **解压文件**。ZIP、7z、RAR、TAR、TAR.GZ 和 TGZ 能否解压取决于系统组件和压缩包本身。
-- **Windows 右键菜单**。按 **Shift+F10** 可使用已安装的右键扩展。PaneScout 在独立进程中加载扩展，加载超时为 8 秒，正在执行的文件操作不受此限制。
+- **Windows 右键菜单**。按 **Shift+F10** 可使用已安装的右键扩展。Wclar 在独立进程中加载扩展，加载超时为 8 秒，正在执行的文件操作不受此限制。
 
 | 单栏浏览 | 图片预览 |
 | --- | --- |
@@ -115,18 +116,20 @@ PaneScout 将标签按路径保存在`%USERPROFILE%\.panescout\settings.json`。
 
 打开 **设置 → 软件更新**，可以检查版本、查看更新说明、下载并重启。默认每天自动检查一次，有新版时设置按钮显示红点。可跳过当前版本、稍后提醒，或开启「自动下载，退出时安装」。退出安装不会自动重启。更新无需常驻服务。
 
-程序先从官网获取签名清单，失败时访问 GitHub。下载默认直连 GitHub，选择第三方加速后才会使用 gh-proxy.com。程序用内置公钥验证清单，再核对 EXE 的大小和 SHA-256。更新缓存和上一版备份位于 `%USERPROFILE%\.panescout\Updates`。目录不可写或以管理员身份运行时，请手动更新。
+程序先从官网获取签名清单，失败时访问 GitHub。下载默认直连 GitHub，选择第三方加速后才会使用 gh-proxy.com。程序用内置公钥验证清单，再核对 EXE 的大小和 SHA-256。更新缓存和上一版备份位于 `%USERPROFILE%\.wclar\Updates`。目录不可写或以管理员身份运行时，请手动更新。
 
-PaneScout 将设置、标签、工作区、搜索索引、文件夹大小缓存和批量改名恢复记录保存在 `%USERPROFILE%\.panescout`。同一个 Windows 用户运行不同位置的程序时共用这些数据。分享 EXE 时无需附带用户数据。
+Wclar 将设置、标签、工作区、搜索索引、文件夹大小缓存和批量改名恢复记录保存在 `%USERPROFILE%\.wclar`。同一个 Windows 用户运行不同位置的程序时共用这些数据。分享 EXE 时无需附带用户数据。
 
-从旧版升级时，先关闭程序，在原目录替换并启动 `PaneScout.exe`。首次创建 `.panescout` 时，程序会从 EXE 旁的 `Data` 导入旧数据，保留原文件。已有的 `.panescout` 不会被覆盖。
+**从 PaneScout 升级**。v0.9.0 或更新版本可直接用「设置 → 软件更新」升级。原地更新会保留原文件名，已有快捷方式仍然可用。发布页里的 `PaneScout.exe` 是给旧版更新器使用的同一份程序。首次下载只需选择 `Wclar.exe`。
+
+Wclar 首次启动会从 `%USERPROFILE%\.panescout` 导入设置、固定目录、标签、工作区、已保存的窗口、更新偏好和批量改名恢复记录，尽量复用搜索索引和文件夹大小缓存。原配置保留，已有的 `.wclar` 不会被覆盖。使用 v0.8.1 或更早版本时，首次运行请把新版程序放在原来的 `Data` 文件夹旁。
 
 ## 从源码构建
 
-安装 Visual Studio 2022 C++ 桌面开发工具、Windows SDK、CMake 3.24 或更新版本和 Ninja。在项目根目录执行 `.\scripts\build.cmd`。生成的 x64 Release 程序位于 `dist\PaneScout.exe`，构建缓存和临时文件位于 `.cache\`。
+安装 Visual Studio 2022 C++ 桌面开发工具、Windows SDK、CMake 3.24 或更新版本和 Ninja。在项目根目录执行 `.\scripts\build.cmd`。生成的 x64 Release 程序位于 `dist\Wclar.exe`，构建缓存和临时文件位于 `.cache\`。
 
 [开发指南](docs/development.md) · [工程结构](docs/architecture.md) · [参与贡献](CONTRIBUTING.md)
 
 ## 许可证
 
-PaneScout 按 [MIT + NO CLAUDE License（MITNC-1.0）](LICENSE) 公开源码。第 2 条排除 Anthropic 及其中定义的相关方。再分发程序或源码时请保留完整许可证。
+Wclar 按 [MIT + NO CLAUDE License（MITNC-1.0）](LICENSE) 公开源码。第 2 条排除 Anthropic 及其中定义的相关方。再分发程序或源码时请保留完整许可证。

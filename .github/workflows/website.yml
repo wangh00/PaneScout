@@ -1,4 +1,4 @@
-name: Deploy PaneScout website
+name: Deploy Wclar website
 
 on:
   push:
@@ -7,7 +7,7 @@ on:
       - 'website/**'
       - 'scripts/build-site.py'
       - 'docs/images/**'
-      - 'resources/icons/PaneScout.ico'
+      - 'resources/icons/Wclar.ico'
       - '.github/workflows/website.yml'
   workflow_run:
     workflows: ['Publish Windows release']
@@ -41,6 +41,6 @@ jobs:
         run: python3 scripts/build-site.py
       - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         with:
-          path: .cache/pages/PaneScout
+          path: .cache/pages/Wclar
       - id: deploy
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

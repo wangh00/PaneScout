@@ -425,7 +425,7 @@ struct DialogPanel {
     }
 
     void paintUpdate(HDC dc) {
-        label(dc,box(210,15,362,46),L"PaneScout  "+wstring(currentVersion()),owner.captionFont,muted,DT_RIGHT);
+        label(dc,box(210,15,362,46),L"Wclar  "+wstring(currentVersion()),owner.captionFont,muted,DT_RIGHT);
         auto status=cacheWriter?updates.status:Text::UpdateBusy;
         if (status==Text::UpdateFound || status==Text::UpdateReady) {
             if (updates.later>std::time(nullptr)) status=Text::UpdateLaterStatus;
@@ -454,7 +454,7 @@ struct DialogPanel {
 
     void updateAction(int id) {
         if (id==ID_UPDATE_HISTORY) {
-            ShellExecuteW(dialog,L"open",L"https://github.com/wangh00/PaneScout/releases",nullptr,nullptr,SW_SHOWNORMAL);
+            ShellExecuteW(dialog,L"open",L"https://github.com/wangh00/Wclar/releases",nullptr,nullptr,SW_SHOWNORMAL);
             return;
         }
         if (id==ID_UPDATE_CHECK) {

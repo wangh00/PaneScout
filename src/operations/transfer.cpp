@@ -352,7 +352,7 @@ std::shared_ptr<void> Job::reserve() const {
         FILE_SHARE_READ|FILE_SHARE_WRITE,nullptr,OPEN_ALWAYS,FILE_ATTRIBUTE_NORMAL,nullptr);
     if (handle==INVALID_HANDLE_VALUE) return {};
     std::shared_ptr<void> file(handle,CloseHandle);
-    const auto gate=CreateMutexW(nullptr,FALSE,L"Local\\PaneScout.FileTasks");
+    const auto gate=CreateMutexW(nullptr,FALSE,L"Local\\Wclar.FileTasks");
     if (!gate) return {};
     const std::shared_ptr<void> close(gate,CloseHandle);
     const auto wait=WaitForSingleObject(gate,1500);

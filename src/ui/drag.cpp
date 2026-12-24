@@ -239,7 +239,7 @@ public:
         }
         const auto action=dragEffect(sources,destination,keys,*effect);
         submitDrop(window,std::move(sources),destination,action);
-        // PaneScout moves the files itself. The source must never delete them after an asynchronous drop.
+        // Wclar moves the files itself. The source must never delete them after an asynchronous drop.
         *effect=action==DROPEFFECT_MOVE?DROPEFFECT_NONE:action;
         return DragLeave();
     }
