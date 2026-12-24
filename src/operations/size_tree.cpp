@@ -1,4 +1,6 @@
 #include "size_tree.h"
+// Early 26100 SDK headers use this type but hide its declaration for Windows 10 targets.
+using sqlite3_filename = const char*;
 #include <winsqlite/winsqlite3.h>
 #include <winioctl.h>
 
