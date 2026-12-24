@@ -214,6 +214,7 @@ void Window::changeTags(int color,bool remove) {
         return true;
     });
     scheduleTags();
+    refreshTagSearch();
     if (tool==Tool::Tags) return beginReport(tab().path);
     if (tool==Tool::Space) {
         InvalidateRect(results,nullptr,FALSE);
@@ -221,6 +222,34 @@ void Window::changeTags(int color,bool remove) {
     }
     for (auto& p:panes) InvalidateRect(p.list,nullptr,FALSE);
     if (infoPane) schedulePreview();
+}
+
+bool Window::pinUnavailable(const Path& path) const {
+    const auto saved=pinIDs.find(path);
+    if (saved==pinIDs.end()) return false;
+    return saved->second.replaced || saved->second.serial!=tagVolume(path);
+}
+
+void Window::togglePin(Path path) {
+    const auto found=pinAt(path);
+    const bool add=found==pins.end();
+    if (!add) pins.erase(found);
+    if (add) pins.push_back(path);
+    hits.clear();
+    saveSettings(L"pins",path.native());
+}
+
+void Window::quickMenu(const Path& path,POINT point) {
+    quickTarget=path;
+    Popup popup;
+    popup.add(Open,tr(Text::Open),L"\uE8E5");
+    popup.add(NewTab,tr(Text::DriveTab),L"\uE8F9");
+    popup.add(NewWindow,tr(Text::NewWindow),L"\uE8A7");
+    popup.divider();
+    popup.add(Pin,tr(pinAt(path)==pins.end()?Text::PinDrive:Text::UnpinDrive),L"\uE840");
+    popup.add(EditQuickAccess,tr(Text::EditQuickAccess),L"\uE70F");
+    popup.add(ShellMenu,tr(Text::ShellMenu),L"\uE712");
+    openMenu(std::move(popup),point,QuickMenu);
 }
 
 void Window::menu(POINT point,bool context) {
@@ -241,6 +270,8 @@ void Window::menu(POINT point,bool context) {
         popup.add(Reveal,tr(Text::Reveal),L"\uE838");
         tagChoices(popup.group(tr(Text::Tags),L"\uE8EC"),paths);
         const auto& first=*pane().visible[ListView_GetNextItem(pane().list,-1,LVNI_SELECTED)];
+        if (first.directory() && count==1)
+            popup.add(Pin,tr(pinAt(paths.front())==pins.end()?Text::PinDrive:Text::UnpinDrive),L"\uE840");
         if (first.directory() && !tab().searching() && sizeMode!=SizeMode::Off) {
             const bool known=folderSizes.get(first.path(),hidden).measured!=0;
             popup.add(MeasureFolder,tr(known?Text::Recalculate:Text::Calculate),L"\uEB05");
@@ -398,7 +429,7 @@ void Window::chooseMenu(Command source,int result,POINT point) {
             if (!PathIsUNCW(path.c_str()) || path.root_name().native().size()<=2 ||
                 path.native().find_first_of(L":*?\"<>|")!=wstring::npos)
                 return showError(hwnd,tr(Text::ServerPath));
-            if (std::ranges::any_of(pins,[&](const Path& pin){return !_wcsicmp(pin.c_str(),path.c_str());})) return;
+            if (pinAt(path)!=pins.end()) return;
             pins.push_back(path);
             return saveSettings(L"pins",path.native());
         }
@@ -407,13 +438,16 @@ void Window::chooseMenu(Command source,int result,POINT point) {
         std::erase(pins,path);
         return saveSettings(L"pins",path.native());
     }
-    if (source==TabActions) {
-        if (result==2) return command(CloseTab,menuTab);
-        auto& current=pane().tabs[menuTab];
-        current.pinned=!current.pinned;
-        InvalidateRect(hwnd,nullptr,FALSE);
-        return;
+    if (source==QuickMenu) {
+        if (result==Pin) return togglePin(quickTarget);
+        if (result!=EditQuickAccess && pinUnavailable(quickTarget)) return showError(hwnd,tr(Text::OfflineVolume));
+        if (result==NewTab) return openTab(quickTarget);
+        if (result==NewWindow) {launch(quickTarget);return;}
+        if (result==Open) return openLocation(quickTarget);
+        if (result==ShellMenu) return sidebarMenu(quickTarget,point,false);
+        return editQuickAccess();
     }
+    if (source==TabActions) return tabAction(result);
     if (source==ColumnFilter) return setFilter(result);
     if (source==DriveMenu) return driveCommand(Command(result));
     if (source==Templates) {
@@ -596,7 +630,9 @@ void Window::command(Command action,int index) {
     }
     if (action==Place) {
         const size_t id=index;
-        return navigate(id<places.size()?places[id].path:pins[id-places.size()]);
+        const auto path=id<places.size()?places[id].path:pins[id-places.size()];
+        if (id>=places.size() && pinUnavailable(path)) return showError(hwnd,tr(Text::OfflineVolume));
+        return navigate(path);
     }
     if (action==TreeToggle) return toggleBranch(index);
     if (action==ToggleTags) {
@@ -607,6 +643,11 @@ void Window::command(Command action,int index) {
         return;
     }
     if (action==RefreshDrives) return refreshDrives(true);
+    if (action==EditQuickAccess) return editQuickAccess();
+    if (action==MoreResults) {
+        tab().resultLimit+=searchPage;
+        return refresh(active);
+    }
     if (action==Settings) return settings();
     if (action==Hidden || action==ShowProtected) {
         hidden^=action==Hidden?HiddenFiles:ProtectedFiles;
@@ -741,17 +782,7 @@ void Window::command(Command action,int index) {
         }
         break;
     case SwitchTab: if (index<int(p.tabs.size())) selectTab(index); return;
-    case Pin: {
-        const auto pos=std::find(pins.begin(),pins.end(),t.path);
-        if (pos==pins.end()) {
-            pins.push_back(t.path);
-            saveSettings(L"pins",t.path.native());
-            break;
-        }
-        pins.erase(pos);
-        saveSettings(L"pins",t.path.native());
-        break;
-    }
+    case Pin: return togglePin(t.path);
     case SaveSpace:
     case LoadSpace: workspace(action,index);return;
     case Back:
@@ -796,6 +827,7 @@ void Window::command(Command action,int index) {
         }
         t.filter.clear();
         t.fast=true;
+        t.resultLimit=searchPage;
         t.recursive=false;
         t.scope=std::max(0,index);
         t.selection.clear();
@@ -882,6 +914,7 @@ void Window::command(Command action,int index) {
         t.top.clear();
         t.fast=false;
         t.expression.clear();
+        t.resultLimit=searchPage;
         t.recursive=true;
         start(active);
         focus(active);
@@ -1054,6 +1087,7 @@ bool Window::key(MSG& msg) {
             expandChildren.clear();
             revealTree=home?Path{}:tab().path;
             sidebarFocus=true;
+            sideCursor=0;
             SetFocus(hwnd);
             revealBranch();
             return true;
@@ -1065,6 +1099,9 @@ bool Window::key(MSG& msg) {
                      (!ctrl && !shift && ((alt && key=='D') || (!alt && (key==VK_F3 || key==VK_F4))))))
             showTool(Tool::Browse);
     }
+    if (!home && tool!=Tool::Browse && tool!=Tool::Shell && !ctrl && !alt &&
+        (sidebarFocus || key==VK_F6) && navigationKey(UINT(key),shift)) return true;
+    if (sidebarFocus && tool!=Tool::Browse && !home && (key==VK_DELETE || key==VK_F2 || key==VK_SPACE)) return true;
     if (tool==Tool::Shell) {
         if (key==VK_ESCAPE && shellPage!=RecyclePage) {showTool(shellReturn);return true;}
         if (alt && key==VK_RIGHT && shellPage!=RecyclePage) {

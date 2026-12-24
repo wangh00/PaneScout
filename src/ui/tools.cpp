@@ -53,6 +53,7 @@ void Window::hint(Command action) {
     case Paste: tip=tr(Text::PasteTip); break;
     case Rename: tip=tr(Text::RenameTip); break;
     case Recycle: tip=tr(Text::RecycleTip); break;
+    case EditQuickAccess: tip=tr(Text::EditQuickAccess); break;
     case Settings: tip=wstring(tr(Text::Settings))+L"  Ctrl+,"; break;
     case More: tip=tr(Text::More); break;
     case NewMenu: tip=tr(Text::New); break;
@@ -436,7 +437,7 @@ vector<Path> Window::toolSelection(bool right) const {
 }
 
 void Window::scheduleTags() {
-    if (tags.empty() || liveWindows.empty()) return;
+    if ((tags.empty() && pins.empty()) || liveWindows.empty()) return;
     SetTimer(liveWindows.front()->hwnd,83,450,nullptr);
 }
 
@@ -464,7 +465,7 @@ static Path resolveTag(const Path& root,Bytes id) {
 }
 
 void Window::reviewTags() {
-    if (tags.empty()) return;
+    if (tags.empty() && pins.empty()) return;
     if (tagReview || std::ranges::any_of(liveWindows,[](Window* w){return bool(w->transfer);})) {
         scheduleTags();
         return;
@@ -476,11 +477,12 @@ void Window::reviewTags() {
     }
     tagReview=std::make_shared<TagReview>();
     tagReview->before=tags;
+    tagReview->pins=pins;
+    tagReview->ids=pinIDs;
     std::thread([work=tagReview,volumes=std::move(volumes),hints=std::move(tagRenames),window=hwnd] {
         SetThreadPriority(GetCurrentThread(),THREAD_MODE_BACKGROUND_BEGIN);
         SetThreadErrorMode(SEM_FAILCRITICALERRORS,nullptr);
-        for (const auto& [path,records]:work->before) {
-            if (work.use_count()==1) return;
+        const auto resolve=[&](const Path& path,FileTag& tag)->Path {
             Path hinted;
             if (!hints.empty()) {
                 for (auto parent=path;parent.has_relative_path();parent=parent.parent_path()) {
@@ -491,40 +493,48 @@ void Window::reviewTags() {
                     break;
                 }
             }
+            auto drive=volumes.find(path.root_path());
+            if (tag.serial && (drive==volumes.end() || drive->second!=tag.serial)) {
+                const auto sameVolume=[&](const auto& volume){return volume.second==tag.serial;};
+                if (std::ranges::count_if(volumes,sameVolume)!=1) return path;
+                drive=std::ranges::find_if(volumes,sameVolume);
+            }
+            if (drive==volumes.end()) return !tag.serial && !hinted.empty()?hinted:path;
+            const auto next=drive->first/path.relative_path();
+            DWORD serial{};
+            Bytes id{};
+            if (!hinted.empty() && hinted.root_name()==next.root_name() && !StrStrIW(hinted.c_str(),L"\\$Recycle.Bin\\") &&
+                identity(hinted,serial,id) && drive->second==serial &&
+                (!tag.id || id==tag.id || GetFileAttributesW(next.c_str())==INVALID_FILE_ATTRIBUTES)) {
+                tag={tag.mask,serial,id};
+                return hinted;
+            }
+            const bool found=identity(next,serial,id);
+            if (found && serial==drive->second && (!tag.id || tag.id==id)) {
+                tag={tag.mask,serial,id};
+                return next;
+            }
+            if (!tag.id) return next;
+            const auto moved=resolveTag(drive->first,tag.id);
+            tag.replaced=found;
+            if (moved.empty() || !identity(moved,serial,id) || serial!=tag.serial || id!=tag.id) return next;
+            tag.replaced=false;
+            return moved;
+        };
+        for (const auto& [path,records]:work->before) {
+            if (work.use_count()==1) return;
             for (auto tag:records) {
-                auto drive=volumes.find(path.root_path());
-                if (tag.serial && (drive==volumes.end() || drive->second!=tag.serial))
-                    drive=std::ranges::find(volumes,tag.serial,&decltype(volumes)::value_type::second);
-                if (drive==volumes.end()) {
-                    work->after[!tag.serial && !hinted.empty()?hinted:path].push_back(tag);
-                    continue;
-                }
-                auto next=drive->first/path.relative_path();
-                if (!hinted.empty() && hinted.root_name()==next.root_name() && !StrStrIW(hinted.c_str(),L"\\$Recycle.Bin\\")) {
-                    DWORD serial{};
-                    Bytes id{};
-                    if (identity(hinted,serial,id) && drive->second==serial &&
-                        (!tag.id || id==tag.id || GetFileAttributesW(next.c_str())==INVALID_FILE_ATTRIBUTES)) {
-                        work->after[hinted].push_back({tag.mask,serial,id});
-                        continue;
-                    }
-                }
-                DWORD serial{};
-                Bytes id{};
-                const bool found=identity(next,serial,id);
-                if (found && serial==drive->second && (!tag.id || tag.id==id)) {
-                    tag={tag.mask,serial,id};
-                }
-                if (tag.id && (!found || id!=tag.id || serial!=tag.serial)) {
-                    const auto moved=resolveTag(drive->first,tag.id);
-                    tag.replaced=found;
-                    if (!moved.empty() && identity(moved,serial,id) && serial==tag.serial && id==tag.id) {
-                        next=moved;
-                        tag.replaced=false;
-                    }
-                }
+                const auto next=resolve(path,tag);
                 work->after[next].push_back(tag);
             }
+        }
+        for (const auto& path:work->pins) {
+            if (work.use_count()==1) return;
+            const auto old=work->ids.find(path);
+            auto file=old==work->ids.end()?FileTag{}:old->second;
+            const auto next=resolve(path,file);
+            work->updated.push_back(next);
+            if (file.serial) work->resolved.emplace(next,file);
         }
         work->ready=true;
         PostMessageW(window,TagsReviewed,0,0);
@@ -534,6 +544,11 @@ void Window::reviewTags() {
 void Window::finishTags() {
     if (!tagReview || !tagReview->ready) return;
     const auto work=std::move(tagReview);
+    if (work->pins==pins && work->ids==pinIDs && (work->pins!=work->updated || work->ids!=work->resolved)) {
+        pins=std::move(work->updated);
+        pinIDs=std::move(work->resolved);
+        saveSettings(L"pinPaths");
+    }
     if (work->before==work->after) return;
     saveSettings(L"tags",{},[&] {
         if (tags!=work->before) {
@@ -543,17 +558,40 @@ void Window::finishTags() {
         tags=std::move(work->after);
         return true;
     });
+    refreshTagSearch();
     for (auto& p:panes) InvalidateRect(p.list,nullptr,FALSE);
     if (tool==Tool::Tags) beginReport(tab().path);
 }
 
 void Window::updateTagPaths(const Changes& changes,bool reverse) {
-    if (changes.empty() || tags.empty()) return;
+    if (changes.empty() || (tags.empty() && pins.empty())) return;
     std::unordered_map<wstring,Path> moved;
     for (const auto& change:changes) {
         const auto& from=reverse?change.after:change.before;
         moved.emplace(lower(from.native()),reverse?change.before:change.after);
     }
+    bool pinsChanged=false;
+    PinIDs identities;
+    for (auto& pin:pins) {
+        const auto old=pinIDs.find(pin);
+        for (auto parent=pin;parent.has_relative_path();parent=parent.parent_path()) {
+            const auto found=moved.find(lower(parent.native()));
+            if (found==moved.end()) continue;
+            if (found->second.empty() || pinUnavailable(pin)) break;
+            const auto suffix=parent==pin?Path{}:pin.lexically_relative(parent);
+            pin=found->second;
+            if (!suffix.empty()) pin/=suffix;
+            pinsChanged=true;
+            break;
+        }
+        if (old!=pinIDs.end() && old->first.root_name()==pin.root_name()) identities.emplace(pin,old->second);
+    }
+    if (pinsChanged) {
+        pinIDs=std::move(identities);
+        saveSettings(L"pinPaths");
+        scheduleTags();
+    }
+    if (tags.empty()) return;
     saveSettings(L"tags",{},[&] {
         TagMap updated;
         bool changed=false;

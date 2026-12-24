@@ -82,13 +82,89 @@ void Window::showCrumbs(CrumbResult& result) {
     openMenu(std::move(menu),result.point,CrumbMenu);
 }
 
+void Window::tabAction(int action) {
+    auto& p=pane();
+    auto& current=p.tabs[menuTab];
+    if (action==1) {
+        current.pinned=!current.pinned;
+        InvalidateRect(hwnd,nullptr,FALSE);
+        return;
+    }
+    if (action==2) return command(CloseTab,menuTab);
+    if (action==6) return moveTab(active,menuTab,nullptr,0);
+    if (action==3) {
+        if (menuTab==p.index) p.remember();
+        auto copy=current;
+        copy.pinned=false;
+        p.tabs.insert(p.tabs.begin()+menuTab+1,std::move(copy));
+        if (p.index>menuTab) ++p.index;
+        return selectTab(menuTab+1);
+    }
+    p.remember();
+    const bool replace=p.index!=menuTab && !p.current().pinned && (action==4 || p.index>menuTab);
+    int selected=replace?menuTab:p.index;
+    for (int i=int(p.tabs.size())-1;i>=0;--i) {
+        if (i==menuTab || p.tabs[i].pinned || (action==5 && i<menuTab)) continue;
+        p.closed.push_back(std::move(p.tabs[i]));
+        if (p.closed.size()>12) p.closed.erase(p.closed.begin());
+        p.tabs.erase(p.tabs.begin()+i);
+        if (i<selected) --selected;
+    }
+    p.index=selected;
+    hits.clear();
+    tabMotion={};
+    if (replace) start(active);
+    InvalidateRect(hwnd,nullptr,FALSE);
+}
+
+void Window::moveTab(int side,int index,Window* target,int to) {
+    auto& source=panes[side];
+    const bool single=source.tabs.size()==1;
+    if (source.tabs[index].suspended) return;
+    if (single && !dual && (transfer || shellWorkers || !target)) return;
+    if (index==source.index) source.remember();
+    if (!target && !launch(source.tabs[index].path,&source.tabs[index])) return;
+    if (target) {
+        auto& dest=target->panes[to];
+        dest.tabs.push_back(source.tabs[index]);
+        target->active=to;
+        const bool computer=target->tool==Tool::Computer;
+        if (computer) {
+            dest.index=int(dest.tabs.size())-1;
+            target->showTool(Tool::Browse);
+        }
+        if (!computer) target->selectTab(int(dest.tabs.size())-1);
+        SetForegroundWindow(target->hwnd);
+    }
+    if (single && !dual) {
+        reopenWindows=false;
+        SendMessageW(hwnd,WM_CLOSE,0,0);
+        return;
+    }
+    if (single) {
+        source.tabs[index].pinned=false;
+        active=side;
+        command(CloseTab,index);
+        return;
+    }
+    source.tabs.erase(source.tabs.begin()+index);
+    if (index==source.index) {
+        source.index=std::min(index,int(source.tabs.size())-1);
+        source.width=0;
+        start(side);
+    }
+    if (index<source.index) --source.index;
+    hits.clear();
+    InvalidateRect(hwnd,nullptr,FALSE);
+}
+
 void Window::finishDrag(POINT point) {
     const int index=dragIndex,side=dragSide,destination=dragTarget;
     const bool moved=moving;
     const auto action=Command(drag);
     ReleaseCapture();
     if (!moved) {
-        focus(side);
+        if (tool==Tool::Browse) focus(side);
         command(action,index);
         return;
     }
@@ -106,31 +182,24 @@ void Window::finishDrag(POINT point) {
     auto& p=panes[side];
     RECT boundsRect;
     GetClientRect(hwnd,&boundsRect);
+    POINT screen=point;
+    ClientToScreen(hwnd,&screen);
+    const auto over=GetAncestor(WindowFromPoint(screen),GA_ROOT);
+    for (auto* other:liveWindows) {
+        if (other->hwnd!=over || other->closing || !IsWindowEnabled(over)) continue;
+        if (other->tool!=Tool::Browse && other->tool!=Tool::Computer) continue;
+        POINT local=screen;
+        ScreenToClient(over,&local);
+        if (local.x<other->sidebar.right) continue;
+        const int to=other->dual && local.x>=other->panes[1].area.left?1:0;
+        if (other!=this || side!=to) return moveTab(side,index,other,to);
+    }
     if (!PtInRect(&boundsRect,point)) {
-        POINT screen=point;
-        ClientToScreen(hwnd,&screen);
         if (p.tabs.size()==1 && !dual) {
             SetWindowPos(hwnd,nullptr,screen.x-px(120),screen.y-px(75),0,0,SWP_NOSIZE|SWP_NOZORDER);
             return;
         }
-        if (p.tabs.size()==1 && p.tabs[index].pinned) return;
-        if (index==p.index) p.remember();
-        if (!launch(p.tabs[index].path,&p.tabs[index])) return;
-        active=side;
-        if (p.tabs.size()>1) {
-            p.tabs.erase(p.tabs.begin()+index);
-            const bool current=index==p.index;
-            if (index<p.index) --p.index;
-            if (current) {
-                p.index=std::min(index,int(p.tabs.size())-1);
-                p.width=0;
-                start(side);
-            }
-            InvalidateRect(hwnd,nullptr,FALSE);
-            return;
-        }
-        command(CloseTab,index);
-        return;
+        return moveTab(side,index,nullptr,0);
     }
     if (destination<0 || destination==index) return;
     auto movingTab=std::move(p.tabs[index]);

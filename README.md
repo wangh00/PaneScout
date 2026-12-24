@@ -5,7 +5,7 @@
   <a href="https://github.com/wangh00/Wclar/releases/latest/download/Wclar.exe"><strong>Download for Windows x64</strong></a> ·
   <a href="README.zh-CN.md">简体中文</a> ·
   <a href="docs/shortcuts.md">Keyboard shortcuts</a> ·
-  <a href="https://panescout.whyyzs.de/">Website</a> ·
+  <a href="https://wclar.whyyzs.de/">Website</a> ·
   <a href="CHANGELOG.md">Changelog</a>
 </p>
 
@@ -35,6 +35,8 @@ Open **Settings → Appearance** to adjust the sidebar and top bar independently
 
 ### Windows, paths and network locations
 
+- Click **Quick access** to customize the list. Right-click a folder or drop it on the heading to pin it. Wclar tracks renamed and moved folders and can follow drive letter changes when it identifies the original volume.
+- Right-click a tab to duplicate it, move it to a new window, or close other tabs or tabs to its right. Bulk closing keeps pinned tabs. Drag tabs between panes or between windows in the same process.
 - Right-click a tab to pin it against accidental middle-clicks and Ctrl+W. **Restore windows and tabs at startup** is off by default. If enabled, windows closed up to 10 seconds apart reopen together. Wclar saves the session in `%USERPROFILE%\.wclar\windows.json`. An explicit startup path or `--new-process` skips restoration.
 - Press **Alt+Down** to see navigation history. **Typed paths** retains up to 16 folders or servers entered in the address bar. Clear them from that submenu.
 - In **This PC → Network → Network locations**, add `\\server` or `\\server\share` to Quick access. Press **Alt+Up** at a share root to browse its server. **Esc** cancels a pending address lookup.
@@ -73,15 +75,18 @@ Use the drop-down arrows in column headers to combine filters. Under **View → 
 | You know part of the name | **Ctrl+K** | Index this folder and its subfolders |
 | You forgot which drive it is on | **Ctrl+Shift+K** | Index local fixed drives |
 
-![Indexed PDF results with their parent folders](docs/images/search.png)
+![Indexed search for PDFs with a blue tag](docs/images/search.png)
 
-Indexed search matches **names**, including initials of common Chinese characters. The first scan builds a local index. Later searches reuse it. Wclar can read the NTFS master file table and USN journal when the volume and permissions allow it. It can also enumerate directories. **F5** rebuilds the active index. Results are capped at 10,000 entries.
+Indexed search matches **names**, including initials of common Chinese characters. The first scan builds a local index. Later searches reuse it. Wclar can read the NTFS master file table and USN journal when the volume and permissions allow it. It can also enumerate directories. **F5** rebuilds the active index. For broad queries, Wclar shows initial matches while it searches. The first 10,000 results follow the selected sort order across all matches. Click **Load more** to show another 10,000.
 
 | Query | Matches |
 | --- | --- |
 | `design !draft ext:pdf,docx` | PDF or Word files containing “design” and excluding “draft” |
 | `size:>100mb ext:zip,7z` | ZIP and 7z archives larger than 100 MB |
 | `dm:today folder:` | Folders modified today |
+| `dm:yesterday`, `dm:week`, `dm:month` | Items modified yesterday, this week or this month |
+| `dm:2026-01-01..2026-01-31` | Modified in January, including both dates. A single date also works |
+| `path:"Project A" tag:blue` | Items tagged blue with Project A in the parent path. Multiple tags must all match |
 | `xmht` | Names such as 项目合同, by pinyin initials |
 | `D: "launch plan"` | The phrase “launch plan” on D within the selected scope |
 
@@ -99,6 +104,7 @@ Use **Ctrl+Shift+F** to combine fields. Choose the last 1, 7 or 30 days, or ente
 - **Check a backup.** Directory comparison pairs entries by relative path and compares equal-sized files byte by byte. Review missing or changed items before copying.
 - **Review files.** Press **Space** to preview images, text and PDFs or play supported audio and video. Press **F2** to rename one item in place or review a batch rename.
 - **Keep your place.** Open a folder from indexed search and press **Alt+Left** to return to the same query, selection and scroll position. Middle-click a folder to open it in a new tab instead.
+- **Undo and redo.** Each window keeps up to 32 reversible actions. If an overwrite, merge or permanent deletion cannot be undone, Wclar asks before undoing an earlier action. Retrying a partial undo only affects unfinished items.
 - **Control transfers.** Drag to a folder, tab or pinned location. Open **Tasks** to pause, resume or cancel a copy or move. Use **…** to reorder waiting jobs, cancel one or all pending jobs, or clear the last 1,000 records. Retrying a copy or move checks the source identity to avoid acting on a replacement file with the same name.
 - **Choose where to paste.** Right-click a folder to paste inside it. **Ctrl+V** pastes into the current directory and **Ctrl+Shift+V** creates shortcuts. Paste attachments from apps that provide file streams. Windows handles device items.
 - **Inspect disk usage.** One scan shows folder sizes, the 200 largest files, file types and items to review. Switch views without rescanning. Select the skipped count to see paths and reasons or retry unreadable folders. Totals cover measured logical sizes and count hard links once per path.

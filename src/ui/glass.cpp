@@ -582,19 +582,25 @@ void Window::button(HDC dc,RECT r,Command cmd,int side,int index,const wstring& 
     if (enabled) glass(dc,r,Material::Hover,std::max(pulse,selected?0.f:hoverAmount));
     const auto textColor=!enabled?RGB(135,135,135):primary?white:selected?accent:ink;
     const auto iconColor=!enabled || primary?textColor:hot || selected?accent:night?ink:RGB(62,62,62);
+    if (cmd==EditQuickAccess) {
+        label(dc,{r.left+px(10),r.top,r.right-px(10),r.bottom},name,captionFont,hot?ink:muted);
+        return;
+    }
     if (!icon.empty()) {
         RECT box=r;
         if (!name.empty()) box.right=r.left+px(36);
         const bool tiny=cmd==CloseTab || cmd==ClearFilter || cmd==Pin || cmd==NewTab;
         const bool folder=icon==L"\uE8B7";
+        const int symbol=cmd==Place && index>=int(places.size())?
+            int(std::ranges::find(places,icon,&PlaceItem::icon)-places.begin()):index;
         const bool vectorIcon=(utility && index!=int(Tool::Computer)) || cmd==Dual || (cmd==Preview && !name.empty()) ||
-            (cmd==Place && index<int(places.size()));
+            (cmd==Place && symbol<int(places.size()));
         if (folder) {
             int cellWidth,cellHeight;
             ImageList_GetIconSize(images,&cellWidth,&cellHeight);
             ImageList_Draw(images,0,dc,(box.left+box.right-px(22))/2,(box.top+box.bottom-cellHeight)/2,ILD_TRANSPARENT);
         }
-        if (vectorIcon) drawSymbol(dc,box,cmd,index,iconColor,px(19)-inset);
+        if (vectorIcon) drawSymbol(dc,box,cmd,symbol,iconColor,px(19)-inset);
         const auto disk=cmd==DriveOpen && drives[index].volume->ready?drives[index].volume->icon:nullptr;
         if (disk) {
             const int size=px(19)-inset;

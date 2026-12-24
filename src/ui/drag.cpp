@@ -16,8 +16,12 @@ Destination hitTarget(Window& window,POINT point) {
     for (const auto& hit:window.hits) {
         if (!hit.enabled || !PtInRect(&hit.rect,point)) continue;
         const auto index=size_t(hit.index);
-        if (hit.command==Place)
-            return {index<window.places.size()?window.places[index].path:window.pins[index-window.places.size()]};
+        if (hit.command==Place) {
+            if (index<window.places.size()) return {window.places[index].path};
+            const auto& path=window.pins[index-window.places.size()];
+            if (window.pinUnavailable(path)) return {};
+            return {path};
+        }
         if (hit.command==TreeOpen) return {window.tree[index].path};
         if (hit.command==DriveOpen) return {window.drives[index].path};
         if (hit.command==SwitchTab) return {window.panes[hit.side].tabs[index].path};
@@ -130,13 +134,31 @@ DWORD copyVirtual(Window& window,IDataObject* object,Path destination,POINTL poi
     return SUCCEEDED(status)?effect&DROPEFFECT_COPY:DROPEFFECT_NONE;
 }
 
+bool quickHeader(const Window& window,POINT point) {
+    return std::ranges::any_of(window.hits,[&](const Hit& hit) {
+        return hit.command==EditQuickAccess && PtInRect(&hit.rect,point);
+    });
+}
+
+bool pinFolders(Window& window,const vector<Path>& sources) {
+    window.loadSettings(true);
+    const auto before=window.pins.size();
+    for (const auto& path:sources) {
+        if (window.pinAt(path)!=window.pins.end() || !PathIsDirectoryW(path.c_str())) continue;
+        window.pins.push_back(path);
+    }
+    if (before==window.pins.size()) return false;
+    window.saveSettings(L"pins");
+    return true;
+}
+
 class FileDropTarget final : public Microsoft::WRL::RuntimeClass<
     Microsoft::WRL::RuntimeClassFlags<Microsoft::WRL::ClassicCom>,IDropTarget> {
     Window& window;
     vector<Path> sources;
     Path hovering;
     ULONGLONG entered=0,scrolled=0;
-    bool virtualFiles=false;
+    bool virtualFiles=false,canPin=false;
     POINT anchor{};
     bool springOpened=false,rightDrag=false;
     DWORD allowedEffects=0;
@@ -153,6 +175,7 @@ public:
             ReleaseStgMedium(&data);
         }
         virtualFiles=sources.empty() && offersFiles(object);
+        canPin=(allowedEffects&(DROPEFFECT_LINK|DROPEFFECT_COPY)) && !sources.empty();
         return DragOver(keys,point,effect);
     }
 
@@ -175,6 +198,13 @@ public:
                     hovering.clear();
                 }
             }
+        }
+        if (canPin && quickHeader(window,client)) {
+            window.trackRow(nullptr,{});
+            hovering.clear();
+            springOpened=false;
+            *effect=allowedEffects&DROPEFFECT_LINK?DROPEFFECT_LINK:DROPEFFECT_COPY;
+            return S_OK;
         }
         const auto target=hitTarget(window,client);
         const auto& path=springOpened?hovering:target.path;
@@ -204,7 +234,7 @@ public:
 
     IFACEMETHODIMP DragLeave() override {
         window.trackRow(nullptr,{});
-        virtualFiles=false;
+        virtualFiles=canPin=false;
         sources.clear();
         hovering.clear();
         springOpened=false;
@@ -214,6 +244,11 @@ public:
     IFACEMETHODIMP Drop(IDataObject* object,DWORD keys,POINTL point,DWORD* effect) override {
         POINT client{point.x,point.y};
         ScreenToClient(window.hwnd,&client);
+        if (canPin && quickHeader(window,client)) {
+            const auto pinned=pinFolders(window,sources);
+            *effect=pinned?(allowedEffects&DROPEFFECT_LINK?DROPEFFECT_LINK:DROPEFFECT_COPY):DROPEFFECT_NONE;
+            return DragLeave();
+        }
         const auto destination=springOpened && abs(client.x-anchor.x)<=4 && abs(client.y-anchor.y)<=4
             ?hovering:hitTarget(window,client).path;
         if (virtualFiles) {
@@ -264,6 +299,10 @@ void Window::drop(HDROP files) {
     DragQueryPoint(files,&point);
     auto items=droppedPaths(files);
     DragFinish(files);
+    if (quickHeader(*this,point)) {
+        pinFolders(*this,items);
+        return;
+    }
     const auto target=hitTarget(*this,point);
     DWORD keys=0;
     if (GetKeyState(VK_CONTROL)<0) keys|=MK_CONTROL;

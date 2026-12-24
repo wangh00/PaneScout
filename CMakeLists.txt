@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(Wclar VERSION 1.0.0 LANGUAGES CXX RC)
+project(Wclar VERSION 1.0.1 LANGUAGES CXX RC)
 include(resources/locales/catalog.cmake)
 set(speed_sources
     src/ui/window.cpp

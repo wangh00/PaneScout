@@ -439,15 +439,34 @@ void Window::revealBranch() {
     revealTree.clear();
 }
 
+struct SidebarRows {
+    int header,tools,spaces,settings;
+    explicit SidebarRows(const Window& w) {
+        header=-int(w.pins.size())-1;
+        tools=2+(w.tagsExpanded?allTags+1:0);
+        spaces=tools+3;
+        settings=spaces+int(w.spaces.size())+1;
+    }
+};
+
 bool Window::navigationKey(UINT key,bool shift) {
+    const SidebarRows rows(*this);
     const bool home=tool==Tool::Computer;
     if (key==VK_F6 || (key==VK_TAB && (home || sidebarFocus))) {
+        if (tool!=Tool::Browse && !home) {
+            sidebarFocus=!sidebarFocus;
+            sideCursor=rows.header;
+            SetFocus(sidebarFocus?hwnd:results);
+            InvalidateRect(hwnd,&sidebar,FALSE);
+            return true;
+        }
         const auto& p=pane();
         const int current=sidebarFocus?0:home?1:GetFocus()==p.address?2:GetFocus()==p.filter?3:1;
         const int count=home?2:4;
         int next=(current+(shift?count-1:1))%count;
         if (!next && !sidebar.right) next=shift?count-1:1;
         sidebarFocus=next==0;
+        if (sidebarFocus) sideCursor=rows.header;
         revealTree.clear();
         expandChildren.clear();
         if (sidebarFocus || home) SetFocus(hwnd);
@@ -472,7 +491,7 @@ bool Window::navigationKey(UINT key,bool shift) {
         }
         ClientToScreen(hwnd,&pt);
         if (action==DriveOpen) return driveMenu(path,pt);
-        sidebarMenu(path,pt,false);
+        quickMenu(path,pt);
     };
     if (!sidebarFocus) {
         const int disks=int(drives.size()), links=disks+int(places.size())-1, last=links+1;
@@ -515,7 +534,8 @@ bool Window::navigationKey(UINT key,bool shift) {
     }
     if (key==VK_ESCAPE) {
         sidebarFocus=false;
-        if (!home) focus(active);
+        if (tool==Tool::Browse) focus(active);
+        if (!home && tool!=Tool::Browse) SetFocus(results);
         InvalidateRect(hwnd,&sidebar,FALSE);
         return true;
     }
@@ -525,6 +545,47 @@ bool Window::navigationKey(UINT key,bool shift) {
     if (foldIndex!=-2) finishFold();
     const int i=treeCursor;
     const int last=computerExpanded?int(tree.size())-1:-1;
+    sideCursor=std::clamp(sideCursor,rows.header,rows.settings);
+    const auto selectRow=[&](int next) {
+        if (!next) {
+            treeCursor=sideCursor<0?-1:last;
+            while (treeCursor>=0 && tree[treeCursor].path.empty()) --treeCursor;
+        }
+        sideCursor=next;
+        InvalidateRect(hwnd,&sidebar,FALSE);
+        return true;
+    };
+    if (key==VK_HOME) return selectRow(rows.header);
+    if (key==VK_END) return selectRow(rows.settings);
+    if (key==VK_UP && (sideCursor || i<0)) return selectRow(std::max(rows.header,sideCursor-1));
+    if (key==VK_DOWN && (sideCursor || i==last)) return selectRow(std::min(rows.settings,sideCursor+1));
+    if (sideCursor) {
+        const int pin=sideCursor-rows.header-1;
+        if (context && sideCursor<0 && pin>=0) {
+            menu(Place,int(places.size())+pin,pins[pin]);
+            return true;
+        }
+        if (sideCursor==1 && (key==VK_LEFT || key==VK_RIGHT)) {
+            if (tagsExpanded!=(key==VK_RIGHT)) command(ToggleTags);
+            return true;
+        }
+        if (key!=VK_RETURN && key!=VK_SPACE) return false;
+        if (sideCursor==rows.header) {editQuickAccess();return true;}
+        if (sideCursor==1) {command(ToggleTags);return true;}
+        if (sideCursor==rows.settings) {settings();return true;}
+        sidebarFocus=false;
+        if (sideCursor<0) command(Place,int(places.size())+pin);
+        if (sideCursor>=2 && sideCursor<rows.tools) command(ShowTag,sideCursor-2);
+        if (sideCursor==rows.tools) showTool(Tool::Compare);
+        if (sideCursor==rows.tools+1) showTool(Tool::Space);
+        if (sideCursor==rows.tools+2) command(RecyclePage);
+        if (sideCursor>=rows.spaces) {
+            const int index=sideCursor-rows.spaces;
+            command(index==int(spaces.size())?SaveSpace:LoadSpace,index);
+        }
+        if (tool==Tool::Browse) focus(active);
+        return true;
+    }
     const bool expanded=i<0?computerExpanded:bool(tree[i].branch);
     if (context && i>=0 && tree[i].drive>=0) {
         menu(DriveOpen,tree[i].drive,tree[i].path);
@@ -535,19 +596,18 @@ bool Window::navigationKey(UINT key,bool shift) {
         return true;
     }
     switch (key) {
+    case VK_SPACE:
     case VK_RETURN:
         if (i<0) showTool(Tool::Computer);
         if (i>=0 && tree[i].drive>=0) {command(DriveOpen,tree[i].drive);return true;}
         if (i>=0) navigate(tree[i].path);
         return true;
-    case VK_HOME: treeCursor=-1;break;
-    case VK_END:
-        treeCursor=last;
-        while (treeCursor>=0 && tree[treeCursor].path.empty()) --treeCursor;
-        break;
     case VK_DOWN:
         while (treeCursor<last && tree[++treeCursor].path.empty()) {}
-        if (treeCursor>=0 && tree[treeCursor].path.empty()) treeCursor=i;
+        if (treeCursor>=0 && tree[treeCursor].path.empty()) {
+            treeCursor=i;
+            return selectRow(1);
+        }
         break;
     case VK_UP:
         while (treeCursor>=0 && --treeCursor>=0 && tree[treeCursor].path.empty()) {}
@@ -575,9 +635,9 @@ bool Window::navigationKey(UINT key,bool shift) {
 
 void Window::drawSidebar(HDC dc) {
     const int step=px(34), height=px(32), gap=px(10), right=sidebar.right-px(8);
-    const int quick=px(50);
+    const int quick=px(39);
     const RECT view{0,0,sidebar.right,sidebar.bottom-px(52)};
-    const int computer=quick+step*(1+int(pins.size()))+gap;
+    const int computer=quick+step*int(pins.size())+gap;
     const int count=computerExpanded?int(tree.size()):0;
     const float progress=foldFrom+(float(opening)-foldFrom)*treeMotion.value;
     const int folded=treeMotion.duration?foldCount:0;
@@ -589,9 +649,17 @@ void Window::drawSidebar(HDC dc) {
     const int tools=tagsTop+(tagsExpanded?(allTags+1)*step:0)+gap+height;
     const int workspaces=tools+3*step+gap+height;
     maxScroll=std::max(0,workspaces+(1+int(spaces.size()))*step+gap-int(view.bottom));
+    const SidebarRows rows(*this);
+    int focusTop=computer+(treeCursor+1)*step;
     if (sidebarFocus) {
-        const int top=computer+(treeCursor+1)*step;
-        scroll=std::clamp(scroll,top+height-int(view.bottom),top);
+        sideCursor=std::clamp(sideCursor,rows.header,rows.settings);
+        if (sideCursor<0) focusTop=quick+(sideCursor-rows.header-1)*step;
+        if (sideCursor==rows.header) focusTop=quick-height;
+        if (sideCursor==1) focusTop=tagsTop-height;
+        if (sideCursor>=2) focusTop=tagsTop+(sideCursor-2)*step;
+        if (sideCursor>=rows.tools) focusTop=tools+(sideCursor-rows.tools)*step;
+        if (sideCursor>=rows.spaces) focusTop=workspaces+(sideCursor-rows.spaces)*step;
+        if (sideCursor!=rows.settings) scroll=std::clamp(scroll,focusTop+height-int(view.bottom),focusTop);
     }
     scroll=std::min(scroll,maxScroll);
     const int begin=std::max(0,(scroll-computer-step)/step);
@@ -615,9 +683,8 @@ void Window::drawSidebar(HDC dc) {
     if (tool==Tool::Shell && shellPage==RecyclePage && archivePath.empty()) selected=tools+2*step;
     if (tool==Tool::Browse) {
         const auto current=[&](const Path& path) {return !_wcsicmp(path.c_str(),tab().path.c_str());};
-        if (current(places[0].path)) selected=quick;
         for (int i=0;i<int(pins.size()) && selected<0;++i)
-            if (current(pins[i])) selected=quick+(1+i)*step;
+            if (current(pins[i])) selected=quick+i*step;
         int ancestor=-1;
         for (int i=begin;i<end && selected<0;i=nextRow(i)) {
             const auto& path=tree[i].path;
@@ -667,16 +734,18 @@ void Window::drawSidebar(HDC dc) {
         const Gdiplus::Point shape[]{{-2,-4},{2,0},{-2,4}};
         g.DrawLines(&pen,shape,3);
     };
-    if (scroll<quick) {
-        const auto icon=reinterpret_cast<HICON>(GetClassLongPtrW(hwnd,GCLP_HICON));
-        DrawIconEx(dc,px(16),px(11)-scroll,icon,px(28),px(28),0,nullptr,DI_NORMAL);
-        label(dc,{px(52),-scroll,right,quick-scroll},tr(Text::App),titleFont,ink);
-    }
-    row(quick,Place,0,places[0].icon,tr(places[0].name),gap);
+    button(dc,{gap,quick-height-scroll,right,quick-scroll},EditQuickAccess,active,0,L"",tr(Text::QuickAccess));
     for (int i=0;i<int(pins.size());++i) {
+        const int top=quick+i*step;
+        if (top+height<=scroll || top-scroll>=view.bottom) continue;
         const auto& path=pins[i];
-        row(quick+(i+1)*step,Place,int(places.size())+i,L"\uE840",
-            path.has_filename()?path.filename().native():path.native(),gap);
+        const auto place=placeAt(path);
+        const int index=int(places.size())+i;
+        if (place!=places.end()) {
+            row(top,Place,index,place->icon,tr(place->name),gap);
+            continue;
+        }
+        row(top,Place,index,L"\uE840",path.has_filename()?path.filename().native():path.native(),gap);
     }
 
     arrow(computer,px(28),-1,computerExpanded);
@@ -707,11 +776,6 @@ void Window::drawSidebar(HDC dc) {
         row(top,TreeOpen,i,L"\uE8B7",item.path.filename().native(),left);
     }
 
-    if (sidebarFocus) {
-        const int y=treeY(treeCursor)-scroll;
-        RECT highlight{gap,y,right,y+height};
-        DrawFocusRect(dc,&highlight);
-    }
     group(tagsTop,tr(Text::Tags));
     arrow(tagsTop-height,right-px(4),0,tagsExpanded,ToggleTags);
     if (tagsExpanded) {
@@ -735,6 +799,11 @@ void Window::drawSidebar(HDC dc) {
     RestoreDC(dc,saved);
     fill(dc,{px(16),view.bottom,sidebar.right-px(16),view.bottom+1},line);
     button(dc,{gap,view.bottom+px(8),right,sidebar.bottom-px(8)},Settings,active,0,L"\uE713",tr(Text::Settings));
+    if (sidebarFocus) {
+        const int y=sideCursor==rows.settings?view.bottom+px(9):focusTop-scroll;
+        RECT highlight{gap,y,right,y+height};
+        DrawFocusRect(dc,&highlight);
+    }
     static const wstring version=L"v"+wstring(currentVersion());
     const bool hasUpdate=updates.notify();
     label(dc,{px(106),view.bottom,right-px(hasUpdate?30:14),sidebar.bottom},version,captionFont,muted,DT_RIGHT);

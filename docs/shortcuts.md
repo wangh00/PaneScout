@@ -17,6 +17,8 @@ Use these shortcuts with the file list focused. Text fields keep their own editi
 | Ctrl+T / Ctrl+W | New tab / close an unpinned tab | 新建 / 关闭未固定的标签页 |
 | Ctrl+Shift+T | Reopen a closed tab | 恢复关闭的标签页 |
 | Middle click / 鼠标中键 | Open a folder in a new tab or close a tab | 在新标签页打开文件夹，或关闭点中的标签页 |
+| ↑ / ↓, Home / End | Move within the sidebar or jump to Quick access or Settings | 侧栏逐项移动，或跳到快速访问、设置 |
+| Enter / Space | Activate the focused sidebar item | 打开当前侧栏项 |
 | Ctrl+Tab / Ctrl+Shift+Tab | Next / previous tab | 下一个 / 上一个标签页 |
 | Ctrl+1–9 | Select a tab by position | 切换到对应序号的标签页 |
 | Ctrl+N | Open another window | 新建窗口 |
@@ -56,9 +58,9 @@ In Network and Portable devices, use the mouse side buttons or Alt+Left/Right to
 
 在网络和便携设备中，用鼠标侧键或 Alt+左右方向键前进、后退。点击「返回文件」直接回到原来的文件夹或「此电脑」。右键标签页可以固定或取消固定。固定后，中键和 Ctrl+W 都不会关闭它。
 
-Click an arrow in the address bar to browse subfolders. Drag tabs to reorder them or pull one out of a multi-tab window to detach it. Drag pinned folders in Quick access to reorder them. Back restores the query, scope, selection and scroll position after opening an indexed search result.
+Click an arrow in the address bar to browse subfolders. Drag tabs to reorder them or pull one out of a multi-tab window to detach it. Drag a folder onto the Quick access heading to pin it. Drag pinned folders to reorder them. Back restores the query, scope, selection and scroll position after opening an indexed search result.
 
-点击地址栏箭头展开子目录。拖动标签页可排序，多标签时拖出窗口可独立打开。快速访问中的固定目录也可拖动排序。从极速搜索进入目录后，后退可恢复搜索词、范围、选中项和滚动位置。
+点击地址栏箭头展开子目录。拖动标签页可排序，多标签时拖出窗口可独立打开。将目录拖到「快速访问」标题上即可固定，拖动已固定的目录可排序。从极速搜索进入目录后，后退可恢复搜索词、范围、选中项和滚动位置。
 
 Click a folder in the address bar to go there. Drag files between panes or onto a folder. Hold Ctrl to copy, Shift to move, or Alt to create shortcuts.
 

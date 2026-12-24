@@ -201,10 +201,40 @@ struct SkipList {
     }
 };
 
+struct QuickList {
+    HWND list{};
+    vector<Path> paths;
+    size_t pinnedCount=0;
+    vector<size_t> changed;
+
+    auto find(const Path& path) const {
+        return std::ranges::find_if(paths,[&](const Path& item){return !_wcsicmp(item.c_str(),path.c_str());});
+    }
+
+    void add(const Path& path,bool checked) {
+        const auto index=paths.size();
+        paths.push_back(path);
+        SendMessageW(list,LB_ADDSTRING,0,reinterpret_cast<LPARAM>(path.c_str()));
+        if (checked) SendMessageW(list,LB_SETSEL,TRUE,index);
+    }
+
+    void choose(HWND dialog) {
+        const auto path=chooseFolder(dialog,tr(Text::AddQuickFolder));
+        if (path.empty()) return;
+        const auto found=find(path);
+        const auto index=found-paths.begin();
+        if (found==paths.end()) add(path,false);
+        SendMessageW(list,LB_SETSEL,TRUE,index);
+        SendMessageW(list,LB_SETCARETINDEX,index,FALSE);
+        SetFocus(list);
+    }
+};
+
 struct DialogPanel {
     Window& owner;
     Query* query=nullptr;
     SkipList* skipped=nullptr;
+    QuickList* quick=nullptr;
     bool sizes=false;
     bool updatePage=false;
     bool appearance=false,styleChanged=false;
@@ -265,6 +295,26 @@ struct DialogPanel {
         shade.open(dialog,visibility);
         SetLayeredWindowAttributes(dialog,0,owner.animate?1:255,LWA_ALPHA);
         if (owner.animate) SetTimer(dialog,1,15,nullptr);
+        if (quick) {
+            SetWindowTextW(dialog,tr(Text::EditQuickAccess));
+            SetDlgItemTextW(dialog,ID_QUERY_CLOSE,tr(Text::Close));
+            SetDlgItemTextW(dialog,ID_ADD_PIN,tr(Text::AddQuickFolder));
+            SetDlgItemTextW(dialog,IDCANCEL,tr(Text::Cancel));
+            SetDlgItemTextW(dialog,IDOK,tr(Text::Done));
+            button(ID_QUERY_CLOSE,box(377,15,410,48));
+            button(ID_ADD_PIN,box(22,454,188,494));
+            button(IDCANCEL,box(212,454,306,494));
+            button(IDOK,box(316,454,410,494));
+            quick->list=GetDlgItem(dialog,ID_ROWS);
+            const int rowHeight=px(54);
+            SendMessageW(quick->list,LB_SETITEMHEIGHT,0,rowHeight);
+            MoveWindow(quick->list,px(22),px(60),px(388),7*rowHeight,FALSE);
+            for (const auto& path:owner.pins) quick->add(path,true);
+            quick->pinnedCount=quick->paths.size();
+            for (const auto& place:owner.places)
+                if (!place.path.empty() && quick->find(place.path)==quick->paths.end()) quick->add(place.path,false);
+            return;
+        }
         if (skipped) {
             skipped->dialog=dialog;
             skipped->list=GetDlgItem(dialog,ID_ROWS);
@@ -634,6 +684,27 @@ struct DialogPanel {
         g.DrawEllipse(&edge,x-radius,y-radius,2*radius,2*radius);
     }
 
+    void drawPlace(const DRAWITEMSTRUCT& draw) {
+        if (draw.itemID==UINT(-1)) return;
+        const auto dc=draw.hDC;
+        auto r=draw.rcItem;
+        BitBlt(dc,0,r.top,r.right,r.bottom-r.top,background,px(22),px(60)+r.top,SRCCOPY);
+        SetBkMode(dc,TRANSPARENT);
+        InflateRect(&r,-px(1),-px(2));
+        const bool checked=draw.itemState&ODS_SELECTED;
+        if (checked) owner.glass(dc,r,Material::Active);
+        if ((draw.itemState&ODS_FOCUS) && !(draw.itemState&ODS_NOFOCUSRECT))
+            owner.glass(dc,r,Material::Focus);
+        const auto& path=quick->paths[draw.itemID];
+        const auto place=owner.placeAt(path);
+        const bool known=place!=owner.places.end();
+        const auto name=known?tr(place->name):path.has_filename()?path.filename().native():path.native();
+        label(dc,{px(4),r.top,px(41),r.bottom},known?place->icon:L"\uE8B7",owner.icons,ink,DT_CENTER);
+        label(dc,{px(44),r.top+px(3),r.right-px(40),r.top+px(27)},name,owner.strong,ink);
+        label(dc,{px(44),r.top+px(25),r.right-px(40),r.bottom-px(3)},path.native(),owner.captionFont,muted,DT_PATH_ELLIPSIS);
+        label(dc,{r.right-px(38),r.top,r.right-px(6),r.bottom},checked?L"\uE73D":L"\uE739",owner.icons,checked?ink:muted,DT_CENTER);
+    }
+
     void drawButton(const DRAWITEMSTRUCT& draw) {
         const auto dc=draw.hDC;
         const int id=draw.CtlID;
@@ -654,7 +725,7 @@ struct DialogPanel {
         if (active) owner.glass(dc,r,Material::Active);
         if (id==ID_SKIP_COPY || id==ID_SKIP_RESCAN || (id==ID_SKIP_RETRY && !dark))
             owner.glass(dc,r,Material::Input);
-        if (id==IDCANCEL || id==ID_QUERY_CLOSE) owner.glass(dc,r,Material::Input);
+        if (id==IDCANCEL || id==ID_QUERY_CLOSE || id==ID_ADD_PIN) owner.glass(dc,r,Material::Input);
         if (!dark && (pressed || (SendMessageW(draw.hwndItem,BM_GETSTATE,0,0)&BST_HOT)))
             owner.glass(dc,r,Material::Hover);
         if (focus) owner.glass(dc,draw.rcItem,Material::Focus);
@@ -673,7 +744,7 @@ struct DialogPanel {
             label(dc,r,controlText(draw.hwndItem),active || dark?owner.strong:owner.font,color,DT_CENTER);
             return;
         }
-        if (!query && id!=IDOK) {
+        if (!quick && !query && id!=IDOK) {
             const bool checked=id==int(preference())+ID_SIMPLIFIED ||
                 (id==ID_UPDATE_AUTO && updates.automatic) || (id==ID_UPDATE_EXIT && updates.onExit) ||
                 (id==ID_HIDDEN && (owner.hidden&1)) || (id==ID_PROTECTED && (owner.hidden&2)) || (id==ID_EXTENSIONS && owner.extensions) ||
@@ -888,7 +959,7 @@ INT_PTR CALLBACK panelProc(HWND dialog,UINT msg,WPARAM w,LPARAM l) {
             }
         }
         if (sheet.updatePage) sheet.paintUpdate(dc);
-        if (!sheet.query && !sheet.sizes && !sheet.appearance && !sheet.updatePage) {
+        if (!sheet.quick && !sheet.query && !sheet.sizes && !sheet.appearance && !sheet.updatePage) {
             label(dc,sheet.box(29,53,410,83),tr(Text::Language),sheet.owner.captionFont,muted);
             label(dc,sheet.box(29,208,410,236),tr(Text::View),sheet.owner.captionFont,muted);
         }
@@ -912,6 +983,10 @@ INT_PTR CALLBACK panelProc(HWND dialog,UINT msg,WPARAM w,LPARAM l) {
         return FALSE;
     }
     case WM_DRAWITEM:
+        if (sheet.quick && w==ID_ROWS) {
+            sheet.drawPlace(*reinterpret_cast<DRAWITEMSTRUCT*>(l));
+            return TRUE;
+        }
         sheet.drawButton(*reinterpret_cast<DRAWITEMSTRUCT*>(l));
         return TRUE;
     case WM_CTLCOLOREDIT:
@@ -924,12 +999,23 @@ INT_PTR CALLBACK panelProc(HWND dialog,UINT msg,WPARAM w,LPARAM l) {
         if (sheet.result) return TRUE;
         const int id=LOWORD(w);
         if (id==IDOK) {
+            if (sheet.quick) {
+                auto& view=*sheet.quick;
+                for (size_t i=0;i<view.paths.size();++i) {
+                    const bool checked=SendMessageW(view.list,LB_GETSEL,i,0)>0;
+                    if (checked!=(i<view.pinnedCount)) view.changed.push_back(i);
+                }
+            }
             if (sheet.query) sheet.submit();
             if (!sheet.query) sheet.close(IDOK);
             return TRUE;
         }
         if (id==IDCANCEL || id==ID_QUERY_CLOSE) {
             sheet.close(IDCANCEL);
+            return TRUE;
+        }
+        if (sheet.quick) {
+            if (id==ID_ADD_PIN) sheet.quick->choose(dialog);
             return TRUE;
         }
         if (sheet.skipped) {
@@ -979,6 +1065,24 @@ bool Window::editQuery(Query& query) {
     DialogPanel sheet{*this,&query};
     return DialogBoxParamW(GetModuleHandleW(nullptr),MAKEINTRESOURCEW(ID_QUERY),hwnd,panelProc,
                             reinterpret_cast<LPARAM>(&sheet))==IDOK;
+}
+
+void Window::editQuickAccess() {
+    QuickList view;
+    DialogPanel sheet{*this};
+    sheet.quick=&view;
+    const auto result=DialogBoxParamW(GetModuleHandleW(nullptr),MAKEINTRESOURCEW(ID_QUICK_ACCESS),hwnd,panelProc,
+                                     reinterpret_cast<LPARAM>(&sheet));
+    if (result!=IDOK || view.changed.empty()) return;
+    loadSettings(true);
+    for (const auto i:view.changed) {
+        const auto found=pinAt(view.paths[i]);
+        if (i<view.pinnedCount && found!=pins.end()) pins.erase(found);
+        if (i>=view.pinnedCount && found==pins.end()) pins.push_back(view.paths[i]);
+    }
+    hits.clear();
+    previousHover=hover=-1;
+    saveSettings(L"pins");
 }
 
 void Window::settings() {

@@ -654,6 +654,10 @@ bool Window::menuMessage(UINT msg,WPARAM w,LPARAM l) {
             shellSession=ShellSession::start(*this,closed->origin,ShellMode::Native,std::move(closed->sources));
             return true;
         }
+        if (closed->source==More && closed->result==Pin) {
+            togglePin(closed->file);
+            return true;
+        }
         if (closed->source==More && (closed->result==Paste || closed->result==PasteLink)) {
             paste(closed->destination,closed->result==PasteLink);
             return true;

@@ -79,4 +79,5 @@ bool beginJournal(HANDLE volume,Catalog& index,LONGLONG* first=nullptr);
 using JournalVisitor=std::function<void(Bytes,Bytes,LONGLONG,DWORD,DWORD)>;
 bool readJournal(HANDLE volume,Catalog& index,const JournalVisitor& visit,const Pulse& pulse);
 bool journalChanges(HANDLE volume, Catalog& index, std::unordered_set<Bytes>& modified, const Pulse& pulse);
-Batch findNames(const vector<Catalog>& indexes, const SearchRequest& request, const std::atomic_bool& stopping);
+Batch findNames(const vector<Catalog>& indexes,const SearchRequest& request,const std::atomic_bool& stopping,
+                const FastSearch::Client* initial=nullptr);

@@ -177,10 +177,21 @@ TagMap readTags(const JsonObject& config) {
     return tags;
 }
 
-void readLists(const JsonObject& config,Window& window) {
+vector<Path> readPins(const JsonObject& config,const Path& home) {
     vector<Path> pins;
+    const bool implicitHome=!config.GetNamedBoolean(L"customQuickAccess",false);
+    if (implicitHome) pins.push_back(home);
+    for (auto pin:config.GetNamedArray(L"pins")) {
+        const auto path=pin.GetString();
+        if (implicitHome && !_wcsicmp(path.c_str(),home.c_str())) continue;
+        pins.emplace_back(path.c_str());
+    }
+    return pins;
+}
+
+void readLists(const JsonObject& config,Window& window) {
+    auto pins=readPins(config,window.places.front().path);
     vector<Workspace> spaces;
-    for (auto pin:config.GetNamedArray(L"pins")) pins.emplace_back(pin.GetString().c_str());
     for (auto item:config.GetNamedArray(L"workspaces")) {
         const auto object=item.GetObject();
         spaces.push_back(readSpace(object));
@@ -197,10 +208,18 @@ void readLists(const JsonObject& config,Window& window) {
         window.addresses.emplace_back(entry.GetString().c_str());
     }
     window.pins=std::move(pins);
+    window.pinIDs.clear();
+    for (const auto item:config.GetNamedArray(L"pinFiles",JsonArray())) {
+        const auto fields=item.GetArray();
+        const auto serial=DWORD(fields.GetNumberAt(1));
+        const auto id=wcstoull(fields.GetStringAt(2).c_str(),nullptr,10);
+        if (serial) window.pinIDs.emplace(fields.GetStringAt(0).c_str(),FileTag{0,serial,id,fields.GetBooleanAt(3)});
+    }
     window.spaces=std::move(spaces);
     auto tags=readTags(config);
     if (window.tags!=tags) {
         window.tags=std::move(tags);
+        if (!window.panes[0].tabs.empty()) window.refreshTagSearch();
         if (window.tool==Tool::Tags) window.beginReport(window.tab().path);
     }
 }
@@ -223,7 +242,7 @@ JsonObject readConfig(const Path& file) {
 void mergeItem(JsonObject& latest,const JsonArray& source,std::wstring_view key,const wstring& name) {
     const auto target=latest.GetNamedArray(key);
     const auto matches=[&](const auto& item) {
-        if (key==L"pins") return item.GetString()==name;
+        if (key==L"pins") return !_wcsicmp(item.GetString().c_str(),name.c_str());
         return item.GetObject().GetNamedString(L"name")==name;
     };
     const auto updated=std::find_if(source.begin(),source.end(),matches);
@@ -469,18 +488,40 @@ void Window::saveSettings(std::wstring_view key,const wstring& name,const std::f
                 config.SetNamedValue(L"tags",colors);
                 config.SetNamedValue(L"tagFiles",files);
             }
-            if (fresh || key==L"pins") {
+            if (fresh || key==L"pins" || key==L"pinPaths") {
+                if (changed && key==L"pinPaths") {
+                    readLists(config,*this);
+                    scheduleTags();
+                    return true;
+                }
                 if (changed && name.empty()) {
-                    vector<Path> latest;
-                    for (const auto& pin:config.GetNamedArray(L"pins")) latest.emplace_back(pin.GetString().c_str());
+                    const auto latest=readPins(config,places.front().path);
                     std::erase_if(pins,[&](const Path& path){return std::ranges::find(latest,path)==latest.end();});
                     for (const auto& path:latest)
                         if (std::ranges::find(pins,path)==pins.end()) pins.push_back(path);
                 }
                 JsonArray favorites;
                 for (const auto& path:pins) favorites.Append(JsonValue::CreateStringValue(path.c_str()));
-                if (fresh || name.empty()) config.SetNamedValue(L"pins",favorites);
-                if (!fresh && !name.empty()) mergeItem(config,favorites,key,name);
+                const bool merge=!fresh && !name.empty() && config.GetNamedBoolean(L"customQuickAccess",false);
+                if (merge) mergeItem(config,favorites,key,name);
+                if (!merge) config.SetNamedValue(L"pins",favorites);
+                config.SetNamedValue(L"customQuickAccess",JsonValue::CreateBooleanValue(true));
+                JsonArray files;
+                PinIDs current;
+                for (const auto& path:pins) {
+                    const auto saved=pinIDs.find(path);
+                    const FileTag pinID=saved!=pinIDs.end()?saved->second:FileTag{0,tagVolume(path)};
+                    if (!pinID.serial) continue;
+                    current.emplace(path,pinID);
+                    JsonArray fields;
+                    fields.Append(JsonValue::CreateStringValue(path.c_str()));
+                    fields.Append(JsonValue::CreateNumberValue(pinID.serial));
+                    fields.Append(JsonValue::CreateStringValue(to_wstring(pinID.id)));
+                    fields.Append(JsonValue::CreateBooleanValue(pinID.replaced));
+                    files.Append(fields);
+                }
+                pinIDs=std::move(current);
+                config.SetNamedValue(L"pinFiles",files);
             }
             if (fresh || key==L"workspaces") {
                 JsonArray list;
@@ -506,6 +547,10 @@ void Window::saveSettings(std::wstring_view key,const wstring& name,const std::f
     if (!write()) return showError(hwnd,tr(Text::SettingsWrite)+data.wstring());
     if (key==L"reopenWindows" && !reopenWindows) DeleteFileW((data/L"windows.json").c_str());
     if (key==L"views") return;
+    if (key==L"pins" || key==L"pinPaths") {
+        hits.clear();
+        if (key==L"pins") scheduleTags();
+    }
     notifySettings(hwnd);
     InvalidateRect(hwnd,nullptr,FALSE);
 }

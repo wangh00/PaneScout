@@ -379,7 +379,7 @@ void FastSearch::run(bool rebuild) {
         Batch batch;
         if (results) {
             lastResults=GetTickCount64();
-            batch=findNames(catalogs,current,stopping);
+            batch=findNames(catalogs,current,stopping,client.pending?&client:nullptr);
             if (!batch.finished) return;
         }
         size_t total=0,skipped=0;

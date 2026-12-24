@@ -165,7 +165,7 @@ struct UpdateJob {
             result=Text::UpdateInvalid;
             return false;
         };
-        if (!download && !route && get(L"panescout.whyyzs.de",L"/update.json")) {
+        if (!download && !route && get(L"wclar.whyyzs.de",L"/update.json")) {
             result=Text::UpdateFound;
             return;
         }

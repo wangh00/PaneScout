@@ -548,7 +548,7 @@ void runTransfer(HWND hwnd,Job job,std::shared_ptr<Transfer> transfer) {
 void Window::recordEdit(FileEdit edit) {
     redo.clear();
     if (edit.changes.empty()) {
-        undo.clear();
+        if (!undo.empty()) undo.back().gap=true;
         return;
     }
     if (undo.size()>=32) undo.pop_front();
@@ -566,9 +566,31 @@ void Window::replay(Command direction) {
     auto& target=direction==Undo?redo:undo;
     if (transfer || source.empty()) return;
     auto& edit=source.back();
-    if (edit.action==Rename || edit.action==Cut) {
-        if (!applyNames(hwnd,edit.changes,direction==Undo)) return;
+    const bool renameOrMove=edit.action==Rename || edit.action==Cut;
+    if (edit.blocked || edit.gap) {
+        const auto& first=edit.changes.front();
+        const auto& path=renameOrMove && direction==Undo?first.after:first.before;
+        const auto action=renameOrMove?(edit.action==Cut?Text::Move:Text::Rename):
+                (edit.action==Recycle?Text::Recycle:Text::RestoreItems);
+        const auto prompt=wstring(tr(edit.blocked?Text::SkipFailedEdit:Text::NoUndoItem))+
+            L"\n\n"+tr(action)+L" ("+to_wstring(edit.changes.size())+L")\n"+path.native();
+        const auto choice=MessageBoxW(hwnd,prompt.c_str(),tr(direction==Undo?Text::Undo:Text::Redo),
+            MB_ICONQUESTION|(edit.blocked?MB_YESNOCANCEL|MB_DEFBUTTON3:MB_YESNO|MB_DEFBUTTON2));
+        if (edit.blocked && choice==IDYES) {
+            source.pop_back();
+            return;
+        }
+        if (choice!=(edit.blocked?IDNO:IDYES)) return;
+        edit.blocked=false;
+        edit.gap=false;
+    }
+    if (renameOrMove) {
+        if (!applyNames(hwnd,edit.changes,direction==Undo)) {
+            edit.blocked=true;
+            return;
+        }
         updateTagPaths(edit.changes,direction==Undo);
+        if (target.size()>=32) target.pop_front();
         target.push_back(std::move(edit));
         source.pop_back();
         for (int i=0;i<=int(dual);++i) refresh(i);
@@ -767,30 +789,50 @@ void Window::finishJob() {
                 }
                 std::erase_if(inverse.tags,[](const auto& pair){return pair.second.empty();});
             }
-            if (job.action==Restore && !job.savedTags.empty() && size_t(completed)==job.sources.size()) {
+            if (job.action==Restore && !job.savedTags.empty()) {
+                std::unordered_set<wstring> restoredPaths;
+                for (const auto& row:transfer->results)
+                    if (row.state==Text::Completed) restoredPaths.insert(lower(row.source.native()));
                 saveSettings(L"tags",{},[&] {
-                    for (const auto& [path,records]:job.savedTags) {
+                    std::erase_if(job.savedTags,[&](const auto& pair) {
+                        const auto& [path,records]=pair;
+                        auto parent=path;
+                        while (parent.has_relative_path() && !restoredPaths.contains(lower(parent.native())))
+                            parent=parent.parent_path();
+                        if (!parent.has_relative_path()) return false;
                         auto& restored=tags[path];
                         for (auto record:records) {
                             record.id=0;
                             restored.push_back(record);
                         }
-                    }
+                        return true;
+                    });
                     return true;
                 });
             }
-            if (inverse.changes.size()!=size_t(completed) || (job.playback && size_t(completed)!=job.sources.size()))
-                inverse.changes.clear();
-            const bool playing=job.playback && !inverse.changes.empty();
-            if (!playing) recordEdit(std::move(inverse));
-            if (playing) {
+            if (inverse.changes.size()!=size_t(completed)) inverse.changes.clear();
+            if (!job.playback) recordEdit(std::move(inverse));
+            if (job.playback && inverse.changes.empty()) {
                 auto& stack=job.playback==Undo?redo:undo;
+                if (!stack.empty()) stack.back().gap=true;
+            }
+            if (job.playback && !inverse.changes.empty()) {
+                auto& stack=job.playback==Undo?redo:undo;
+                if (stack.size()>=32) stack.pop_front();
                 stack.push_back(std::move(inverse));
             }
         }
-        if (!completed && job.playback) {
+        if (job.playback && size_t(completed)!=job.sources.size()) {
+            FileEdit remaining{job.action,{},std::move(job.savedTags)};
+            for (size_t i=0;i<job.expected.size();++i) {
+                const auto state=transfer->results[i].state;
+                if (state==Text::Completed) continue;
+                remaining.changes.push_back(std::move(job.expected[i]));
+                if (state==Text::Failed || state==Text::NameTaken || state==Text::SourceChanged)
+                    remaining.blocked=true;
+            }
             auto& stack=job.playback==Undo?undo:redo;
-            stack.push_back({job.action,std::move(job.expected),std::move(job.savedTags)});
+            stack.push_back(std::move(remaining));
         }
         if (job.clipboardSequence && completed && GetClipboardSequenceNumber()==job.clipboardSequence) {
             pendingClipboard=job.clipboardSequence;

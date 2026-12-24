@@ -103,11 +103,14 @@ dialog.onclick = event => {
 };
 
 const files = [
-  { zh: "项目合同.pdf", initials: "xmht", en: "Launch plan.pdf" },
-  { zh: "项目合同草稿.docx", initials: "xmhtcg", en: "Launch plan draft.docx" },
-  { zh: "品牌手册.pdf", initials: "ppsc", en: "Brand guide.pdf" },
-  { zh: "年度预算.xlsx", initials: "ndys", en: "Annual budget.xlsx" },
+  { zh: "项目合同.pdf", initials: "xmht", en: "Launch plan.pdf", folder: "Studio", day: "today", tag: "blue" },
+  { zh: "项目合同草稿.docx", initials: "xmhtcg", en: "Launch plan draft.docx", folder: "Studio", day: "yesterday", tag: "orange" },
+  { zh: "品牌手册.pdf", initials: "ppsc", en: "Brand guide.pdf", folder: "Delivery", day: "today", tag: "green" },
+  { zh: "年度预算.xlsx", initials: "ndys", en: "Annual budget.xlsx", folder: "Delivery", day: "yesterday", tag: "blue" },
 ];
+
+const tagNames = { blue: "蓝色", orange: "橙色", green: "绿色" };
+const dayNames = { today: "今天", yesterday: "昨天" };
 
 function filterFiles() {
   const english = root.lang === "en";
@@ -118,6 +121,9 @@ function filterFiles() {
     const extension = name.split(".").pop();
     const matches = terms.every(term => {
       if (term.startsWith("ext:")) return term.slice(4).split(",").includes(extension);
+      if (term.startsWith("tag:")) return [file.tag, tagNames[file.tag]].includes(term.slice(4));
+      if (term.startsWith("path:")) return file.folder.toLowerCase().includes(term.slice(5));
+      if (term.startsWith("dm:")) return term.slice(3) === file.day;
       const exclude = term.startsWith("!");
       const keyword = exclude ? term.slice(1) : term;
       const found = name.toLowerCase().includes(keyword) || (!english && file.initials.includes(keyword));
@@ -126,7 +132,15 @@ function filterFiles() {
     if (!matches) continue;
     const row = document.createElement("li");
     row.dataset.type = extension.toUpperCase();
-    row.textContent = name;
+    row.dataset.tag = file.tag;
+    const label = document.createElement("span");
+    label.textContent = name;
+    const detail = document.createElement("small");
+    const day = english ? file.day : dayNames[file.day];
+    const tag = english ? file.tag : tagNames[file.tag];
+    detail.textContent = [file.folder, day, tag].join(" · ");
+    label.append(detail);
+    row.append(label);
     results.append(row);
   }
   if (!results.childElementCount) {

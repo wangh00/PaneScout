@@ -265,9 +265,9 @@ void Pane::consume() {
             for (const auto& [path,bytes]:batch.folderTotals)
                 folderSizes.remember(path,{bytes,GetTickCount64(),batch.includeHidden});
             summary=std::move(batch.status);
-            if (!batch.finished) continue;
+            if (!batch.finished && batch.items.empty()) continue;
             if (!visible.empty()) {
-                if (!restoringResults) remember();
+                if (!restoringResults && (!loading || ListView_GetSelectedCount(list) || firstVisible()>0)) remember();
                 rebuilding=true;
                 ListView_SetItemCount(list,0);
                 visible.clear();
@@ -275,8 +275,9 @@ void Pane::consume() {
             scan->storage.clear();
             scan->storage.push_back(std::move(batch.items));
             media=std::move(batch.media);
+            limited=batch.limited;
             order=std::move(batch.order);
-            loading=false;
+            loading=!batch.finished;
             if (order.empty()) SetWindowTextW(empty,batch.hint.c_str());
             if (!tab.filters.empty() || !tab.selection.empty() || !tab.top.empty()) {
                 rebuild(true);
@@ -293,6 +294,7 @@ void Pane::consume() {
         limited=batch.limited;
         stopped=batch.stopped;
         if (!batch.finished) {
+            if (batch.items.empty()) continue;
             scan->storage.push_back(std::move(batch.items));
             for (auto& item : scan->storage.back()) {
                 order.push_back(&item);
@@ -310,20 +312,25 @@ void Pane::consume() {
         SetWindowTextW(empty, failed ? summary.c_str() :
             (tab.recursive || !tab.filter.empty() ? tr(Text::NoMatch) : tr(Text::EmptyFolder)));
         if (ListView_GetSelectedCount(list) || ListView_GetTopIndex(list) > 0) remember();
+        if (batch.limited) {
+            scan->storage.push_back(std::move(batch.items));
+        }
         order = std::move(batch.order);
         media=std::move(batch.media);
         rebuild(true);
+        if (batch.limited) scan->storage.erase(scan->storage.begin(),scan->storage.end()-1);
     }
 }
 
 void Window::create(const Path& initial,const Tab* detached) {
     dpi = GetDpiForWindow(hwnd);
-    loadSettings();
-    if (sizeMode!=SizeMode::Off) folderSizes.open(data);
     places = {{Text::Home,L"\uE80F", knownFolder(FOLDERID_Profile)}, {Text::Desktop,L"\uE7F4",knownFolder(FOLDERID_Desktop)},
               {Text::Downloads,L"\uE896",knownFolder(FOLDERID_Downloads)}, {Text::Documents,L"\uE8A5",knownFolder(FOLDERID_Documents)},
               {Text::Pictures,L"\uEB9F",knownFolder(FOLDERID_Pictures)}, {Text::Music,L"\uE8D6",knownFolder(FOLDERID_Music)},
               {Text::Videos,L"\uE8B2",knownFolder(FOLDERID_Videos)}};
+    pins.push_back(places.front().path);
+    loadSettings();
+    if (sizeMode!=SizeMode::Off) folderSizes.open(data);
     const auto child = [&](LPCWSTR type, DWORD style, int id) {
         return CreateWindowExW(0, type, L"", WS_CHILD | style, 0,0,0,0, hwnd,
             reinterpret_cast<HMENU>(INT_PTR(id)), GetModuleHandleW(nullptr), nullptr);
@@ -789,7 +796,7 @@ void Window::paint(HDC dc) {
         glass(dc,a,Material::Input);
         if (pathMotion.duration && pathSide==i)
             glass(dc,a,Material::Focus,1-pathMotion.value);
-        const bool pinned = std::find(pins.begin(),pins.end(),p.current().path) != pins.end();
+        const bool pinned = pinAt(p.current().path)!=pins.end();
         button(dc,{a.right-px(31),a.top+px(3),a.right-px(3),a.bottom-px(3)},Pin,i,0,
                pinned?L"\uE735":L"\uE734",L"",pinned);
         const auto& current=p.current();
@@ -936,9 +943,12 @@ void Window::paint(HDC dc) {
         button(dc,{width-px(34),y,width,y+px(36)},Tasks,active,0,L"\uE711",L"");
         RestoreDC(dc,saved);
     }
+    auto& p=pane();
+    const bool more=p.limited && !p.loading;
+    const int edge=width-px(transfer?218:dual?80:16);
+    if (more) button(dc,{edge-px(122),bottom,edge,client.bottom},MoreResults,active,0,L"",tr(Text::MoreResults));
     if (bounds.bottom<=bottom || bounds.right<=sidebar.right) return;
     fill(dc,{sidebar.right,bottom,width,bottom+1},line);
-    auto& p=pane();
     const auto entries=p.visible.size()-p.groupRows.size();
     wstring status=to_wstring(entries)+tr(entries==1?Text::Item:Text::Items);
     if (!p.current().filters.empty()) status+=wstring(L"    ")+tr(Text::Filtered);
@@ -955,14 +965,12 @@ void Window::paint(HDC dc) {
     if (p.current().recursive && !p.failed) {
         status+=L"    ";
         if (p.stopped) status+=tr(Text::StoppedInfo);
-        if (p.limited) status+=tr(Text::ResultLimit);
-        if (!p.limited) status+=tr(Text::Scanned)+to_wstring(p.scanned)+tr(Text::Items);
+        status+=tr(Text::Scanned)+to_wstring(p.scanned)+tr(Text::Items);
         if (p.skipped) status+=tr(Text::Skip)+to_wstring(p.skipped)+tr(Text::Directories);
     }
     if (!p.summary.empty()) status += L"    " + p.summary;
     if (networkRequest) status=tr(Text::Reading)+wstring(L"  ")+networkRequest->path.native()+L"    Esc";
-    const int reserve=px(transfer?218:dual?80:16);
-    label(dc,{sidebar.right+px(16),bottom,width-reserve,client.bottom},status,captionFont,muted);
+    label(dc,{sidebar.right+px(16),bottom,edge-(more?px(128):0),client.bottom},status,captionFont,muted);
     wstring right = dual ? (active ? tr(Text::RightPane) : tr(Text::LeftPane)) : L"";
     if (transfer) right = tr(Text::Processing) + to_wstring(transfer->done.load()) + L" / " + to_wstring(jobs.front().sources.size());
     if (transfer && jobs.front().action==CompressZip) right=tr(Text::CreatingZip);
@@ -1072,6 +1080,7 @@ void Window::start(int side, bool rebuildIndex, std::shared_ptr<Scan> previousSc
                 p.scan->opened=previousScan->opened;
             }
         }
+        p.scan->resultLimit=t.resultLimit;
         p.scan->mediaFilter=t.sort>=7 || t.filters.contains(7) || t.filters.contains(8);
         if (sizeMode!=SizeMode::Off) p.scan->sizeCache=data/L"FolderSize";
         std::thread(readDirectory,hwnd,side,p.scan,t.path,hidden,t.sort,t.descending,t.recursive,t.query,t.downloads).detach();
@@ -1175,11 +1184,26 @@ void Window::resetSizes(bool clear) {
     }
 }
 
+void Window::refreshTagSearch() {
+    if (tool!=Tool::Browse) return;
+    for (int side=0;side<=int(dual);++side) {
+        const auto& current=panes[side].current();
+        if (current.fast && StrStrIW(current.expression.c_str(),L"tag:")) refresh(side);
+    }
+}
+
 void Window::queryIndex(int side,bool rebuild) {
     auto& p=panes[side];
     auto& t=p.current();
     p.scan=std::make_shared<Scan>();
     p.scan->mediaFilter=t.sort>=7 || t.filters.contains(7) || t.filters.contains(8);
+    p.scan->resultLimit=t.resultLimit;
+    if (StrStrIW(t.expression.c_str(),L"tag:")) {
+        for (const auto& [path,records]:tags) {
+            const auto mask=tagMask(path);
+            if (mask) p.scan->tagged[lower(path.parent_path().native())][lower(path.filename().native())]=mask;
+        }
+    }
     p.scan->createdFilter=t.sort==5 || t.filters.contains(5);
     if (sizeMode!=SizeMode::Off && t.scope==0) p.scan->sizeCache=data/L"FolderSize";
     p.engine->submit(&p,hwnd,side,{p.scan,t.expression,t.sort,t.descending,hidden},rebuild);
@@ -1200,6 +1224,7 @@ void Tab::setPath(Path destination) {
     suspended.reset();
     static const auto downloadsPath=knownFolder(FOLDERID_Downloads);
     path=std::move(destination);
+    resultLimit=searchPage;
     filters.clear();
     collapsed.clear();
     const bool isDownloads=!downloadsPath.empty() && !_wcsicmp(path.c_str(),downloadsPath.c_str());
@@ -1459,13 +1484,14 @@ LRESULT Window::message(UINT msg, WPARAM w, LPARAM l) {
         const auto change=SHChangeNotification_Lock(reinterpret_cast<HANDLE>(w),DWORD(l),&items,&event);
         if (!change) return 0;
         wchar_t from[MAX_PATH]{},to[MAX_PATH]{};
-        const bool renamed=!tags.empty() && !liveWindows.empty() && liveWindows.front()==this &&
+        const bool renamed=(!tags.empty() || !pins.empty()) && !liveWindows.empty() && liveWindows.front()==this &&
             (event&(SHCNE_RENAMEITEM|SHCNE_RENAMEFOLDER)) &&
             SHGetPathFromIDListW(items[0],from) && SHGetPathFromIDListW(items[1],to);
         SHChangeNotification_Unlock(change);
         if (!renamed) return 0;
         const auto first=tags.lower_bound(from);
-        if (first!=tags.end() && PathIsPrefixW(from,first->first.c_str())) {
+        if ((first!=tags.end() && PathIsPrefixW(from,first->first.c_str())) ||
+            std::ranges::any_of(pins,[&](const Path& pin){return PathIsPrefixW(from,pin.c_str());})) {
             tagRenames[from]=to;
             scheduleTags();
         }
@@ -1659,7 +1685,9 @@ LRESULT Window::message(UINT msg, WPARAM w, LPARAM l) {
             }
             if (hit.command==Place) {
                 const auto i=size_t(hit.index);
-                openTab(i<places.size()?places[i].path:pins[i-places.size()]);
+                const auto& path=i<places.size()?places[i].path:pins[i-places.size()];
+                if (i>=places.size() && pinUnavailable(path)) {showError(hwnd,tr(Text::OfflineVolume));return 0;}
+                openTab(path);
                 return 0;
             }
             if (hit.command==DriveOpen) {openTab(drives[hit.index].path);return 0;}
@@ -1834,6 +1862,7 @@ LRESULT Window::message(UINT msg, WPARAM w, LPARAM l) {
         if (HIWORD(w)==EN_CHANGE && id>=220 && p.current().fast) {
             auto& current=p.current();
             current.expression=controlText(p.filter);
+            current.resultLimit=searchPage;
             current.selection.clear();
             current.top.clear();
             const bool hadSelection=ListView_GetSelectedCount(p.list)>0;
@@ -1905,7 +1934,18 @@ LRESULT Window::message(UINT msg, WPARAM w, LPARAM l) {
                 const bool pinned=pane().tabs[menuTab].pinned;
                 Popup popup;
                 popup.add(1,tr(pinned?Text::UnpinTab:Text::PinTab),L"\uE840");
+                const auto& tabs=pane().tabs;
+                if (!tabs[menuTab].suspended) {
+                    popup.add(3,tr(Text::DuplicateTab),L"\uE8C8");
+                    if (tabs.size()>1 || dual) popup.add(6,tr(Text::MoveToWindow),L"\uE8A7");
+                }
+                popup.divider();
                 if (!pinned) popup.add(2,tr(Text::Close),L"\uE711",L"Ctrl+W");
+                const auto movable=[](const Tab& item){return !item.pinned;};
+                const bool right=std::any_of(tabs.begin()+menuTab+1,tabs.end(),movable);
+                if (right || std::any_of(tabs.begin(),tabs.begin()+menuTab,movable))
+                    popup.add(4,tr(Text::CloseOthers),L"\uE74D");
+                if (right) popup.add(5,tr(Text::CloseRight),L"\uE76C");
                 POINT screen=pt;
                 ClientToScreen(hwnd,&screen);
                 openMenu(std::move(popup),screen,TabActions);
@@ -1922,11 +1962,14 @@ LRESULT Window::message(UINT msg, WPARAM w, LPARAM l) {
             const bool extended=GetKeyState(VK_SHIFT)<0;
             const auto i=size_t(hit.index);
             if (hit.command==Place) {
-                sidebarMenu(i<places.size()?places[i].path:pins[i-places.size()],screen,extended);
+                const auto& path=i<places.size()?places[i].path:pins[i-places.size()];
+                if (extended) sidebarMenu(path,screen,true);
+                if (!extended) quickMenu(path,screen);
                 return 0;
             }
             if (hit.command==TreeOpen) {
-                sidebarMenu(tree[i].path,screen,extended);
+                if (extended) sidebarMenu(tree[i].path,screen,true);
+                if (!extended) quickMenu(tree[i].path,screen);
                 return 0;
             }
             if (hit.command!=DriveOpen) continue;
@@ -1973,10 +2016,12 @@ LRESULT Window::message(UINT msg, WPARAM w, LPARAM l) {
         return 0;
     case DirectoryChanged:
         if (panes[w].scan) {
-            if (!tags.empty()) {
+            if (!tags.empty() || !pinIDs.empty()) {
                 const auto& folder=panes[w].current().path;
                 const auto first=tags.lower_bound(folder/L"");
-                if (first!=tags.end() && PathIsPrefixW(folder.c_str(),first->first.c_str())) scheduleTags();
+                const auto pin=pinIDs.lower_bound(folder/L"");
+                if ((first!=tags.end() && PathIsPrefixW(folder.c_str(),first->first.c_str())) ||
+                    (pin!=pinIDs.end() && PathIsPrefixW(folder.c_str(),pin->first.c_str()))) scheduleTags();
             }
             SetTimer(hwnd,10+w,240,nullptr);
         }

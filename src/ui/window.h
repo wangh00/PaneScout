@@ -20,8 +20,11 @@ struct FileTag {
     bool operator==(const FileTag&) const = default;
 };
 using TagMap=std::map<Path,vector<FileTag>,PathOrder>;
+using PinIDs=std::map<Path,FileTag,PathOrder>;
 struct TagReview {
     TagMap before,after;
+    vector<Path> pins,updated;
+    PinIDs ids,resolved;
     std::atomic_bool ready=false;
 };
 
@@ -44,7 +47,7 @@ enum Command {
     ShowTaken, ShowArtist, ShowAlbum, ShowBitrate, ShowAuthor, ShowTitle, ShowRating, ShowOwner, ShowAllocated, ShowCloud, ShowPath,
     ShowProtected, MapDrive, TerminalCmd, TerminalPS, TerminalWT, FullScreen, ColumnFilter, History, PortableDevices, NetworkPage, UsePane,
     NetworkPlaces, TabActions, RetryTask, ViewGeneral, ViewPictures, ViewMusic, ViewVideos,
-    PasteLink, QueueMenu, UnlockDrive, ListOnly
+    PasteLink, QueueMenu, UnlockDrive, ListOnly, EditQuickAccess, MoreResults, QuickMenu
 };
 
 inline constexpr Text extraHeaders[]{Text::Created,Text::Attributes,Text::Pixels,Text::Duration,Text::Taken,
@@ -80,6 +83,7 @@ struct Location : FolderView {
     };
     std::map<int,Filter> filters;
     wstring filter;
+    size_t resultLimit=searchPage;
     bool recursive = false, fast = false;
     wstring expression;
     int scope = 0;
@@ -267,6 +271,7 @@ struct FileEdit {
     Command action;
     Changes changes;
     TagMap tags;
+    bool gap=false,blocked=false;
 };
 
 struct Attachments {
@@ -429,6 +434,7 @@ struct Window {
     vector<TreeItem> tree;
     bool sidebarFocus=false;
     int treeCursor=-1, cardCursor=-1;
+    int sideCursor=0; // Negative rows precede the tree, positive rows follow it.
     Path revealTree,expandChildren;
     void revealBranch();
     bool navigationKey(UINT key,bool shift);
@@ -437,6 +443,13 @@ struct Window {
     int computerScroll=0, computerMaxScroll=0;
     vector<Path> pins, crumbChoices, addresses;
     int menuTab=0;
+    void moveTab(int side,int index,Window* target,int to);
+    void tabAction(int action);
+    void quickMenu(const Path& path,POINT point);
+    void togglePin(Path path);
+    Path quickTarget;
+    PinIDs pinIDs;
+    bool pinUnavailable(const Path& path) const;
     void retryTask();
     unsigned nextJob=0;
     void paste(const Path& destination,bool link);
@@ -595,6 +608,7 @@ struct Window {
     void focus(int side);
     void start(int side, bool rebuildIndex = false, std::shared_ptr<Scan> previousScan = {});
     void queryIndex(int side,bool rebuild=false);
+    void refreshTagSearch();
     void scheduleSizes(int side,bool viewChanged=true);
     void measureSizes(int side,SizeWork work);
     wstring sizeText(Pane& pane,const Entry& entry);
@@ -657,6 +671,13 @@ struct Window {
     void finishJob();
     void loadSettings(bool refreshSettings=false);
     void settings();
+    void editQuickAccess();
+    auto pinAt(const Path& path) const {
+        return std::ranges::find_if(pins,[&](const Path& pin){return !_wcsicmp(pin.c_str(),path.c_str());});
+    }
+    auto placeAt(const Path& path) const {
+        return std::ranges::find_if(places,[&](const PlaceItem& place){return !_wcsicmp(place.path.c_str(),path.c_str());});
+    }
     void updateLanguage();
     void saveSettings(std::wstring_view key,const wstring& name={},const std::function<bool()>& editTags={});
     void workspace(Command action, int index);

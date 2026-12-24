@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title data-en="Wclar — A lightweight dual-pane file manager for Windows">Wclar — 轻量双栏 Windows 文件管理器</title>
-  <meta name="description" content="Wclar 是一款轻量便携的 Windows 双栏文件管理器，支持按需更新文件夹大小、恢复窗口和标签页、多窗口共享搜索索引、组合筛选、七色标签、文件缩略图、PDF 预览、右键压缩、空间分析和程序内更新。A portable Windows file manager with dual panes, cached folder sizes, session restore, shared search indexes across windows, column filters, tags, thumbnails, PDF previews, archive shortcuts, disk usage analysis and in-app updates.">
+  <meta name="description" content="Wclar 是一款轻量便携的 Windows 双栏文件管理器，支持自定义快速访问、按路径和标签搜索、跨窗口移动标签页、按需更新文件夹大小、多窗口共享搜索索引、组合筛选、七色标签、文件缩略图、PDF 预览、右键压缩、空间分析和程序内更新。A portable Windows file manager with dual panes, customizable Quick access, path and tag search, cached folder sizes, session restore, shared search indexes across windows, column filters, tags, thumbnails, PDF previews, archive shortcuts, disk usage analysis and in-app updates.">
   <link rel="icon" href="Wclar.ico">
   <link rel="stylesheet" href="style.css">
   <script src="site.js" defer></script>
@@ -77,20 +77,20 @@
           <button data-shot="home" aria-pressed="false"><svg><use href="#computer"/></svg><span data-en="Single pane">单栏浏览</span></button>
         </div>
         <div class="descriptions" aria-live="polite">
-          <p data-en="Group the destination by size and check the source alongside it. Press Ctrl+Shift+C to copy selected files across.">左栏核对项目文件，右栏按大小分组查看交付目录。按 Ctrl+Shift+C 把选中的文件复制到对侧。</p>
+          <p data-en="Drag tabs between panes or windows. Press Ctrl+Shift+C to copy selected files to the other pane.">把标签页拖到另一栏或另一个窗口。按 Ctrl+Shift+C 把选中的文件复制到对侧。</p>
           <p hidden data-en="Click a color to see tagged items from different folders. Select several and right-click to copy, move or rename them together.">点击侧栏颜色，集中查看不同目录里的文件和文件夹。多选后右键即可批量复制、移动或改名。</p>
-          <p hidden data-en="Press Ctrl + K to search by name. Open a folder, then go Back to the same query, selection and scroll position.">按 Ctrl + K 极速搜索。进入文件夹后点后退，搜索条件、选中项和滚动位置都会恢复。</p>
+          <p hidden data-en="Press Ctrl+K and type ext:pdf tag:blue to find PDFs with a blue tag. Add dm:week to narrow the results to this week.">按 Ctrl+K，输入 ext:pdf tag:blue 找到带蓝色标签的 PDF。加上 dm:week，只看本周修改的文件。</p>
           <p hidden data-en="See the largest files by type. Two windows analyzing the same folder share one scan.">按类型找出最占空间的文件。两个窗口同时分析同一目录，只需扫描一次。</p>
           <p hidden data-en="Press Space to view images and text, flip through PDFs or play supported audio and video.">按空格预览图片和文本、翻阅 PDF，或播放系统支持的音视频。</p>
-          <p hidden data-en="Press Alt+Down for recent paths or Ctrl+Shift+E to reveal the current folder in the sidebar.">按 Alt+↓ 查看浏览历史和输入过的路径，按 Ctrl+Shift+E 在侧栏定位当前目录。</p>
+          <p hidden data-en="Click Quick access to customize the sidebar, or drag a folder onto the heading to pin it.">点击「快速访问」自定义侧栏，也可以把文件夹拖到标题上直接固定。</p>
         </div>
       </div>
     </section>
     <section class="demo content">
       <div>
-        <h2 data-en="Find it by name.">只记得部分文件名？</h2>
-        <p data-en="Open a second window with Ctrl+N. Search the same folder for two different names using one index. Try a name, extension or exclusion below.">按 Ctrl+N 再开一个窗口，在同一目录里分别搜索不同文件，共用一份索引。用下面的示例试试文件名、扩展名或拼音首字母。</p>
-        <div class="examples"><button data-en="plan">合同</button><button>ext:pdf</button><button data-en="plan !draft">xmht</button></div>
+        <h2 data-en="Narrow your search.">只记得文件的一点线索？</h2>
+        <p data-en="Try these four sample files. Combine an extension with a color tag, or find files in Studio that changed today.">试试搜索这四个示例文件。可以把扩展名和颜色标签组合起来，也可以只找 Studio 目录里今天修改的文件。</p>
+        <div class="examples"><button data-en="plan">合同</button><button>ext:pdf tag:blue</button><button>path:Studio dm:today</button><button data-en="plan !draft">xmht</button></div>
       </div>
       <div class="sample">
         <label><svg><use href="#find"/></svg><input type="search" maxlength="100" autocomplete="off" aria-label="搜索示例文件" data-label="Search sample files" placeholder="搜索示例文件"></label>
@@ -115,12 +115,23 @@
           <p data-en="Double-click {{asset_name}} to start. No installation or account is required. Windows 10 22H2 or Windows 11 on x64 is recommended. We target Windows 10 1607 and later, including LTSC 2019 and 2021. Testing on these older releases is pending.">双击 {{asset_name}} 即可运行，无需安装或登录。推荐 Windows 10 22H2 或 Windows 11 x64。最低兼容目标为 Windows 10 1607 x64，重点适配 LTSC 2019 和 2021，这三个版本仍需实机验证。</p>
         </details>
         <details>
+          <summary data-en="How do I pin and organize folders?">怎么固定常用文件夹？</summary>
+          <p data-en="Click Quick access to choose folders. Right-click a folder to pin it or drag it onto the heading. Drag pinned folders to reorder them. Wclar follows renamed and moved folders when it can identify them.">点击「快速访问」选择目录，右键文件夹或拖到标题上即可固定。拖动固定项可以排序。目录改名或移动后，Wclar 会在能识别原目录时更新路径。</p>
+          <p data-en="Use F6 to reach the sidebar, then arrow keys to move and Enter to open. Home and End jump to Quick access and Settings.">按 F6 切换到侧栏，用方向键选择，按回车打开。Home 跳到快速访问，End 跳到设置。</p>
+        </details>
+        <details>
+          <summary data-en="How do I search by date, path or tag?">怎么按日期、路径或标签搜索？</summary>
+          <p data-en="Press Ctrl+K and try path:&quot;Project A&quot; tag:blue. Add dm:month or a date range such as dm:2026-01-01..2026-01-31. Both dates are included.">按 Ctrl+K，输入 path:&quot;Project A&quot; tag:蓝色，查找所在路径含 Project A 的蓝色标签项目。加上 dm:month 限定本月，或用 dm:2026-01-01..2026-01-31 指定日期范围，包含首尾两天。</p>
+          <p data-en="For large searches, Wclar shows the first 10,000 items in the selected sort order across all matches. Click Load more for another 10,000.">搜索完成后，Wclar 按当前排序显示全部匹配项中的前 10,000 项。点击底部「加载更多」可再显示 10,000 项。</p>
+        </details>
+        <details>
           <summary data-en="Will Wclar scan the same folders again?">再次打开目录，还要重新计算大小吗？</summary>
           <p data-en="On local NTFS drives with a readable change journal, Wclar checks for changes even after a restart. If you add a file to one subfolder, Wclar can update that branch and the parent total while reusing the other subfolders.">在可读取变更日志的本地 NTFS 盘上，重启后也能核对哪些目录变过。例如只在一个子目录里新增了文件，程序可以只更新这个分支和上级目录的合计，沿用其他子目录的大小。</p>
           <p data-en="Both panes and other windows in the same process share results. Even if you leave mid-scan, completed branches are saved. The folder size database uses up to 32 MiB. Clear it in Settings → Folder sizes.">双栏和同一进程的多个窗口共用结果。扫描中途离开，已算好的分支也会保留。文件夹大小数据库最多占用 32 MiB，可在「设置 → 文件夹大小」中清空。</p>
         </details>
         <details>
           <summary data-en="How do I keep my tabs between sessions?">怎么保留上次打开的标签页？</summary>
+          <p data-en="Right-click a tab to duplicate it or close other tabs or those to its right. Pinned tabs stay open. Drag tabs between panes or windows in the same process.">右键标签页可复制、关闭其他标签页或关闭右侧标签页。批量关闭时会保留固定页。同一进程下可跨窗口、跨栏拖动标签页。</p>
           <p data-en="Turn on Restore windows and tabs at startup in Settings. Right-click a tab and pin it to keep a middle click or Ctrl+W from closing it. Press Ctrl+Shift+T to reopen a closed tab.">在设置中开启「启动时恢复上次的窗口和标签页」。右键固定常用标签页，防止中键或 Ctrl+W 误关。按 Ctrl+Shift+T 可重新打开已关闭的标签页。</p>
         </details>
         <details>
@@ -134,7 +145,7 @@
         </details>
         <details>
           <summary data-en="Can I reconnect a USB drive or open a network share?">U 盘换了盘符怎么办？怎么打开网络共享？</summary>
-          <p data-en="Reconnect the drive. If Wclar can uniquely identify it, your tabs return to their folders even if Windows assigned a different drive letter. This PC also has a Phones &amp; cameras shortcut.">重新接入 U 盘后，只要能唯一识别原来的磁盘，标签页就能回到之前的目录，即使盘符已经改变。连接手机或相机时，打开「此电脑 → 手机和相机」。</p>
+          <p data-en="Reconnect the drive. If Wclar can uniquely identify it, your tabs and pinned folders reconnect even if Windows assigned a different drive letter. This PC also has a Phones &amp; cameras shortcut.">重新接入 U 盘后，只要能唯一识别原来的磁盘，标签页和固定目录就能重新连接，即使盘符已经改变。连接手机或相机时，打开「此电脑 → 手机和相机」。</p>
           <p data-en="In This PC → Network → Network locations, add a server or share to Quick access. Press Esc to cancel a pending lookup. Back to files returns to your original pane.">在「此电脑 → 网络 → 网络位置」中把服务器或共享目录添加到快速访问。按 Esc 可取消等待地址解析，点击「返回文件」回到原来的文件栏。</p>
         </details>
         <details>
@@ -158,6 +169,10 @@
         <details>
           <summary data-en="How do I control a file transfer?">复制到一半，能暂停或取消吗？</summary>
           <p data-en="Open Tasks to pause, resume or cancel a copy or move. When copying large regular files to a destination without name conflicts, Wclar shows speed and estimated time left. To retry a single failed item, select it, check the destination and choose Retry selected.">在「任务」面板中可以暂停、继续或取消复制和移动。复制普通大文件且目标没有同名文件时，面板会显示传输速度和预计剩余时间。遇到传输失败，选中失败记录、核对目标，点击「重试所选」即可单独重试。</p>
+        </details>
+        <details>
+          <summary data-en="What can I undo?">哪些操作可以撤销？</summary>
+          <p data-en="Press Ctrl+Z to undo and Ctrl+Y to redo. Each window remembers up to 32 reversible actions. If an overwrite or merge cannot be undone, Wclar asks before going back further. You can retry unfinished items after a partial undo.">按 Ctrl+Z 撤销，Ctrl+Y 重做。每个窗口保留最多 32 步可恢复操作。遇到无法撤销的覆盖或合并时，Wclar 会先询问是否撤销更早的操作。批量撤销时可以单独重试未完成的项目。</p>
         </details>
         <details>
           <summary data-en="Can I give one file several colors?">一个文件能打多个颜色标签吗？</summary>

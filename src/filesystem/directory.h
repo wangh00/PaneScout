@@ -98,7 +98,11 @@ struct Batch {
 
 struct Watch;
 
+inline constexpr size_t searchPage=10000;
+
 struct Scan {
+    size_t resultLimit=searchPage;
+    std::unordered_map<wstring,std::unordered_map<wstring,unsigned>> tagged;
     Path sizeCache;
     std::shared_ptr<Watch> pendingWatch;
     bool watchingSizes=false, localSizes=false;
@@ -118,6 +122,17 @@ struct Scan {
     void cancel();
     void changed(HWND window,int side,ChangedPaths paths,bool lost,const Path& root={});
     bool send(HWND window, int side, Batch batch);
+};
+
+// The first page stays in insertion order until an extra match makes ranking necessary.
+struct SearchPage {
+    Batch& batch;
+    const Scan& scan;
+    int column;
+    bool descending;
+    HRESULT apartment=E_FAIL;
+    ~SearchPage() { if (SUCCEEDED(apartment)) CoUninitialize(); }
+    void consider(Entry& entry);
 };
 
 bool sortBatch(Batch& batch,const Scan& scan,int column,bool descending,bool mixFolders=false);

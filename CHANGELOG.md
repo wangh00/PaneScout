@@ -1,5 +1,35 @@
 # Changelog
 
+## v1.0.1
+
+**[Download / 下载 Wclar.exe · Windows x64](https://github.com/wangh00/Wclar/releases/download/v1.0.1/Wclar.exe)** · [Website / 官网](https://wclar.whyyzs.de/)
+
+### English
+
+- **Customize Quick access.** Click the heading to choose folders, right-click a folder to pin it or drop it on the heading. The sidebar now starts with Quick access.
+- **Keep pins working.** Wclar follows renamed and moved folders when it can identify them. Pins can reconnect to a USB drive even when its letter changes.
+- **Organize tabs.** Duplicate a tab, move it to a new window or drag it between panes and windows in the same process. Close other tabs or tabs to the right without closing pinned tabs.
+- **Find the right results in large searches.** Indexed and recursive searches now sort across all matches before selecting the first 10,000. Choose **Load more** for another 10,000.
+- **Combine search filters.** Try `path:"Project A" tag:blue ext:pdf` or `dm:2026-01-01..2026-01-31`. Indexed search also accepts `dm:yesterday`, `dm:week` and `dm:month`.
+- **Navigate the sidebar by keyboard.** Press F6 to reach the sidebar. Use the arrow keys to move through pins, drives, tags, tools and workspaces. Home and End jump to Quick access and Settings.
+- **Keep undo history.** An overwrite or merge no longer clears earlier steps. If only part of an undo or redo succeeds, you can retry the unfinished items separately.
+- **Update from the new website.** Wclar now checks wclar.whyyzs.de for the signed update manifest and falls back to GitHub.
+
+New users only need `Wclar.exe`. The identical `PaneScout.exe` keeps automatic updates working for older installations.
+
+### 中文说明
+
+- **自定义快速访问**。侧栏顶部直接显示「快速访问」。点击标题可选择显示哪些目录，右键文件夹或把它拖到标题上即可固定。
+- **固定目录跟随路径变化**。文件夹改名、移动或 U 盘盘符变化后，Wclar 会在能识别原目录和磁盘时更新路径。
+- **批量整理标签页**。支持复制标签页、移到新窗口，以及在双栏或同一进程的窗口间拖动。关闭其他或右侧标签页时会保留固定页。
+- **修复大量搜索结果排序不完整的问题**。极速搜索和子目录搜索会按当前排序从全部匹配项中选出前 10,000 项，点击「加载更多」可再显示 10,000 项。
+- **组合搜索条件**。输入 `path:"Project A" tag:蓝色 ext:pdf` 查找指定路径中的蓝色标签 PDF。可用 `dm:2026-01-01..2026-01-31` 指定修改日期范围，也支持昨天、本周和本月。
+- **用键盘操作侧栏**。按 F6 切换到侧栏，用方向键依次访问固定目录、磁盘、标签、工具和工作区。Home 跳到快速访问，End 跳到设置。
+- **保留撤销历史**。覆盖或合并文件后仍可撤销更早的操作。批量撤销或重做只有部分成功时，可以单独重试未完成的项目。
+- **切换更新地址**。Wclar 优先从新官网 wclar.whyyzs.de 获取签名更新清单，失败后会从 GitHub 获取。
+
+首次下载只需选择 `Wclar.exe`。同一版本的 `PaneScout.exe` 内容完全相同，供旧版自动更新使用。
+
 ## v1.0.0
 
 **[Download / 下载 Wclar.exe · Windows x64](https://github.com/wangh00/Wclar/releases/download/v1.0.0/Wclar.exe)** · [Website / 官网](https://panescout.whyyzs.de/)

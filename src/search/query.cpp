@@ -1,7 +1,7 @@
 #include "index.h"
 #include <regex>
-#include <cmath>
 #include <chrono>
+#include <cmath>
 
 namespace {
 struct Characters {
@@ -59,7 +59,51 @@ struct Expression {
     uint32_t mask=0;
     bool folders=false, files=false;
     Bytes minimum=0, maximum=ULLONG_MAX;
-    FILETIME since{};
+    FILETIME since{},until{};
+    wstring parentText;
+    unsigned colors=0;
+
+    bool dateRange(const wstring& value) {
+        using namespace std::chrono;
+        SYSTEMTIME local{};
+        GetLocalTime(&local);
+        const sys_days today=year{local.wYear}/month{local.wMonth}/day{local.wDay};
+        auto first=today,through=today;
+        if (value==L"yesterday") first=through=today-days{1};
+        if (value==L"week") first=today-days{weekday{today}.iso_encoding()-1};
+        if (value==L"month") first=sys_days{year{local.wYear}/month{local.wMonth}/1};
+        if (value!=L"today" && value!=L"yesterday" && value!=L"week" && value!=L"month") {
+            const auto parseDay=[](std::wstring_view text,sys_days& result) {
+                if (text.size()!=10 || text[4]!=L'-' || text[7]!=L'-') return false;
+                unsigned fields[3]{};
+                int field=0;
+                for (size_t i=0;i<text.size();++i) {
+                    if (i==4 || i==7) {++field;continue;}
+                    if (text[i]<L'0' || text[i]>L'9') return false;
+                    fields[field]=10*fields[field]+text[i]-L'0';
+                }
+                const auto date=year{int(fields[0])}/month{fields[1]}/day{fields[2]};
+                if (!date.ok() || fields[0]<1601) return false;
+                result=sys_days{date};
+                return true;
+            };
+            const auto split=value.find(L"..");
+            const std::wstring_view text=value;
+            if (!parseDay(text.substr(0,split),first)) return false;
+            through=first;
+            if (split!=wstring::npos && !parseDay(text.substr(split+2),through)) return false;
+            if (first>through) return false;
+        }
+        const auto midnight=[](sys_days date,FILETIME& output) {
+            const year_month_day ymd{date};
+            SYSTEMTIME time{},utc{};
+            time.wYear=WORD(int(ymd.year()));
+            time.wMonth=WORD(unsigned(ymd.month()));
+            time.wDay=WORD(unsigned(ymd.day()));
+            return TzSpecificLocalTimeToSystemTime(nullptr,&time,&utc) && SystemTimeToFileTime(&utc,&output);
+        };
+        return midnight(first,since) && midnight(through+days{1},until);
+    }
     vector<std::wregex> patterns;
     wstring error;
 
@@ -137,15 +181,27 @@ struct Expression {
         }
         if (token.starts_with(L"size:")) return sizeFilter(token.substr(5));
         if (token.starts_with(L"dm:")) {
-            if (token!=L"dm:today") {
-                error=tr(Text::ModifiedHint);
-                return;
+            if (!dateRange(token.substr(3))) error=tr(Text::ModifiedHint);
+            return;
+        }
+        if (token.starts_with(L"path:")) {
+            parentText=token.substr(5);
+            std::replace(parentText.begin(),parentText.end(),L'/',L'\\');
+            if (parentText.empty()) error=tr(Text::PathHint);
+            return;
+        }
+        if (token.starts_with(L"tag:")) {
+            constexpr LPCWSTR names[][3]={{L"red",L"红",L"紅"},{L"orange",L"橙",L"橙"},{L"yellow",L"黄",L"黃"},
+                {L"green",L"绿",L"綠"},{L"blue",L"蓝",L"藍"},{L"purple",L"紫",L"紫"},{L"gray",L"灰",L"灰"}};
+            auto color=token.substr(4);
+            if (color.ends_with(L"色")) color.pop_back();
+            for (unsigned i=0;i<std::size(names);++i) {
+                if (std::ranges::find(names[i],color)!=std::end(names[i])) {
+                    colors|=1u<<i;
+                    return;
+                }
             }
-            SYSTEMTIME local{},utc{};
-            GetLocalTime(&local);
-            local.wHour=local.wMinute=local.wSecond=local.wMilliseconds=0;
-            TzSpecificLocalTimeToSystemTime(nullptr,&local,&utc);
-            SystemTimeToFileTime(&utc,&since);
+            error=tr(Text::TagHint);
             return;
         }
         if (token.starts_with(L"folder:")) {
@@ -233,7 +289,8 @@ void FolderIndex::add(std::wstring_view name,DWORD attributes,Bytes size,FILETIM
     names.insert(names.end(),name.begin(),name.end());
 }
 
-Batch findNames(const vector<Catalog>& indexes,const SearchRequest& request,const std::atomic_bool& stopping) {
+Batch findNames(const vector<Catalog>& indexes,const SearchRequest& request,const std::atomic_bool& stopping,
+                const FastSearch::Client* initial) {
     Batch result;
     result.finished=true;
     if (request.text.find_first_not_of(L" \t")==wstring::npos) {
@@ -248,14 +305,21 @@ Batch findNames(const vector<Catalog>& indexes,const SearchRequest& request,cons
             result.hint=query.error;
             return result;
         }
+        SearchPage page{result,*request.scan,request.column,request.descending};
         const bool readCreated=request.column==5 || request.scan->createdFilter;
         const bool checkDate=query.since.dwHighDateTime || query.since.dwLowDateTime;
         const auto excluded=~request.hidden;
         const auto mask=query.mask;
+        const auto limit=request.scan->resultLimit;
+        Entry candidate;
         for (const auto& index:indexes) {
             if (!query.drive.empty() && lower(index.root.root_name().wstring())!=query.drive) continue;
             for (const auto& folder:index.folders) {
                 if ((folder.nameMask&mask)!=mask || (folder.hidden&excluded)) continue;
+                if (!query.parentText.empty() && !StrStrIW(folder.path.c_str(),query.parentText.c_str())) continue;
+                const auto& tagged=request.scan->tagged;
+                const auto colors=query.colors?tagged.find(lower(folder.path.native())):tagged.end();
+                if (query.colors && colors==tagged.end()) continue;
                 std::shared_ptr<const Path> parent;
                 constexpr size_t chunk=1024;
                 for (size_t start=0;start<folder.items.size();start+=chunk) {
@@ -273,6 +337,10 @@ Batch findNames(const vector<Catalog>& indexes,const SearchRequest& request,cons
                         if ((query.files && directory) || (query.folders && !directory)) continue;
                         const auto name=folder.name(item);
                         if (!query.matches(name,table)) continue;
+                        if (query.colors) {
+                            const auto color=colors->second.find(lower(wstring(name)));
+                            if (color==colors->second.end() || (color->second&query.colors)!=query.colors) continue;
+                        }
                         auto size=item.size;
                         auto modified=item.modified;
                         auto attributes=item.attributes;
@@ -285,33 +353,46 @@ Batch findNames(const vector<Catalog>& indexes,const SearchRequest& request,cons
                             modified=data.ftLastWriteTime;
                             attributes=data.dwFileAttributes;
                         }
-                        if (size<query.minimum || size>query.maximum || (checkDate && CompareFileTime(&modified,&query.since)<0)) continue;
-                        if (result.items.size()==10000) {
-                            result.limited=true;
-                            break;
-                        }
+                        if (size<query.minimum || size>query.maximum || (checkDate && (CompareFileTime(&modified,&query.since)<0 ||
+                            CompareFileTime(&modified,&query.until)>=0))) continue;
                         if (!parent) parent=std::make_shared<const Path>(folder.path);
-                        result.items.push_back({wstring(name),parent,modified,size,attributes,created});
+                        if (result.items.size()<limit) {
+                            result.items.emplace_back(wstring(name),parent,modified,size,attributes,created);
+                            continue;
+                        }
+                        if (request.column>=7 && request.scan->stopSearch) return {};
+                        if (!result.limited && initial && limit==searchPage && !request.scan->mediaFilter) {
+                            Batch preview;
+                            preview.items.assign(result.items.begin(),result.items.begin()+256);
+                            for (const auto& row:preview.items) preview.order.push_back(&row);
+                            if (!sortBatch(preview,*request.scan,request.column,request.descending) ||
+                                !request.scan->send(initial->window,initial->side,std::move(preview))) return {};
+                        }
+                        candidate.name=name;
+                        candidate.folder=parent;
+                        candidate.modified=modified;
+                        candidate.size=size;
+                        candidate.attributes=attributes;
+                        candidate.created=created;
+                        page.consider(candidate);
                     }
-                    if (result.limited) break;
                 }
-                if (result.limited) break;
             }
-            if (result.limited) break;
         }
     } catch (const std::regex_error&) {
         result.items.clear();
         result.hint=tr(Text::InvalidRegex);
         return result;
     }
-    result.order.reserve(result.items.size());
-    for (const auto& item:result.items) result.order.push_back(&item);
+    if (!result.limited) {
+        result.order.reserve(result.items.size());
+        for (const auto& item:result.items) result.order.push_back(&item);
+    }
     if (!sortBatch(result,*request.scan,request.column,request.descending)) return {};
     const std::chrono::duration<double,std::milli> elapsed=std::chrono::steady_clock::now()-started;
     wchar_t timing[48];
     swprintf_s(timing,L"%.2f ms",elapsed.count());
     result.status=timing;
     if (result.items.empty()) result.hint=tr(Text::NoMatch);
-    if (result.limited) result.status+=tr(Text::FirstResults);
     return result;
 }
