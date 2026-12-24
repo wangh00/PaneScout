@@ -35,6 +35,8 @@ struct FileMetadata {
     FILETIME modified{};
     DWORD attributes{};
     bool mediaRequested=false;
+    int requested=0;
+    std::array<wstring,columnCount-9> fields;
     wstring created;
     MediaInfo info;
     std::atomic_bool ready=false;
@@ -43,6 +45,63 @@ struct FileMetadata {
         WIN32_FILE_ATTRIBUTE_DATA data{};
         if (GetFileAttributesExW(path.c_str(),GetFileExInfoStandard,&data)) created=formatTime(data.ftCreationTime);
         if (media) info.read(path,attributes);
+        if (!requested) return;
+        constexpr int allocated=1<<15,sync=1<<16;
+        constexpr DWORD remote=FILE_ATTRIBUTE_RECALL_ON_OPEN|FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS|FILE_ATTRIBUTE_OFFLINE;
+        if ((requested&allocated) && !(attributes&FILE_ATTRIBUTE_DIRECTORY)) {
+            const auto handle=CreateFileW(path.c_str(),FILE_READ_ATTRIBUTES,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,
+                nullptr,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,nullptr);
+            if (handle!=INVALID_HANDLE_VALUE) {
+                FILE_STANDARD_INFO standard{};
+                if (GetFileInformationByHandleEx(handle,FileStandardInfo,&standard,sizeof(standard)))
+                    fields[8]=formatSize(standard.AllocationSize.QuadPart);
+                CloseHandle(handle);
+            }
+        }
+        const int readable=(attributes&FILE_ATTRIBUTE_DIRECTORY)?1<<14:allocated-1;
+        const bool details=(requested&readable) && !(attributes&(remote|FILE_ATTRIBUTE_REPARSE_POINT));
+        const bool cloud=(requested&sync) && (attributes&(remote|FILE_ATTRIBUTE_REPARSE_POINT|FILE_ATTRIBUTE_PINNED|FILE_ATTRIBUTE_UNPINNED));
+        if (!details && !cloud) return;
+        Microsoft::WRL::ComPtr<IPropertyStore> store;
+        const auto flags=details?GPS_BESTEFFORT:GPS_FASTPROPERTIESONLY;
+        SHGetPropertyStoreFromParsingName(path.c_str(),nullptr,flags,IID_PPV_ARGS(&store));
+        if (store && details) {
+            const PROPERTYKEY keys[]{PKEY_Photo_DateTaken,PKEY_Music_Artist,PKEY_Music_AlbumTitle,PKEY_Audio_EncodingBitrate,
+                                     PKEY_Author,PKEY_Title,PKEY_Rating,PKEY_FileOwner};
+            for (int i=0;i<int(std::size(keys));++i) {
+                if (!(requested&readable&(128<<i))) continue;
+                PROPVARIANT value{};
+                PWSTR text=nullptr;
+                if (SUCCEEDED(store->GetValue(keys[i],&value)) && value.vt!=VT_EMPTY &&
+                    SUCCEEDED(PSFormatForDisplayAlloc(keys[i],value,PDFF_DEFAULT,&text))) {
+                    fields[i]=text;
+                    CoTaskMemFree(text);
+                }
+                PropVariantClear(&value);
+            }
+        }
+        if (!cloud) return;
+        DWORD status=0;
+        if (store) {
+            PROPVARIANT value{};
+            if (SUCCEEDED(store->GetValue(PKEY_SyncTransferStatus,&value)) && value.vt==VT_UI4) status=value.ulVal;
+            PropVariantClear(&value);
+        }
+        if (!status && !(attributes&(FILE_ATTRIBUTE_PINNED|FILE_ATTRIBUTE_UNPINNED))) {
+            WIN32_FIND_DATAW file{};
+            const auto handle=FindFirstFileW(path.c_str(),&file);
+            if (handle==INVALID_HANDLE_VALUE) return;
+            FindClose(handle);
+            if ((file.dwReserved0&0xffff0fff)!=IO_REPARSE_TAG_CLOUD) return;
+        }
+        auto state=Text::CloudLocal;
+        if (attributes&FILE_ATTRIBUTE_PINNED) state=Text::CloudPinned;
+        if (attributes&remote) state=Text::CloudOnline;
+        if (status&(STS_NEEDSUPLOAD|STS_NEEDSDOWNLOAD)) state=Text::CloudWait;
+        if (status&STS_TRANSFERRING) state=Text::CloudBusy;
+        if (status&STS_PAUSED) state=Text::CloudPause;
+        if (status&STS_HASERROR) state=Text::CloudError;
+        fields[9]=tr(state);
     }
 };
 }
@@ -62,6 +121,7 @@ wstring attributeText(DWORD flags) {
 
 wstring fileDetails(const Entry& item,unsigned tags) {
     FileMetadata props{item.path(),item.modified,item.attributes};
+    props.requested=extraMask;
     props.read();
     wstring result;
     const auto field=[&](Text key,const wstring& value) {
@@ -74,6 +134,7 @@ wstring fileDetails(const Entry& item,unsigned tags) {
     field(Text::Pixels,props.info.dimensionsText());
     field(Text::Duration,props.info.durationText());
     field(Text::Attributes,attributeText(item.attributes));
+    for (size_t i=0;i<props.fields.size();++i) field(extraHeaders[i+4],props.fields[i]);
     wstring labels;
     for (int i=0;i<allTags;++i) if (tags&(1u<<i)) labels+=wstring(tr(tagNames[i]))+L"  ";
     field(Text::Tags,labels);
@@ -89,7 +150,7 @@ struct PropertyQueue {
 
 wstring Window::metadataCell(Pane& p,const Entry& item,int column) {
     if (column==5 && (item.created.dwHighDateTime || item.created.dwLowDateTime)) return formatTime(item.created);
-    if (column>=7 && !p.media.empty()) {
+    if ((column==7 || column==8) && !p.media.empty()) {
         const auto it=p.media.find(&item);
         if (it==p.media.end()) return {};
         return column==7?it->second.dimensionsText():it->second.durationText();
@@ -100,17 +161,22 @@ wstring Window::metadataCell(Pane& p,const Entry& item,int column) {
     const auto path=item.path();
     const auto it=cache.find(path);
     const bool media=(p.current().columns&(32|64))!=0;
-    if (it!=cache.end() && (!media || it->second->mediaRequested) && !CompareFileTime(&item.modified,&it->second->modified)) {
+    const int requested=p.current().columns&extraMask;
+    const bool reuse=it!=cache.end() && item.attributes==it->second->attributes &&
+                     !CompareFileTime(&item.modified,&it->second->modified);
+    if (reuse && (!media || it->second->mediaRequested) && !(requested&~it->second->requested)) {
         const auto& value=*it->second;
         if (!value.ready) return {};
         if (column==5) return value.created;
+        if (column>=9) return value.fields[column-9];
         return column==7?value.info.dimensionsText():value.info.durationText();
     }
-    if (cache.size()>=512) cache.clear();
     auto value=std::make_shared<FileMetadata>();
     value->path=path;
     value->attributes=item.attributes;
-    value->mediaRequested=media;
+    value->mediaRequested=media || (reuse && it->second->mediaRequested);
+    value->requested=requested|(reuse?it->second->requested:0);
+    if (cache.size()>=512) cache.clear();
     value->modified=item.modified;
     cache[path]=value;
     std::lock_guard guard(properties->lock);

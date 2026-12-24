@@ -41,17 +41,27 @@ enum Command {
     DriveMenu, DriveEject, DriveDisconnect, DriveShell, DriveRename, DriveSpace, DriveSearch,
     NewMenu, Templates, CheckItems, SelectNone, InvertSelection, DropMenu, InfoPane,
     GroupNone, GroupName, GroupType, GroupSize, ShowCreated, ShowAttr, ShowPixels, ShowDuration,
+    ShowTaken, ShowArtist, ShowAlbum, ShowBitrate, ShowAuthor, ShowTitle, ShowRating, ShowOwner, ShowAllocated, ShowCloud, ShowPath,
     ShowProtected, MapDrive, TerminalCmd, TerminalPS, TerminalWT, FullScreen, ColumnFilter, History, PortableDevices, NetworkPage, UsePane,
-    NetworkPlaces, TabActions, RetryTask, ViewGeneral, ViewPictures, ViewMusic, ViewVideos
+    NetworkPlaces, TabActions, RetryTask, ViewGeneral, ViewPictures, ViewMusic, ViewVideos,
+    PasteLink, QueueMenu, UnlockDrive, ListOnly
 };
+
+inline constexpr Text extraHeaders[]{Text::Created,Text::Attributes,Text::Pixels,Text::Duration,Text::Taken,
+    Text::Artist,Text::Album,Text::Bitrate,Text::Author,Text::DocTitle,Text::Rating,Text::FileOwner,
+    Text::Allocated,Text::CloudStatus};
+constexpr int columnCount=5+int(std::size(extraHeaders));
+constexpr int pathColumnBit=1<<(columnCount-2);
+constexpr int extraMask=pathColumnBit-128;
+constexpr int lazyColumns=extraMask|104;
 
 struct FolderView {
     int sort=0;
     bool descending=false;
     int grid=0;
     int group=0;
-    std::array<int,9> widths{};
-    std::array<int,9> positions{0,1,2,3,4,5,6,7,8};
+    std::array<int,columnCount> widths{};
+    std::array<int,columnCount> positions{0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18};
     int columns=7;
 };
 
@@ -141,9 +151,10 @@ struct Pane {
     bool limited=false, stopped=false;
     RECT area{}, addressBox{}, filterBox{};
     int width = 0;
-    std::array<int,9> columns{};
+    std::array<int,columnCount> columns{};
     vector<Path> selected() const;
     void remember();
+    void snapshot(Location& location) const;
     void stopIndex();
     void stop(bool keepIndex = false);
     void rebuild(bool restore);
@@ -185,7 +196,7 @@ struct CrumbResult {
 
 struct Volume {
     UINT kind=DRIVE_UNKNOWN;
-    bool usb=false;
+    bool usb=false,locked=false;
     DWORD disk=MAXDWORD, serial=0, priorSerial=0;
     ULONGLONG started=GetTickCount64();
     Text type=Text::Disk;
@@ -258,6 +269,11 @@ struct FileEdit {
     TagMap tags;
 };
 
+struct Attachments {
+    Microsoft::WRL::ComPtr<IAgileReference> data;
+    vector<Bytes> sizes;
+};
+
 struct Job {
     Command action;
     vector<Path> sources;
@@ -267,6 +283,10 @@ struct Job {
     Changes expected;
     TagMap savedTags;
     bool disconnected=false;
+    unsigned number=0;
+    DWORD retryVolume=0;
+    Bytes retryId=0;
+    std::shared_ptr<Attachments> attachments;
     bool uses(const Path& root) const;
     void paths(const std::function<void(const Path&,bool)>& visit) const;
     std::shared_ptr<void> reserve() const;
@@ -282,6 +302,8 @@ struct Result {
         Path target;
     };
     std::shared_ptr<const Retry> retry;
+    DWORD volume=0;
+    Bytes id=0;
     wstring message() const { return tr(state)+detail; }
 };
 struct Transfer {
@@ -291,6 +313,9 @@ struct Transfer {
     Changes moves;
     Changes created;
     std::atomic_size_t done = 0;
+    std::mutex progressLock;
+    wstring currentFile;
+    void showFile(LPCWSTR path);
     std::atomic_bool paused=false,cancelled=false;
     std::atomic<Bytes> bytes=0,total=0;
     std::atomic_uint work=0,completedWork=0;
@@ -303,7 +328,7 @@ void runTransfer(HWND hwnd, Job job, std::shared_ptr<Transfer> transfer);
 const Path& systemTar();
 Path duplicateArchiveName(const vector<Path>& paths);
 bool canExtract(const Path& source);
-Result extractArchive(const Job& job);
+Result extractArchive(const Job& job,Transfer& transfer);
 
 bool validName(const wstring& name);
 bool applyNames(HWND parent, Changes& changes, bool reverse);
@@ -328,7 +353,7 @@ struct Window {
     std::shared_ptr<GridCache> thumbnails;
     std::shared_ptr<PropertyQueue> properties;
     wstring metadataCell(Pane& p,const Entry& item,int column);
-    UINT_PTR gridUpdate=0;
+    UINT_PTR gridUpdate=0,metadataUpdate=0;
     void arrangeView(Pane& p);
     LRESULT drawGrid(Pane& p,NMLVCUSTOMDRAW& draw);
     void changeView(Command action);
@@ -354,6 +379,7 @@ struct Window {
         Path path;
         int side;
         bool server,typed;
+        Path shortcut;
         std::atomic_bool ready=false;
         HRESULT status=S_OK;
         DWORD attributes=0;
@@ -368,7 +394,7 @@ struct Window {
     void shellCommand(Command action);
     void driveMenu(const Path& root,POINT screen);
     void driveCommand(Command action);
-    void openLocation(Path path,bool typed=false);
+    void openLocation(Path path,bool typed=false,Path shortcut={});
     void openResolved(const Path& path,DWORD attributes,bool typed);
     void addressInput(wstring text);
     struct Template { wstring extension; Path source; vector<BYTE> bytes; wstring name; };
@@ -412,6 +438,10 @@ struct Window {
     vector<Path> pins, crumbChoices, addresses;
     int menuTab=0;
     void retryTask();
+    unsigned nextJob=0;
+    void paste(const Path& destination,bool link);
+    void virtualPaste(const Path& destination);
+    void sidebarMenu(const Path& path,POINT screen,bool extended);
     std::map<Path,FolderView,PathOrder> views;
     std::map<Path,FolderView,PathOrder> pendingViews;
     void saveView(Pane* changed=nullptr);

@@ -275,7 +275,15 @@ void Window::changeView(Command action) {
         t.collapsed.clear();
         t.group=action==GroupDates?2:action==GroupName?1:action==GroupType?3:action==GroupSize?4:0;
     }
-    if ((action>=ShowCreated && action<=ShowDuration) || (action>=ShowDate && action<=ShowSize)) {
+    if (action==ShowPath) {
+        t.columns^=pathColumnBit;
+        t.grid=0;
+        if (!(t.columns&pathColumnBit)) {
+            t.filters.erase(4);
+            if (t.sort==4) return changeView(SortName);
+        }
+    }
+    if ((action>=ShowCreated && action<=ShowCloud) || (action>=ShowDate && action<=ShowSize)) {
         const int column=action>=ShowCreated?5+action-ShowCreated:1+action-ShowDate;
         const auto mask=1<<(column>=5?column-2:column-1);
         t.columns^=mask;

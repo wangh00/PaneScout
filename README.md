@@ -10,7 +10,7 @@
 
 ![Studio and Delivery folders open side by side in PaneScout](docs/images/dual-pane.png)
 
-Open a project on the left and a delivery folder on the right. Search across folders, preview a file with **Space**, then copy your selection to the other pane with **Ctrl+Shift+C**. Save the workspace to restore both sets of tabs, paths, filters and sort order.
+Open a project on the left and a delivery folder on the right. Search across folders, preview a file with **Space**, then copy your selection to the other pane with **Ctrl+Shift+C**. Save the workspace to restore both sets of tabs, paths, search scopes and queries, column filters, sort order, scroll positions and up to 256 selected items per tab.
 
 ## Get started
 
@@ -61,7 +61,7 @@ When you revisit a folder on a local fixed drive or restart PaneScout, a backgro
 
 Downloads shows files and folders together, newest first. In Details, right-click and choose **View → Group by** to group by name, date modified, type or size. Choose **None** to hide the headings. Each folder remembers its view, sorting and columns.
 
-Use the drop-down arrows in column headers to combine filters. Under **View → Columns**, add creation date, attributes, dimensions or duration. Press **Alt+Shift+P** for the details pane or **F11** for full screen.
+Use the drop-down arrows in column headers to combine filters. Under **View → Columns**, add the parent folder, date taken, dimensions, artist, album, bit rate, duration, authors, title, rating, owner, size on disk or sync status. PaneScout reads extra properties on demand. Windows supplies cloud status and installed sync providers supply cloud actions in the context menu. Press **Alt+Shift+P** for the details pane or **F11** for full screen.
 
 ## Find files
 
@@ -98,7 +98,8 @@ Use **Ctrl+Shift+F** to combine fields. Choose the last 1, 7 or 30 days, or ente
 - **Check a backup.** Directory comparison pairs entries by relative path and compares equal-sized files byte by byte. Review missing or changed items before copying.
 - **Review files.** Press **Space** to preview images, text and PDFs or play supported audio and video. Press **F2** to rename one item in place or review a batch rename.
 - **Keep your place.** Open a folder from indexed search and press **Alt+Left** to return to the same query, selection and scroll position. Middle-click a folder to open it in a new tab instead.
-- **Control transfers.** Drag to a folder, tab or pinned location. Open **Tasks** to pause, resume or cancel a copy or move. Select a failed row, check its destination and click **Retry selected** to run just that item again.
+- **Control transfers.** Drag to a folder, tab or pinned location. Open **Tasks** to pause, resume or cancel a copy or move. Use **…** to reorder waiting jobs, cancel one or all pending jobs, or clear the last 1,000 records. Retrying a copy or move checks the source identity to avoid acting on a replacement file with the same name.
+- **Choose where to paste.** Right-click a folder to paste inside it. **Ctrl+V** pastes into the current directory and **Ctrl+Shift+V** creates shortcuts. Paste attachments from apps that provide file streams. Windows handles device items.
 - **Inspect disk usage.** One scan shows folder sizes, the 200 largest files, file types and items to review. Switch views without rescanning. Select the skipped count to see paths and reasons or retry unreadable folders. Totals cover measured logical sizes and count hard links once per path.
 - **Create archives.** Right-click one or more files or folders and choose **Compress to ZIP**. When PaneScout detects WinRAR, 7-Zip or Bandizip, its submenu offers the app’s compression options and quick archive commands. Quick compression adds a number if the filename is taken. On systems without `tar.exe`, Windows handles naming and progress through **Send to → Compressed (zipped) folder**.
 - **Extract archives.** Support for ZIP, 7z, RAR, TAR, TAR.GZ and TGZ depends on the Windows archive components and the archive itself.

@@ -265,9 +265,11 @@ struct Menu {
     int firstAction=0;
     vector<ComPtr<IAssocHandler>> handlers;
     int appIndex=-1;
+    Path destination;
 
     Menu(Window& owner,Popup popup,POINT point,Command command,vector<Path> selection)
         :window(owner),root(std::move(popup)),source(command),origin(point),sources(std::move(selection)) {
+        if (source==More) destination=window.tab().path;
         if (!sources.empty()) loadActions();
         MONITORINFO monitor{sizeof(monitor)};
         GetMonitorInfoW(MonitorFromPoint(point,MONITOR_DEFAULTTONEAREST),&monitor);
@@ -284,6 +286,7 @@ struct Menu {
         const auto& paths=sources;
         if (paths.size()==1) file=paths.front();
         const bool folder=pane.visible[ListView_GetNextItem(pane.list,-1,LVNI_SELECTED)]->directory();
+        if (folder && paths.size()==1) destination=file;
         if (paths.size()==1 && file==file.root_path()) return;
         stem=folder?paths.front().filename().native():paths.front().stem().native();
         if (paths.size()>1) stem=paths.front().parent_path().filename().native();
@@ -649,6 +652,10 @@ bool Window::menuMessage(UINT msg,WPARAM w,LPARAM l) {
         }
         if (closed->source==More && closed->result==ShellMenu && !closed->sources.empty()) {
             shellSession=ShellSession::start(*this,closed->origin,ShellMode::Native,std::move(closed->sources));
+            return true;
+        }
+        if (closed->source==More && (closed->result==Paste || closed->result==PasteLink)) {
+            paste(closed->destination,closed->result==PasteLink);
             return true;
         }
         if (closed->source==More && (closed->result==Extract || closed->result==ExtractTo)) {

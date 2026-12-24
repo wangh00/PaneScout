@@ -93,6 +93,7 @@ void SizeTree::invalidate(Bytes id,CachedDirectory::State state) {
 }
 
 bool SizeTree::sync(HANDLE volume,Catalog& journal,LONGLONG first,const Pulse& proceed) {
+    linkedParents.clear();
     Bytes version=0;
     LONGLONG start=0;
     {
@@ -109,12 +110,56 @@ bool SizeTree::sync(HANDLE volume,Catalog& journal,LONGLONG first,const Pulse& p
     bool covered=version==journal.journal && start>=first && start<=end;
     if (covered && start!=end) {
         journal.cursor=start;
-        std::unordered_set<Bytes> parents;
+        std::unordered_set<Bytes> parents,checked;
+        const auto links=[&](Bytes id) {
+            if (checked.size()>=2048) checked.clear();
+            if (!checked.insert(id).second) return;
+            FILE_ID_DESCRIPTOR key{};
+            key.dwSize=sizeof(key);
+            key.Type=FileIdType;
+            key.FileId.QuadPart=id;
+            const auto file=OpenFileById(volume,&key,FILE_READ_ATTRIBUTES,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,
+                                         nullptr,FILE_FLAG_OPEN_REPARSE_POINT|FILE_FLAG_BACKUP_SEMANTICS);
+            if (file==INVALID_HANDLE_VALUE) return;
+            BY_HANDLE_FILE_INFORMATION info{};
+            const bool multiple=GetFileInformationByHandle(file,&info) && info.nNumberOfLinks>1;
+            if (!multiple) {
+                CloseHandle(file);
+                return;
+            }
+            wstring name(32768,0);
+            const auto length=GetFinalPathNameByHandleW(file,name.data(),DWORD(name.size()),0);
+            CloseHandle(file);
+            if (!length || length>=name.size()) return;
+            DWORD size=DWORD(name.size());
+            vector<wchar_t> link(size);
+            const auto search=FindFirstFileNameW(name.c_str(),0,&size,link.data());
+            if (search==INVALID_HANDLE_VALUE) return;
+            do {
+                size=DWORD(link.size());
+                const Path filePath=journal.root.root_name().native()+link.data();
+                DWORD serial;
+                Bytes current;
+                // Open each name before enumerating its directory. NTFS can retain the old length on other links.
+                if (!identity(filePath,serial,current) || serial!=info.dwVolumeSerialNumber || current!=id) continue;
+                const auto path=filePath.parent_path();
+                Bytes parent;
+                if (!identity(path,serial,parent) || !parents.insert(parent).second) continue;
+                invalidate(parent,CachedDirectory::Contents);
+                linkedParents.push_back(path);
+            } while (FindNextFileNameW(search,&size,link.data()));
+            FindClose(search);
+        };
         const auto note=[&](Bytes parent,Bytes id,LONGLONG,DWORD attributes,DWORD reason) {
             if (parents.size()>=2048) parents.clear();
             if (parents.insert(parent).second) invalidate(parent,CachedDirectory::Contents);
             constexpr DWORD changed=USN_REASON_FILE_DELETE|USN_REASON_REPARSE_POINT_CHANGE|USN_REASON_SECURITY_CHANGE;
-            if (!(attributes&FILE_ATTRIBUTE_DIRECTORY)) return;
+            if (!(attributes&FILE_ATTRIBUTE_DIRECTORY)) {
+                constexpr DWORD data=USN_REASON_DATA_EXTEND|USN_REASON_DATA_TRUNCATION|USN_REASON_DATA_OVERWRITE;
+                if ((reason&USN_REASON_HARD_LINK_CHANGE) || ((reason&data) && !(reason&USN_REASON_FILE_CREATE)))
+                    links(id);
+                return;
+            }
             if (reason&changed) invalidate(id,CachedDirectory::Contents);
             if (reason&(USN_REASON_RENAME_OLD_NAME|USN_REASON_RENAME_NEW_NAME|USN_REASON_FILE_DELETE)) {
                 const auto node=get(id);

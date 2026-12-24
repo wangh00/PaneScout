@@ -9,7 +9,11 @@
 #include <gdiplus.h>
 
 namespace {
-constexpr Text fileHeaders[]{Text::Name,Text::DateModified,Text::Type,Text::Size,Text::ParentFolder,Text::Created,Text::Attributes,Text::Pixels,Text::Duration};
+constexpr auto fileHeaders=[] {
+    std::array<Text,columnCount> titles{Text::Name,Text::DateModified,Text::Type,Text::Size,Text::ParentFolder};
+    std::ranges::copy(extraHeaders,titles.begin()+5);
+    return titles;
+}();
 constexpr Text taskHeaders[]{Text::Result,Text::Source,Text::Output};
 
 LRESULT CALLBACK addressProcedure(HWND edit,UINT msg,WPARAM w,LPARAM l,UINT_PTR id,DWORD_PTR data) {
@@ -166,7 +170,10 @@ void Pane::checkpoint() {
 }
 
 void Pane::remember() {
-    auto& tab = current();
+    if (!failed) snapshot(current());
+}
+
+void Pane::snapshot(Location& tab) const {
     tab.selection.clear();
     for (auto& path : selected()) tab.selection.insert(path.native());
     int top=firstVisible();
@@ -389,6 +396,7 @@ void Window::create(const Path& initial,const Tab* detached) {
 }
 
 void Window::updateLanguage() {
+    properties.reset();
     setFonts();
     const auto headers=[](HWND list,const auto& titles) {
         int i=0;
@@ -568,17 +576,18 @@ void Window::layout() {
             const int date = (t.columns&1) && available>=px(370)?px(165):0;
             const int type = (t.columns&2) && available>=px(610)?px(112):0;
             const int bytes=(t.columns&4)?px(94):0;
-            const int parent = p.current().searching() ? std::max(px(180), available/4) : 0;
+            const int parent = (t.searching() || (t.columns&pathColumnBit)) ? std::max(px(180), available/4) : 0;
             const auto previous=p.columns;
-            p.columns={0,date,type,bytes,parent,px(165),px(100),px(128),px(102)};
-            for (int j=5;j<9;++j) if (!(t.columns&(1<<(j-2)))) p.columns[j]=0;
+            p.columns={0,date,type,bytes,parent,px(165),px(100),px(128),px(102),px(165),px(145),px(145),px(105),
+                       px(145),px(180),px(92),px(170),px(110),px(140)};
+            for (int j=5;j<columnCount;++j) if (!(t.columns&(1<<(j-2)))) p.columns[j]=0;
             int extra=0;
-            for (int j=1;j<9;++j) {
+            for (int j=1;j<columnCount;++j) {
                 if (p.columns[j] && t.widths[j]) p.columns[j]=px(t.widths[j]);
                 extra+=p.columns[j];
             }
             p.columns[0]=t.widths[0]?px(t.widths[0]):std::max(px(132),available-extra);
-            for (int j=0;j<9;++j)
+            for (int j=0;j<columnCount;++j)
                 if ((previous[j] || p.columns[j]) && ListView_GetColumnWidth(p.list,j)!=p.columns[j])
                     ListView_SetColumnWidth(p.list,j,p.columns[j]);
             SendMessageW(p.list,WM_SETREDRAW,TRUE,0);
@@ -756,8 +765,9 @@ void Window::paint(HDC dc) {
         for (int j = startIndex; j < std::min(count,startIndex+fit); ++j) {
             RECT box{x,px(59),x+tabWidth-px(3),px(94)};
             const auto& t = p.tabs[j];
-            const auto name = t.path.has_filename() ? t.path.filename().wstring() : t.path.wstring();
-            const auto icon=t.pinned?L"\uE840":t.searching()?L"\uE721":L"\uE8B7";
+            const auto& path=t.suspended && j!=p.index?t.suspended->location.path:t.path;
+            const auto name=path.has_filename()?path.filename().wstring():path.wstring();
+            const auto icon=t.suspended?L"\uE711":t.pinned?L"\uE840":t.searching()?L"\uE721":L"\uE8B7";
             button(dc,{x+px(2),px(62),box.right-px(t.pinned?2:28),px(92)},SwitchTab,i,j,icon,name);
             if (!t.pinned) button(dc,{box.right-px(28),px(65),box.right-px(4),px(89)},CloseTab,i,j,L"\uE711",L"");
             x += tabWidth;
@@ -875,15 +885,21 @@ void Window::paint(HDC dc) {
             if (job.action==Extract) taskTitle=tr(Text::Extracting)+job.target.wstring();
             if (jobs.size()>1) taskTitle=to_wstring(jobs.size()-1)+tr(Text::Queued)+taskTitle;
         }
-        int right=width-px(jobs.size()>1?180:44);
-        if (transfer && (jobs.front().action==Copy || jobs.front().action==Cut)) {
+        int right=width-px(86);
+        const bool stream=transfer && (jobs.front().action==Copy || jobs.front().action==Cut);
+        const bool archive=transfer && (jobs.front().action==CompressZip || jobs.front().action==Extract);
+        if (stream || archive) {
+            {
+                std::lock_guard guard(transfer->progressLock);
+                if (!transfer->currentFile.empty()) taskTitle=transfer->currentFile+L"    "+taskTitle;
+            }
             const bool paused=transfer->paused;
             const bool enabled=!transfer->cancelled;
             button(dc,{right-px(90),y,right,y+px(34)},CancelJob,active,0,L"\uE71A",tr(Text::Cancel),false,enabled);
             right-=px(92);
-            button(dc,{right-px(100),y,right,y+px(34)},PauseJob,active,0,paused?L"\uE768":L"\uE769",
+            if (stream) button(dc,{right-px(100),y,right,y+px(34)},PauseJob,active,0,paused?L"\uE768":L"\uE769",
                    tr(paused?Text::ResumeJob:Text::PauseJob),paused,enabled);
-            right-=px(106);
+            if (stream) right-=px(106);
             const Bytes total=transfer->total;
             const Bytes size=total?total:transfer->work.load();
             const Bytes done=std::min(size,total?transfer->bytes.load():transfer->completedWork.load());
@@ -895,13 +911,14 @@ void Window::paint(HDC dc) {
                 fill(dc,{start,y+px(33),end,y+px(35)},line);
                 fill(dc,{start,y+px(33),start+int(double(end-start)*done/size),y+px(35)},accent);
             }
-            if (rate && total) {
+            if (archive && !size) info=formatSize(transfer->bytes);
+            if (stream && rate && total && right-content.left>px(420)) {
                 info+=L"    "+formatSize(rate)+L"/s";
                 const auto seconds=(total-done)/rate;
                 if (seconds) info+=L"    "+wstring(tr(Text::TimeLeft))+to_wstring(seconds/60)+
                     (seconds%60<10?L":0":L":")+to_wstring(seconds%60);
             }
-            const auto metrics=std::min(px(rate?275:55),right-int(content.left)-px(16));
+            const auto metrics=std::min(px(archive?90:stream && rate && total && right-content.left>px(420)?275:55),right-int(content.left)-px(16));
             label(dc,{right-metrics,y,right,y+px(33)},info,captionFont,muted,DT_RIGHT);
             right-=metrics+px(10);
         }
@@ -915,7 +932,7 @@ void Window::paint(HDC dc) {
         }
         if (right>content.left+px(16))
             label(dc,{content.left+px(16),y,right,y+px(34)},taskTitle,strong,ink);
-        if (jobs.size()>1) button(dc,{width-px(173),y,width-px(35),y+px(36)},CancelPending,active,0,L"\uE71A",tr(Text::CancelQueue));
+        button(dc,{width-px(80),y,width-px(36),y+px(36)},QueueMenu,active,0,L"\uE712",L"");
         button(dc,{width-px(34),y,width,y+px(36)},Tasks,active,0,L"\uE711",L"");
         RestoreDC(dc,saved);
     }
@@ -1024,13 +1041,13 @@ void Window::start(int side, bool rebuildIndex, std::shared_ptr<Scan> previousSc
     SetWindowTextW(p.empty,t.searching() ? tr(Text::SearchingFiles) : tr(Text::Reading));
     ShowWindow(p.empty,t.searching()?SW_SHOWNA:SW_HIDE);
     if (!t.searching()) SetTimer(hwnd,40+side,140,nullptr);
-    if (!p.width || bool(p.columns[4]) != t.searching() || t.fast || p.filterBox.top==px(148)) {
+    if (!p.width || bool(p.columns[4]) != (t.searching() || (t.columns&pathColumnBit)) || t.fast || p.filterBox.top==px(148)) {
         p.width = 0;
         layout();
     }
-    std::array<int,9> positions{};
-    ListView_GetColumnOrderArray(p.list,9,positions.data());
-    if (positions!=t.positions) ListView_SetColumnOrderArray(p.list,9,t.positions.data());
+    std::array<int,columnCount> positions{};
+    ListView_GetColumnOrderArray(p.list,columnCount,positions.data());
+    if (positions!=t.positions) ListView_SetColumnOrderArray(p.list,columnCount,t.positions.data());
     InvalidateRect(ListView_GetHeader(p.list),nullptr,FALSE);
     for (int i=0; i<9; ++i) {
         HDITEMW item{HDI_FORMAT};
@@ -1169,6 +1186,7 @@ void Window::queryIndex(int side,bool rebuild) {
 }
 
 void Window::refresh(int side) {
+    properties.reset();
     auto& p=panes[side];
     if (!p.loading || ListView_GetSelectedCount(p.list)) p.remember();
     const bool keep=p.sizing && (p.manualSize || p.scan->watchingSizes) &&
@@ -1229,6 +1247,7 @@ void Window::openTab(Path path) {
 }
 
 void Window::selectTab(int index) {
+    if (pane().tabs[index].suspended) return showError(hwnd,tr(Text::OfflineVolume));
     networkRequest.reset();
     pane().remember();
     pane().stop();
@@ -1279,7 +1298,7 @@ LRESULT Window::notify(NMHDR* header) {
         if (row<0) return 0;
         const auto& result=history[row];
         const auto path=result.actual.empty()?result.source:result.actual;
-        navigate(path.parent_path(),false,path);
+        if (path.is_absolute()) navigate(path.parent_path(),false,path);
         return 0;
     }
     const int side=header->hwndFrom==panes[1].list;
@@ -1305,10 +1324,8 @@ LRESULT Window::notify(NMHDR* header) {
         case 3: value=sizeText(p,entry); break;
         case 4: value=entry.folder->wstring(); break;
         case 6: value=attributeText(entry.attributes); break;
-        case 5:
-        case 7:
-        case 8:
-            if (p.columns[item.iSubItem]) value=metadataCell(p,entry,item.iSubItem);
+        default:
+            if (unsigned(item.iSubItem)<columnCount && p.columns[item.iSubItem]) value=metadataCell(p,entry,item.iSubItem);
             break;
         }
         lstrcpynW(item.pszText,value.c_str(),item.cchTextMax);
@@ -1329,6 +1346,7 @@ LRESULT Window::notify(NMHDR* header) {
     case LVN_COLUMNCLICK: {
         focus(side);
         const int columnIndex=reinterpret_cast<NMLISTVIEW*>(header)->iSubItem;
+        if (columnIndex>8) break;
         tab().descending=tab().sort==columnIndex && !tab().descending;
         tab().sort=columnIndex;
         saveView();
@@ -1427,7 +1445,7 @@ LRESULT Window::message(UINT msg, WPARAM w, LPARAM l) {
         return 0;
     }
     case MetadataReady:
-        SetTimer(hwnd,74,40,nullptr);
+        if (!metadataUpdate) metadataUpdate=SetTimer(hwnd,74,40,nullptr);
         return 0;
     case GridReady:
         if (!gridUpdate) gridUpdate=SetTimer(hwnd,69,32,nullptr);
@@ -1590,6 +1608,8 @@ LRESULT Window::message(UINT msg, WPARAM w, LPARAM l) {
         if (LOWORD(w)==WA_INACTIVE) flushViews();
         if (LOWORD(w)!=WA_INACTIVE && !popupMenu) {
             loadSettings(true);
+            if (std::ranges::any_of(drives,[](const Drive& d){return d.volume->ready && d.volume->locked;}))
+                refreshDrives(true);
             scheduleTags();
         }
         break;
@@ -1699,7 +1719,7 @@ LRESULT Window::message(UINT msg, WPARAM w, LPARAM l) {
                 showPreview();
                 return 0;
             }
-            if (tool==Tool::Browse && hit.command!=PauseJob && hit.command!=CancelJob && hit.command!=CancelPending)
+            if (tool==Tool::Browse && hit.command!=PauseJob && hit.command!=CancelJob && hit.command!=QueueMenu)
                 focus(hit.side);
             command(hit.command,hit.command==Fast?-1:hit.index);
             return 0;
@@ -1896,10 +1916,22 @@ LRESULT Window::message(UINT msg, WPARAM w, LPARAM l) {
                 command(History);
                 return 0;
             }
-            if (hit.command!=DriveOpen || !PtInRect(&hit.rect,pt)) continue;
+            if (!PtInRect(&hit.rect,pt)) continue;
             POINT screen=pt;
             ClientToScreen(hwnd,&screen);
-            driveMenu(drives[hit.index].path,screen);
+            const bool extended=GetKeyState(VK_SHIFT)<0;
+            const auto i=size_t(hit.index);
+            if (hit.command==Place) {
+                sidebarMenu(i<places.size()?places[i].path:pins[i-places.size()],screen,extended);
+                return 0;
+            }
+            if (hit.command==TreeOpen) {
+                sidebarMenu(tree[i].path,screen,extended);
+                return 0;
+            }
+            if (hit.command!=DriveOpen) continue;
+            if (extended) sidebarMenu(drives[i].path,screen,true);
+            if (!extended) driveMenu(drives[i].path,screen);
             return 0;
         }
         break;
@@ -1973,15 +2005,16 @@ LRESULT Window::message(UINT msg, WPARAM w, LPARAM l) {
         if (w==77 || w==78) {
             KillTimer(hwnd,w);
             auto& p=panes[w-77];
-            ListView_GetColumnOrderArray(p.list,9,p.current().positions.data());
+            ListView_GetColumnOrderArray(p.list,columnCount,p.current().positions.data());
             saveView(&p);
             return 0;
         }
         if (w==75 || w==76) {panes[w-75].countSelection(false);return 0;}
         if (w==74) {
+            metadataUpdate=0;
             KillTimer(hwnd,w);
             for (auto& p:panes)
-                if (!p.gridSide && (p.current().columns&104)) InvalidateRect(p.list,nullptr,FALSE);
+                if (!p.gridSide && (p.current().columns&lazyColumns)) InvalidateRect(p.list,nullptr,FALSE);
             return 0;
         }
         if (w==72) {pollShell();return 0;}
@@ -2006,7 +2039,7 @@ LRESULT Window::message(UINT msg, WPARAM w, LPARAM l) {
             const auto bytes=transfer->bytes.load();
             const auto elapsed=now-sampleTime;
             if (elapsed>=300) {
-                rate=(bytes-sampledBytes)*1000/elapsed;
+                rate=bytes>=sampledBytes?(bytes-sampledBytes)*1000/elapsed:0;
                 sampledBytes=bytes;
                 sampleTime=now;
             }
@@ -2106,6 +2139,10 @@ LRESULT Window::message(UINT msg, WPARAM w, LPARAM l) {
                 return 0;
             }
             if (finished) {
+                if (folderSizes.linksChanged.exchange(false)) {
+                    for (auto peer:liveWindows)
+                        for (int i=0;i<=int(peer->dual);++i) peer->scheduleSizes(i,false);
+                }
                 if (p.manualSize) scheduleSizes(int(w)-52,false);
                 KillTimer(hwnd,w);
                 p.sizing.reset();

@@ -3,6 +3,7 @@
 #include <winioctl.h>
 #include "app/update.h"
 #include <objidl.h>
+#include <propsys.h>
 #include <gdiplus.h>
 
 wstring Drive::title() const {
@@ -14,7 +15,7 @@ wstring Drive::title() const {
 vector<Path> Window::fixedRoots() const {
     vector<Path> roots;
     for (const auto& drive:drives) {
-        if (drive.kind()!=DRIVE_FIXED || std::ranges::find(ejecting,drive.path)!=ejecting.end()) continue;
+        if ((drive.volume->ready && drive.volume->locked) || drive.kind()!=DRIVE_FIXED || std::ranges::find(ejecting,drive.path)!=ejecting.end()) continue;
         roots.push_back(drive.path);
     }
     return roots;
@@ -200,7 +201,8 @@ void Window::refreshDrives(bool force,DWORD changedMask) {
                 }
             }
             wchar_t name[MAX_PATH+1]{};
-            GetVolumeInformationW(root.c_str(),name,ARRAYSIZE(name),&volume->serial,nullptr,nullptr,nullptr,0);
+            if (!GetVolumeInformationW(root.c_str(),name,ARRAYSIZE(name),&volume->serial,nullptr,nullptr,nullptr,0))
+                volume->locked=GetLastError()==DWORD(FVE_E_LOCKED_VOLUME);
             volume->name=name;
             if (volume->name.empty()) {
                 switch (type) {
@@ -215,10 +217,21 @@ void Window::refreshDrives(bool force,DWORD changedMask) {
                 volume->total=capacity.QuadPart;
                 volume->free=available.QuadPart;
             }
-            if (volume->total && SUCCEEDED(CoInitializeEx(nullptr,COINIT_MULTITHREADED))) {
-                SHFILEINFOW info{};
-                SHGetFileInfoW(root.c_str(),0,&info,sizeof(info),SHGFI_ICON|SHGFI_LARGEICON);
-                if (info.hIcon) volume->icon=monochromeIcon(info.hIcon);
+            const bool checkLock=!volume->total && !volume->locked && (type==DRIVE_FIXED || type==DRIVE_REMOVABLE);
+            if ((volume->total || checkLock) && SUCCEEDED(CoInitializeEx(nullptr,COINIT_MULTITHREADED))) {
+                if (checkLock) {
+                    PROPERTYKEY protection{};
+                    Microsoft::WRL::ComPtr<IShellItem2> item;
+                    ULONG state=0;
+                    if (SUCCEEDED(PSGetPropertyKeyFromName(L"System.Volume.BitLockerProtection",&protection)) &&
+                        SUCCEEDED(SHCreateItemFromParsingName(root.c_str(),nullptr,IID_PPV_ARGS(&item))) &&
+                        SUCCEEDED(item->GetUInt32(protection,&state))) volume->locked=state==6;
+                }
+                if (volume->total) {
+                    SHFILEINFOW info{};
+                    SHGetFileInfoW(root.c_str(),0,&info,sizeof(info),SHGFI_ICON|SHGFI_LARGEICON);
+                    if (info.hIcon) volume->icon=monochromeIcon(info.hIcon);
+                }
                 CoUninitialize();
             }
             volume->ready=true;
@@ -450,15 +463,16 @@ bool Window::navigationKey(UINT key,bool shift) {
     }
     if (!sidebarFocus && !home) return false;
     const bool context=key==VK_APPS || (key==VK_F10 && shift);
-    const auto menu=[&](int drive) {
+    const auto menu=[&](Command action,int index,const Path& path) {
         POINT pt{sidebar.right,px(140)};
         for (auto& hit:hits) {
-            if (hit.command!=DriveOpen || hit.index!=drive || bool(hit.rect.left<sidebar.right)!=sidebarFocus) continue;
+            if (hit.command!=action || hit.index!=index || bool(hit.rect.left<sidebar.right)!=sidebarFocus) continue;
             pt={hit.rect.left,hit.rect.bottom};
             break;
         }
         ClientToScreen(hwnd,&pt);
-        driveMenu(drives[drive].path,pt);
+        if (action==DriveOpen) return driveMenu(path,pt);
+        sidebarMenu(path,pt,false);
     };
     if (!sidebarFocus) {
         const int disks=int(drives.size()), links=disks+int(places.size())-1, last=links+1;
@@ -466,7 +480,12 @@ bool Window::navigationKey(UINT key,bool shift) {
         const int cols=std::clamp((width+px(16))/px(314),1,4);
         const int folders=std::clamp(width/px(166),2,3);
         if (context && cardCursor>=0 && cardCursor<disks) {
-            menu(cardCursor);
+            menu(DriveOpen,cardCursor,drives[cardCursor].path);
+            return true;
+        }
+        if (context && cardCursor>=disks && cardCursor<links) {
+            const int index=cardCursor-disks+1;
+            menu(Place,index,places[index].path);
             return true;
         }
         if (key==VK_RETURN && cardCursor>=0) {
@@ -508,12 +527,17 @@ bool Window::navigationKey(UINT key,bool shift) {
     const int last=computerExpanded?int(tree.size())-1:-1;
     const bool expanded=i<0?computerExpanded:bool(tree[i].branch);
     if (context && i>=0 && tree[i].drive>=0) {
-        menu(tree[i].drive);
+        menu(DriveOpen,tree[i].drive,tree[i].path);
+        return true;
+    }
+    if (context && i>=0 && !tree[i].path.empty()) {
+        menu(TreeOpen,i,tree[i].path);
         return true;
     }
     switch (key) {
     case VK_RETURN:
         if (i<0) showTool(Tool::Computer);
+        if (i>=0 && tree[i].drive>=0) {command(DriveOpen,tree[i].drive);return true;}
         if (i>=0) navigate(tree[i].path);
         return true;
     case VK_HOME: treeCursor=-1;break;
@@ -760,7 +784,10 @@ void Window::drawComputer(HDC dc) {
             label(dc,{x,y,start,y+px(100)},L"\uEDA2",titleFont,accent,DT_CENTER);
         if (!ready || !volume.total) {
             label(dc,{start,y+px(16),end,y+px(48)},drive.title(),strong,ink);
-            label(dc,{start,y+px(48),end,y+px(80)},ready?tr(Text::NoCapacity):tr(Text::Reading),captionFont,muted);
+            auto state=ready?Text::NoCapacity:Text::Reading;
+            if (ready && volume.kind==DRIVE_REMOTE) state=Text::Unavailable;
+            if (ready && volume.locked) state=Text::LockedDisk;
+            label(dc,{start,y+px(48),end,y+px(80)},tr(state),captionFont,muted);
             continue;
         }
         const double used=1.-double(volume.free)/volume.total;

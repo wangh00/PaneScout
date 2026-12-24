@@ -121,6 +121,10 @@ bool ShellSession::receive(Popup* rows,int& count) {
     return true;
 }
 
+void Window::sidebarMenu(const Path& path,POINT screen,bool extended) {
+    shellSession=ShellSession::start(*this,screen,extended?ShellMode::Extended:ShellMode::Native,{path});
+}
+
 void Window::shellMenu(POINT point,bool extended) {
     shellSession=ShellSession::start(*this,point,extended?ShellMode::Extended:ShellMode::Native,pane().selected());
 }

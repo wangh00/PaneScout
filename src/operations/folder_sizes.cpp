@@ -368,6 +368,17 @@ void FolderSizes::run() {
                 const auto synced=tree.sync(volume.get(),journal,first,pending);
                 if (!synced) tree.rollback();
                 if (synced) {
+                    if (!tree.linkedParents.empty()) {
+                        std::lock_guard cacheGuard(lock);
+                        for (const auto& parent:tree.linkedParents) {
+                            for (auto path=parent;path.has_relative_path();path=path.parent_path()) {
+                                auto found=totals.find(path);
+                                if (found==totals.end()) continue;
+                                found->second.measured=1;
+                                linksChanged=true;
+                            }
+                        }
+                    }
                     hasTree=true;
                     process(&tree,volume.get(),info.dwVolumeSerialNumber);
                     tree.commit(journal);

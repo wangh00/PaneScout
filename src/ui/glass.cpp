@@ -339,6 +339,9 @@ void Window::glass(HDC dc,RECT rect,Material style,float opacity) {
     const float half=width*.5f-radius,flat=height*.5f-radius;
     const float thickness=radius*.62f;
     const float reach=float(px(115));
+    const bool lit=pointer.x+reach>region.left && pointer.x-reach<region.right &&
+                   pointer.y+reach>region.top && pointer.y-reach<region.bottom;
+    const int straightEnd=std::min(int(region.right)-1,int(cx+half-.5f));
     const float tint=dark?.82f:lens?.50f:card?.24f:selected?.52f:.18f;
     const float target=night?(dark?255.f:selected?119.f:75.f):(dark?9.f:selected?175.f:255.f);
     const float gloss=night?.32f:1.f;
@@ -352,26 +355,37 @@ void Window::glass(HDC dc,RECT rect,Material style,float opacity) {
                                       int(region.top),int(region.bottom)-1);
         for (int x=region.left;x<region.right;++x) {
             const float dx=x+.5f-cx;
-            if (flatRow && std::abs(dx)<=half) {
-                const auto sample=samples[(centerY-region.top)*span+x-region.left];
-                const float light=std::max(0.f,1-((x-pointer.x)*float(x-pointer.x)+rowLight)/(reach*reach));
+            // Along a straight edge away from the pointer, refraction and light are constant for the row.
+            const bool straight=std::abs(dx)<=half;
+            const int end=straight && !lit?straightEnd:x;
+            if (flatRow && straight) {
+                const float light=lit?std::max(0.f,1-((x-pointer.x)*float(x-pointer.x)+rowLight)/(reach*reach)):0.f;
                 const float exposure=1+(card?0.f:.065f*light);
                 const auto body=[&](BYTE source) {
                     return BYTE(std::min(255.f,(source+(target-source)*tint)*exposure));
                 };
-                output[x]={body(sample.rgbBlue),body(sample.rgbGreen),body(sample.rgbRed),255};
+                const auto* source=samples.data()+(centerY-region.top)*span;
+                for (int i=x;i<=end;++i) {
+                    const auto sample=source[i-region.left];
+                    output[i]={body(sample.rgbBlue),body(sample.rgbGreen),body(sample.rgbRed),255};
+                }
+                x=end;
                 continue;
             }
             const float vx=dx-std::clamp(dx,-half,half);
             const float distance=vx==0.f?std::abs(vy):std::sqrt(vx*vx+vy*vy);
             const float depth=radius-distance;
             if (depth<=-margin) continue;
-            const auto original=samples[(y-region.top)*span+x-region.left];
+            const auto* backgroundRow=samples.data()+(y-region.top)*span;
             const float ny=vy/std::max(.5f,distance);
             const float shadow=std::clamp(1+depth/margin,0.f,1.f);
             const float shade=1-(.08f+.06f*ny)*shadow*shadow;
             if (depth<=-.5f) {
-                output[x]={BYTE(original.rgbBlue*shade),BYTE(original.rgbGreen*shade),BYTE(original.rgbRed*shade),255};
+                for (int i=x;i<=end;++i) {
+                    const auto original=backgroundRow[i-region.left];
+                    output[i]={BYTE(original.rgbBlue*shade),BYTE(original.rgbGreen*shade),BYTE(original.rgbRed*shade),255};
+                }
+                x=end;
                 continue;
             }
             const float nx=vx/std::max(.5f,distance);
@@ -379,8 +393,8 @@ void Window::glass(HDC dc,RECT rect,Material style,float opacity) {
             const float shift=(.09f+.83f*bend*bend)*radius;
             const int sx=std::clamp(int(x+.5f-nx*shift),int(region.left),int(region.right)-1);
             const int sy=std::clamp(int(y+.5f-ny*shift),int(region.top),int(region.bottom)-1);
-            const auto sample=samples[(sy-region.top)*span+sx-region.left];
-            const float light=std::max(0.f,1-((x-pointer.x)*float(x-pointer.x)+(y-pointer.y)*float(y-pointer.y))/(reach*reach));
+            const auto* refracted=samples.data()+(sy-region.top)*span+(sx-region.left);
+            const float light=lit?std::max(0.f,1-((x-pointer.x)*float(x-pointer.x)+rowLight)/(reach*reach)):0.f;
             const float edge=std::clamp((1.85f-depth)*.82f,0.f,1.f);
             const float diagonal=nx*.5f+ny*.86f;
             const float bevel=bend*bend;
@@ -394,9 +408,14 @@ void Window::glass(HDC dc,RECT rect,Material style,float opacity) {
                 const float glossy=body+(255-body)*reflection;
                 return BYTE(std::clamp(background*shade*(1-cover)+glossy*cover,0.f,255.f));
             };
-            output[x]={channel(original.rgbBlue,sample.rgbBlue),
-                       channel(original.rgbGreen,sample.rgbGreen),
-                       channel(original.rgbRed,sample.rgbRed),255};
+            for (int i=x;i<=end;++i) {
+                const auto original=backgroundRow[i-region.left];
+                const auto sample=refracted[i-x];
+                output[i]={channel(original.rgbBlue,sample.rgbBlue),
+                           channel(original.rgbGreen,sample.rgbGreen),
+                           channel(original.rgbRed,sample.rgbRed),255};
+            }
+            x=end;
         }
     }
 }
@@ -696,7 +715,7 @@ static LRESULT CALLBACK listProcedure(HWND list,UINT msg,WPARAM w,LPARAM l,UINT_
             if (mode!=p.current().grid) window.changeView(Command(Details+mode));
             return 0;
         }
-        if ((p.gridSide || (p.current().columns&104)) && (msg==WM_MOUSEWHEEL || msg==WM_VSCROLL)) {
+        if ((p.gridSide || (p.current().columns&lazyColumns)) && (msg==WM_MOUSEWHEEL || msg==WM_VSCROLL)) {
             p.scrolling=true;
             SetTimer(window.hwnd,64+side,125,nullptr);
         }

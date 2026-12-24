@@ -1,6 +1,7 @@
 #include "menu.h"
 #include "filesystem/watch.h"
 #include <wrl.h>
+#include <roapi.h>
 
 namespace {
 struct Destination {
@@ -64,12 +65,78 @@ void submitDrop(Window& window,vector<Path> sources,const Path& target,DWORD eff
     window.queue({effect==DROPEFFECT_LINK?Shortcut:transfer,std::move(sources),target});
 }
 
+bool offersFiles(IDataObject* object) {
+    for (const auto name:{CFSTR_FILEDESCRIPTORW,CFSTR_SHELLIDLIST}) {
+        FORMATETC format{CLIPFORMAT(RegisterClipboardFormatW(name)),nullptr,DVASPECT_CONTENT,-1,TYMED_HGLOBAL};
+        if (object->QueryGetData(&format)==S_OK) return true;
+    }
+    return false;
+}
+
+DWORD copyVirtual(Window& window,IDataObject* object,Path destination,POINTL point) {
+    using Microsoft::WRL::ComPtr;
+    FORMATETC format{CLIPFORMAT(RegisterClipboardFormatW(CFSTR_FILEDESCRIPTORW)),nullptr,DVASPECT_CONTENT,-1,TYMED_HGLOBAL};
+    STGMEDIUM medium{};
+    if (SUCCEEDED(object->GetData(&format,&medium))) {
+        Job job{Copy,{},destination};
+        const auto bytes=GlobalSize(medium.hGlobal);
+        const auto group=static_cast<const FILEGROUPDESCRIPTORW*>(GlobalLock(medium.hGlobal));
+        const auto offset=offsetof(FILEGROUPDESCRIPTORW,fgd);
+        if (group && bytes>=offset && group->cItems<=(bytes-offset)/sizeof(FILEDESCRIPTORW)) {
+            job.attachments=std::make_shared<Attachments>();
+            for (UINT i=0;i<group->cItems;++i) {
+                const auto& file=group->fgd[i];
+                const wstring name(file.cFileName,wcsnlen(file.cFileName,MAX_PATH));
+                if (!validName(name) || ((file.dwFlags&FD_ATTRIBUTES) && (file.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY))) {
+                    job.sources.clear();
+                    break;
+                }
+                job.sources.emplace_back(name);
+                const auto size=(Bytes(file.nFileSizeHigh)<<32)|file.nFileSizeLow;
+                job.attachments->sizes.push_back((file.dwFlags&FD_FILESIZE)?size:ULLONG_MAX);
+            }
+        }
+        if (group) GlobalUnlock(medium.hGlobal);
+        ReleaseStgMedium(&medium);
+        if (!job.sources.empty()) {
+            const auto hr=RoGetAgileReference(AGILEREFERENCE_DEFAULT,IID_IDataObject,object,&job.attachments->data);
+            if (FAILED(hr)) {
+                showError(window.hwnd,errorText(hr));
+                return DROPEFFECT_NONE;
+            }
+            window.queue(std::move(job));
+            return DROPEFFECT_COPY;
+        }
+    }
+    ComPtr<IShellItem> item;
+    ComPtr<IShellFolder> folder;
+    ComPtr<IDropTarget> target;
+    ++window.shellWorkers;
+    auto status=SHCreateItemFromParsingName(destination.c_str(),nullptr,IID_PPV_ARGS(&item));
+    if (SUCCEEDED(status)) status=item->BindToHandler(nullptr,BHID_SFObject,IID_PPV_ARGS(&folder));
+    if (SUCCEEDED(status)) status=folder->CreateViewObject(window.hwnd,IID_PPV_ARGS(&target));
+    DWORD effect=DROPEFFECT_COPY;
+    if (SUCCEEDED(status)) status=target->DragEnter(object,MK_CONTROL,point,&effect);
+    if (SUCCEEDED(status) && !(effect&DROPEFFECT_COPY)) {
+        target->DragLeave();
+        status=DV_E_FORMATETC;
+    }
+    if (SUCCEEDED(status)) {
+        effect=DROPEFFECT_COPY;
+        status=target->Drop(object,MK_CONTROL,point,&effect);
+    }
+    if (FAILED(status) && status!=HRESULT_FROM_WIN32(ERROR_CANCELLED)) showError(window.hwnd,errorText(status));
+    if (--window.shellWorkers==0 && window.closing) PostMessageW(window.hwnd,WM_CLOSE,0,0);
+    return SUCCEEDED(status)?effect&DROPEFFECT_COPY:DROPEFFECT_NONE;
+}
+
 class FileDropTarget final : public Microsoft::WRL::RuntimeClass<
     Microsoft::WRL::RuntimeClassFlags<Microsoft::WRL::ClassicCom>,IDropTarget> {
     Window& window;
     vector<Path> sources;
     Path hovering;
-    ULONGLONG entered=0;
+    ULONGLONG entered=0,scrolled=0;
+    bool virtualFiles=false;
     POINT anchor{};
     bool springOpened=false,rightDrag=false;
     DWORD allowedEffects=0;
@@ -85,6 +152,7 @@ public:
             sources=droppedPaths(static_cast<HDROP>(data.hGlobal));
             ReleaseStgMedium(&data);
         }
+        virtualFiles=sources.empty() && offersFiles(object);
         return DragOver(keys,point,effect);
     }
 
@@ -92,12 +160,27 @@ public:
         POINT client{point.x,point.y};
         ScreenToClient(window.hwnd,&client);
         if (springOpened && (abs(client.x-anchor.x)>4 || abs(client.y-anchor.y)>4)) springOpened=false;
-        const auto target=hitTarget(window,client);
-        if (springOpened) {
-            *effect=dragEffect(sources,hovering,rightDrag?MK_CONTROL:keys,*effect);
-            return S_OK;
+        const auto now=GetTickCount64();
+        if (window.tool==Tool::Browse && !springOpened && now-scrolled>=90 && (virtualFiles || !sources.empty())) {
+            for (int side=0;side<=int(window.dual);++side) {
+                const auto list=window.panes[side].list;
+                RECT area;
+                GetClientRect(list,&area);
+                MapWindowPoints(list,window.hwnd,reinterpret_cast<POINT*>(&area),2);
+                if (!PtInRect(&area,client)) continue;
+                const auto step=window.px(36);
+                const int direction=(client.y>area.bottom-step)-(client.y<area.top+step);
+                if (direction && ListView_Scroll(list,0,direction*step)) {
+                    scrolled=now;
+                    hovering.clear();
+                }
+            }
         }
-        *effect=dragEffect(sources,target.path,rightDrag?MK_CONTROL:keys,*effect);
+        const auto target=hitTarget(window,client);
+        const auto& path=springOpened?hovering:target.path;
+        *effect=virtualFiles?(!path.empty()?allowedEffects&DROPEFFECT_COPY:DROPEFFECT_NONE):
+            dragEffect(sources,path,rightDrag?MK_CONTROL:keys,allowedEffects);
+        if (springOpened) return S_OK;
         if (!*effect || !target.list) {
             window.trackRow(nullptr,{});
             hovering.clear();
@@ -121,17 +204,24 @@ public:
 
     IFACEMETHODIMP DragLeave() override {
         window.trackRow(nullptr,{});
+        virtualFiles=false;
         sources.clear();
         hovering.clear();
         springOpened=false;
         return S_OK;
     }
 
-    IFACEMETHODIMP Drop(IDataObject*,DWORD keys,POINTL point,DWORD* effect) override {
+    IFACEMETHODIMP Drop(IDataObject* object,DWORD keys,POINTL point,DWORD* effect) override {
         POINT client{point.x,point.y};
         ScreenToClient(window.hwnd,&client);
         const auto destination=springOpened && abs(client.x-anchor.x)<=4 && abs(client.y-anchor.y)<=4
             ?hovering:hitTarget(window,client).path;
+        if (virtualFiles) {
+            const bool copy=!destination.empty() && (allowedEffects&DROPEFFECT_COPY);
+            DragLeave();
+            *effect=copy?copyVirtual(window,object,destination,point):DROPEFFECT_NONE;
+            return S_OK;
+        }
         if (rightDrag && !destination.empty() && !sources.empty()) {
             Popup popup;
             if (dragEffect(sources,destination,MK_CONTROL,allowedEffects))
@@ -154,6 +244,14 @@ public:
         return DragLeave();
     }
 };
+}
+
+void Window::virtualPaste(const Path& destination) {
+    Microsoft::WRL::ComPtr<IDataObject> object;
+    const auto hr=OleGetClipboard(&object);
+    if (FAILED(hr)) return showError(hwnd,errorText(hr));
+    if (!object || !offersFiles(object.Get())) return showError(hwnd,tr(Text::NothingToPaste));
+    copyVirtual(*this,object.Get(),destination,{});
 }
 
 void Window::registerDrops() {

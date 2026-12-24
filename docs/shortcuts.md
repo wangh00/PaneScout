@@ -21,7 +21,7 @@ Use these shortcuts with the file list focused. Text fields keep their own editi
 | Ctrl+1–9 | Select a tab by position | 切换到对应序号的标签页 |
 | Ctrl+N | Open another window | 新建窗口 |
 | Tab | Switch panes in dual-pane mode | 在双栏之间切换 |
-| Ctrl+F / Ctrl+E / F3 | Filter the current list | 筛选当前列表 |
+| Ctrl+F / Ctrl+E / F3 | Focus the filter, press again for a subfolder search | 聚焦当前列表筛选框，再按一次搜索子目录 |
 | Ctrl+Shift+F | Search by conditions | 条件搜索 |
 | Ctrl+K / Ctrl+Shift+K | Indexed search in this folder / local fixed drives | 极速搜索当前目录 / 全部本地固定磁盘 |
 | F5 / Ctrl+R | Refresh or rebuild the active search index | 刷新或重建当前搜索索引 |
@@ -31,7 +31,7 @@ Use these shortcuts with the file list focused. Text fields keep their own editi
 | Ctrl+Wheel / Ctrl+滚轮 | Switch between details and four icon sizes | 切换详细信息和四档图标视图 |
 | Ctrl+Shift+1–4 | Extra large, large, medium, small icons | 超大、大、中等、小图标 |
 | Ctrl+Shift+5–8 | List, details, tiles, content | 列表、详细信息、平铺、内容 |
-| Ctrl+Shift+9 | Details with compact spacing | 紧凑详细信息 |
+| Ctrl+Shift+9 | Compact details, Ctrl+Shift+6 restores normal spacing | 紧凑详细信息，Ctrl+Shift+6 恢复正常行距 |
 | Ctrl+Numpad Plus | Fit visible columns to their contents | 自动调整可见列宽 |
 | Space / Alt+P | Toggle the preview pane | 开关预览 |
 | Ctrl+Shift+C | Copy full paths in a single pane or copy items across in dual-pane mode | 单栏复制完整路径，双栏复制文件到对侧 |
@@ -41,13 +41,15 @@ Use these shortcuts with the file list focused. Text fields keep their own editi
 | Tab / Shift+Tab | During rename, confirm and edit the next or previous item | 原地改名时确认并编辑下一项或上一项 |
 | Enter | Open selected files and open each selected folder in a tab | 打开选中的文件，多选的文件夹分别在标签页中打开 |
 | Ctrl+X / Ctrl+C / Ctrl+V | Cut / copy / paste | 剪切 / 复制 / 粘贴 |
+| Ctrl+Shift+V | Paste shortcuts into the current folder | 在当前目录粘贴快捷方式 |
+| Ctrl+Space | Toggle the focused item without clearing other selections | 切换焦点项的选中状态，保留其他选择 |
 | Ctrl+Insert / Shift+Insert | Copy / paste | 复制 / 粘贴 |
 | Ctrl+Z / Ctrl+Y (Ctrl+Shift+Z) | Undo / redo supported operations | 撤销 / 重做可恢复的操作 |
 | Ctrl+D | Move selected items to the Recycle Bin | 将选中项移入回收站 |
 | Shift+Delete | Permanently delete after confirmation | 确认后永久删除，无法撤销 |
 | Delete | Recycle selected files in a folder. In a tag view, remove the current color or clear all colors in All tags | 文件夹中移入回收站，标签页仅移除当前颜色，「所有标签」中清除全部颜色 |
 | Alt+Enter | Properties for the selection | 查看单项或多选项目的属性 |
-| Shift+F10 | Windows context menu | Windows 经典右键菜单 |
+| Shift+F10 | Context menu for the selection or focused sidebar entry | 打开所选文件或侧栏焦点项的右键菜单 |
 | Esc | Cancel a pending cut, stop a scan, clear a filter or leave the current mode | 取消剪切、停止扫描、清空筛选或退出当前模式 |
 
 In Network and Portable devices, use the mouse side buttons or Alt+Left/Right to navigate. **Back to files** returns directly to the original pane or This PC. Right-click a tab to pin or unpin it. Pinned tabs ignore middle-click and Ctrl+W.

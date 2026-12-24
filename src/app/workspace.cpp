@@ -1,4 +1,5 @@
 #include "ui/glass.h"
+#include "filesystem/watch.h"
 #include <winrt/Windows.Foundation.Collections.h>
 #include <winrt/Windows.Data.Json.h>
 #include <fstream>
@@ -12,15 +13,15 @@ void readView(const JsonObject& obj,FolderView& view) {
     view.grid=std::clamp(int(obj.GetNamedNumber(L"grid",0)),0,7);
     const int previous=obj.GetNamedBoolean(L"groupDates",view.group==2)?2:0;
     view.group=std::clamp(int(obj.GetNamedNumber(L"group",previous)),0,4);
-    view.columns=std::clamp(int(obj.GetNamedNumber(L"columns",7)),0,127);
+    view.columns=std::clamp(int(obj.GetNamedNumber(L"columns",7)),0,2*pathColumnBit-1);
     const auto positions=obj.GetNamedArray(L"positions",nullptr);
-    if (positions && positions.Size()==view.positions.size()) {
+    if (positions && positions.Size()<=view.positions.size()) {
         auto order=view.positions;
-        for (unsigned i=0;i<order.size();++i) order[i]=int(positions.GetNumberAt(i));
+        for (unsigned i=0;i<positions.Size();++i) order[i]=int(positions.GetNumberAt(i));
         if (std::ranges::is_permutation(order,view.positions)) view.positions=order;
     }
     const auto widths=obj.GetNamedArray(L"widths",nullptr);
-    if (widths && widths.Size()==view.widths.size())
+    if (widths && widths.Size()<=view.widths.size())
         for (unsigned i=0;i<widths.Size();++i)
             view.widths[i]=std::clamp(int(widths.GetNumberAt(i)),0,4096);
 }
@@ -59,6 +60,29 @@ Workspace readSpace(const JsonObject& object) {
             saved.pinned=t.GetNamedBoolean(L"pinned",false);
             saved.filter=t.GetNamedString(L"filter").c_str();
             readView(t,saved);
+            saved.fast=t.HasKey(L"expression");
+            if (saved.fast) {
+                saved.expression=t.GetNamedString(L"expression").c_str();
+                const int scope=int(t.GetNamedNumber(L"scope"));
+                if (scope==1 || (scope>='A' && scope<='Z')) saved.scope=scope;
+            }
+            saved.recursive=t.HasKey(L"query");
+            if (saved.recursive) {
+                const auto query=t.GetNamedArray(L"query");
+                saved.query={query.GetStringAt(0).c_str(),query.GetStringAt(1).c_str(),
+                    Bytes(query.GetNumberAt(2)),Bytes(query.GetNumberAt(3)),unsigned(query.GetNumberAt(4))};
+            }
+            for (const auto& value:t.GetNamedArray(L"filters",JsonArray())) {
+                const auto filter=value.GetArray();
+                const int column=int(filter.GetNumberAt(0)),option=int(filter.GetNumberAt(1));
+                if (column<0 || column>8 || option<3 || ((column==1 || column==5) && option>6)) continue;
+                saved.filters[column]={option,filter.GetStringAt(2).c_str()};
+            }
+            saved.top=t.GetNamedString(L"top",L"").c_str();
+            for (const auto& path:t.GetNamedArray(L"selection",JsonArray()))
+                saved.selection.emplace(path.GetString().c_str());
+            const DWORD serial=DWORD(t.GetNamedNumber(L"volume",0));
+            if (serial) saved.offline=std::make_shared<OfflineDrive>(Path(t.GetNamedString(L"root").c_str()),serial);
             saved.viewLoaded=true;
             saved.normalSort=std::clamp(int(t.GetNamedNumber(L"normalSort",0)),0,8);
             saved.normalDescending=t.GetNamedBoolean(L"normalDescending",false);
@@ -84,6 +108,40 @@ JsonObject writeSpace(const Workspace& space) {
             if (tab.pinned) t.SetNamedValue(L"pinned",JsonValue::CreateBooleanValue(true));
             t.SetNamedValue(L"path",JsonValue::CreateStringValue(tab.path.c_str()));
             t.SetNamedValue(L"filter",JsonValue::CreateStringValue(tab.filter));
+            if (tab.fast) {
+                t.SetNamedValue(L"expression",JsonValue::CreateStringValue(tab.expression));
+                t.SetNamedValue(L"scope",JsonValue::CreateNumberValue(tab.scope));
+            }
+            if (tab.recursive) {
+                JsonArray query;
+                query.Append(JsonValue::CreateStringValue(tab.query.name));
+                query.Append(JsonValue::CreateStringValue(tab.query.extensions));
+                query.Append(JsonValue::CreateNumberValue(double(tab.query.minimum)));
+                query.Append(JsonValue::CreateNumberValue(double(tab.query.maximum)));
+                query.Append(JsonValue::CreateNumberValue(tab.query.days));
+                t.SetNamedValue(L"query",query);
+            }
+            if (!tab.filters.empty()) {
+                JsonArray filters;
+                for (const auto& [column,rule]:tab.filters) {
+                    JsonArray filter;
+                    filter.Append(JsonValue::CreateNumberValue(column));
+                    filter.Append(JsonValue::CreateNumberValue(rule.option));
+                    filter.Append(JsonValue::CreateStringValue(rule.value));
+                    filters.Append(filter);
+                }
+                t.SetNamedValue(L"filters",filters);
+            }
+            if (!tab.top.empty()) t.SetNamedValue(L"top",JsonValue::CreateStringValue(tab.top.c_str()));
+            if (!tab.selection.empty() && tab.selection.size()<=256) {
+                JsonArray selection;
+                for (const auto& path:tab.selection) selection.Append(JsonValue::CreateStringValue(path));
+                t.SetNamedValue(L"selection",selection);
+            }
+            if (tab.offline) {
+                t.SetNamedValue(L"volume",JsonValue::CreateNumberValue(tab.offline->serial));
+                t.SetNamedValue(L"root",JsonValue::CreateStringValue(tab.offline->root.c_str()));
+            }
             if (tab.downloads) {
                 t.SetNamedValue(L"normalSort",JsonValue::CreateNumberValue(tab.normalSort));
                 t.SetNamedValue(L"normalDescending",JsonValue::CreateBooleanValue(tab.normalDescending));
@@ -428,14 +486,24 @@ Workspace Window::captureSpace() const {
         space.index[i]=panes[i].index;
         for (const auto& t:panes[i].tabs) {
             Tab saved(t.path);
-            static_cast<FolderView&>(saved)=t;
+            static_cast<Location&>(saved)=t.suspended?t.suspended->location:static_cast<const Location&>(t);
             saved.viewLoaded=true;
             saved.pinned=t.pinned;
-            saved.filter=t.filter;
-            saved.sort=t.sort==4?0:t.sort;
-            saved.descending=t.descending;
-            saved.normalSort=t.normalSort;
-            saved.normalDescending=t.normalDescending;
+            const auto& pane=panes[i];
+            if (!t.suspended && pane.scan && !pane.failed && !pane.loading && &t==&pane.tabs[pane.index])
+                pane.snapshot(saved);
+            if (t.suspended) {
+                saved.offline=std::make_shared<OfflineDrive>(t.suspended->root,t.suspended->serial);
+                if (t.suspended->reopen) space.computer=false;
+            }
+            for (const auto& drive:drives) {
+                if (saved.offline) break;
+                if (!drive.volume->ready || !drive.volume->serial) continue;
+                if (!drive.volume->usb && drive.volume->kind!=DRIVE_REMOVABLE) continue;
+                if (!under(saved.path,drive.path) && !(saved.fast && saved.scope==drive.path.native().front())) continue;
+                saved.offline=std::make_shared<OfflineDrive>(drive.path,drive.serial());
+                break;
+            }
             space.tabs[i].push_back(std::move(saved));
         }
     }
@@ -469,6 +537,16 @@ void Window::applyWorkspace(Workspace space) {
     active=dual?space.active:0;
     split=space.split;
     for (int i=0;i<2;++i) {
+        for (auto& t:space.tabs[i]) {
+            if (!t.offline) continue;
+            const auto drive=std::move(t.offline);
+            auto location=std::move(static_cast<Location&>(t));
+            static_cast<Location&>(t)=Location{};
+            t.setPath(places.front().path);
+            t.suspended=std::make_shared<SuspendedLocation>(std::move(location),drive->root,drive->serial,false);
+            PostMessageW(hwnd,DriveReady,0,0);
+        }
+        panes[i].width=0;
         panes[i].tabs=std::move(space.tabs[i]);
         panes[i].index=space.index[i];
     }

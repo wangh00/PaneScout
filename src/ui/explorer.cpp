@@ -134,6 +134,7 @@ void Window::terminal(Command action) {
 void Window::networkPlaces() {
     Popup menu;
     menu.add(1,tr(Text::AddServer),L"\uE710");
+    menu.add(50000,tr(Text::Credentials),L"\uE72E");
     crumbChoices.clear();
     for (const auto& path:pins) {
         if (!PathIsUNCW(path.c_str())) continue;
@@ -185,7 +186,7 @@ void Window::addressInput(wstring text) {
     openLocation(absolutePath(text,tab().path),true);
 }
 
-void Window::openLocation(Path path,bool typed) {
+void Window::openLocation(Path path,bool typed,Path shortcut) {
     const bool server=PathIsUNCW(path.c_str()) && !path.has_relative_path();
     if (!server && PathIsUNCServerShareW(path.c_str())) {
         if (typed) rememberAddress(path);
@@ -198,6 +199,7 @@ void Window::openLocation(Path path,bool typed) {
         networkRequest->path=std::move(path);
         networkRequest->side=active;
         networkRequest->typed=typed;
+        networkRequest->shortcut=std::move(shortcut);
         networkRequest->server=server;
         std::thread([window=hwnd,request=networkRequest] {
             if (request->server) {
@@ -228,6 +230,11 @@ void Window::networkReady() {
     InvalidateRect(hwnd,nullptr,FALSE);
     if (closing || request->side!=active) return;
     if (FAILED(request->status)) return showError(hwnd,errorText(request->status));
+    if (!request->shortcut.empty() && !(request->attributes&FILE_ATTRIBUTE_DIRECTORY)) {
+        if (INT_PTR(ShellExecuteW(hwnd,nullptr,request->shortcut.c_str(),nullptr,nullptr,SW_SHOWNORMAL))<=32)
+            showError(hwnd,errorText(GetLastError()));
+        return;
+    }
     if (!request->server) return openResolved(request->path,request->attributes,request->typed);
     if (request->typed) rememberAddress(request->path);
     openShell(request->path,NetworkPage,request->id);
@@ -245,8 +252,10 @@ void Window::openResolved(const Path& path,DWORD attributes,bool typed) {
         WIN32_FIND_DATAW targetInfo{};
         if (SUCCEEDED(CoCreateInstance(CLSID_ShellLink,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&link))) &&
             SUCCEEDED(link.As(&saved)) && SUCCEEDED(saved->Load(path.c_str(),STGM_READ)) &&
-            link->GetPath(target,ARRAYSIZE(target),&targetInfo,0)==S_OK && PathIsDirectoryW(target))
-            return navigate(target);
+            link->GetPath(target,ARRAYSIZE(target),&targetInfo,SLGP_RAWPATH)==S_OK) {
+            if (PathIsUNCW(target) || PathIsNetworkPathW(target)) return openLocation(target,false,path);
+            if (PathIsDirectoryW(target)) return navigate(target);
+        }
     }
     if (!_wcsicmp(path.extension().c_str(),L".zip")) return openShell(path);
     SHELLEXECUTEINFOW open{sizeof(open)};
@@ -259,9 +268,14 @@ void Window::openResolved(const Path& path,DWORD attributes,bool typed) {
 void Window::driveMenu(const Path& root,POINT screen) {
     driveTarget=root;
     const auto& drive=*std::ranges::find(drives,root,&Drive::path);
-    const auto type=drive.kind();
+    const auto type=drive.volume->ready?drive.volume->kind:DRIVE_UNKNOWN;
     const bool usb=drive.volume->ready && drive.volume->usb;
     Popup popup;
+    if (drive.volume->ready && drive.volume->locked) {
+        popup.add(UnlockDrive,tr(Text::UnlockDrive),L"\uE785");
+        popup.add(DriveShell,tr(Text::ShellMenu),L"\uE712");
+        return openMenu(std::move(popup),screen,DriveMenu);
+    }
     popup.add(Open,tr(Text::Open),L"\uE8B7");
     popup.add(NewTab,tr(Text::DriveTab),L"\uE8F9");
     popup.add(NewWindow,tr(Text::NewWindow),L"\uE8A7");
@@ -282,6 +296,11 @@ void Window::driveMenu(const Path& root,POINT screen) {
 void Window::driveCommand(Command action) {
     const auto root=driveTarget;
     if (root.empty()) return;
+    if (action==UnlockDrive) {
+        if (INT_PTR(ShellExecuteW(hwnd,L"open",root.c_str(),nullptr,nullptr,SW_SHOWNORMAL))<=32)
+            showError(hwnd,errorText(GetLastError()));
+        return;
+    }
     if (action==Open) return navigate(root);
     if (action==NewTab) return openTab(root);
     if (action==NewWindow) {launch(root);return;}
@@ -299,7 +318,7 @@ void Window::driveCommand(Command action) {
     if (action==DriveShell) {
         POINT pt;
         GetCursorPos(&pt);
-        shellSession=ShellSession::start(*this,pt,ShellMode::Native,{root});
+        sidebarMenu(root,pt,false);
         return;
     }
     if (action==DriveRename) {

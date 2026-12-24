@@ -22,6 +22,7 @@ class SizeTree {
     sqlite3_stmt* statement(const char* sql);
     void invalidate(Bytes id,CachedDirectory::State state);
 public:
+    vector<Path> linkedParents;
     struct Error { int code; };
     ~SizeTree();
     void close();

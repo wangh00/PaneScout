@@ -59,6 +59,7 @@ void Window::hint(Command action) {
     case Preview: tip=tr(Text::Preview); break;
     case Dual: tip=tr(Text::Split); break;
     case Tasks: tip=tr(Text::FileTasks); break;
+    case QueueMenu: tip=tr(Text::QueueMenu); break;
     case Fast: tip=tr(Text::FastTip); break;
     case Search: tip=tr(Text::SearchTip); break;
     case Pin: tip=tr(Text::PinTip); break;

@@ -56,7 +56,7 @@ public:
     FolderTotal get(const Path& path,unsigned hidden);
     void remember(const Path& path,FolderTotal total);
     void invalidate(const Path& path,bool removed=false);
-    std::atomic_bool hasTree=false;
+    std::atomic_bool hasTree=false,linksChanged=false;
     std::atomic<Bytes> diskBytes=0;
     void clear();
     void transfer(bool started);

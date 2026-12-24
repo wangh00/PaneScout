@@ -6,6 +6,11 @@
 
 using namespace Microsoft::WRL;
 
+void Transfer::showFile(LPCWSTR path) {
+    std::lock_guard guard(progressLock);
+    currentFile=PathFindFileNameW(path);
+}
+
 class Progress final : public RuntimeClass<RuntimeClassFlags<ClassicCom>, IFileOperationProgressSink> {
     HWND hwnd;
     Transfer& transfer;
@@ -13,6 +18,7 @@ class Progress final : public RuntimeClass<RuntimeClassFlags<ClassicCom>, IFileO
     bool permanent;
     bool reported = false;
     bool observer;
+    ULONGLONG lastName=0;
 public:
     Progress(HWND window, Transfer& task, Result& row,bool erase,bool observe=false)
         : hwnd(window),transfer(task),result(row),permanent(erase),observer(observe) {}
@@ -64,11 +70,21 @@ public:
     IFACEMETHODIMP FinishOperations(HRESULT) override { return S_OK; }
     IFACEMETHODIMP PreRenameItem(DWORD,IShellItem*,LPCWSTR) override { return S_OK; }
     IFACEMETHODIMP PostRenameItem(DWORD,IShellItem*,LPCWSTR,HRESULT,IShellItem*) override { return S_OK; }
-    IFACEMETHODIMP PreMoveItem(DWORD,IShellItem*,IShellItem*,LPCWSTR) override {
+    HRESULT starting(IShellItem* item) {
+        PWSTR name{};
+        const auto now=GetTickCount64();
+        if (observer && now-lastName>=80 && SUCCEEDED(item->GetDisplayName(SIGDN_NORMALDISPLAY,&name))) {
+            lastName=now;
+            transfer.showFile(name);
+            CoTaskMemFree(name);
+        }
         return transfer.proceed()?S_OK:E_ABORT;
     }
-    IFACEMETHODIMP PreCopyItem(DWORD,IShellItem*,IShellItem*,LPCWSTR) override {
-        return transfer.proceed()?S_OK:E_ABORT;
+    IFACEMETHODIMP PreMoveItem(DWORD,IShellItem* item,IShellItem*,LPCWSTR) override {
+        return starting(item);
+    }
+    IFACEMETHODIMP PreCopyItem(DWORD,IShellItem* item,IShellItem*,LPCWSTR) override {
+        return starting(item);
     }
     IFACEMETHODIMP PreNewItem(DWORD,IShellItem*,LPCWSTR) override { return S_OK; }
     IFACEMETHODIMP PostNewItem(DWORD,IShellItem*,LPCWSTR,LPCWSTR,DWORD,HRESULT,IShellItem*) override { return S_OK; }
@@ -168,7 +184,7 @@ const Path& systemTar() {
     return tar;
 }
 
-static Result compressZip(const Job& job) {
+static Result compressZip(const Job& job,Transfer& transfer) {
     const auto& first=job.sources.front();
     const auto& tar=systemTar();
     wstring arguments=L"tar.exe --format zip --options zip:hdrcharset=UTF-8 -b 1 -cf - --";
@@ -176,6 +192,7 @@ static Result compressZip(const Job& job) {
     if (const auto duplicate=duplicateArchiveName(job.sources);!duplicate.empty())
         return {Text::ZipDuplicates,duplicate,{}};
     for (const auto& source:job.sources) {
+        if (transfer.cancelled) return {Text::ZipCanceled,first};
         const auto name=source.filename().native();
         if (directory!=source.parent_path()) {
             directory=source.parent_path();
@@ -219,7 +236,14 @@ static Result compressZip(const Job& job) {
     DWORD code=1;
     if (started) {
         CloseHandle(process.hThread);
-        WaitForSingleObject(process.hProcess,INFINITE);
+        while (WaitForSingleObject(process.hProcess,120)==WAIT_TIMEOUT) {
+            LARGE_INTEGER size{};
+            if (GetFileSizeEx(output,&size)) transfer.bytes=size.QuadPart;
+            if (!transfer.cancelled) continue;
+            TerminateProcess(process.hProcess,ERROR_CANCELLED);
+            WaitForSingleObject(process.hProcess,INFINITE);
+            break;
+        }
         GetExitCodeProcess(process.hProcess,&code);
         CloseHandle(process.hProcess);
     }
@@ -227,6 +251,7 @@ static Result compressZip(const Job& job) {
         FILE_DISPOSITION_INFO discard{TRUE};
         SetFileInformationByHandle(output,FileDispositionInfo,&discard,sizeof(discard));
         CloseHandle(output);
+        if (transfer.cancelled) return {Text::ZipCanceled,first};
         if (!started) return {Text::Failed,tar,{},0,errorText(error)};
         return {Text::CompressionError,first,{}};
     }
@@ -277,6 +302,7 @@ static HRESULT copyFiles(const Job& job,Transfer& transfer) {
     for (auto& row:transfer.results) {
         if (!transfer.proceed()) return COPYENGINE_E_USER_CANCELLED;
         const auto target=job.target/row.source.filename();
+        transfer.showFile(row.source.c_str());
         CopyProgress progress{transfer,transfer.bytes.load()};
         if (!CopyFileExW(row.source.c_str(),target.c_str(),copyProgress,&progress,nullptr,COPY_FILE_FAIL_IF_EXISTS)) {
             const auto error=GetLastError();
@@ -298,7 +324,7 @@ void Job::paths(const std::function<void(const Path&,bool)>& visit) const {
     const bool writes=action==Cut || action==Recycle || action==PermanentDelete ||
                       action==Restore || action==Rename || action==NewFile || action==DriveEject;
     for (const auto& source:sources) {
-        visit(source,writes);
+        if (!attachments) visit(source,writes);
         if (action==Copy || action==Cut) visit(target/source.filename(),true);
         if (action==Shortcut) visit(target/(source.filename().native()+L".lnk"),true);
     }
@@ -353,17 +379,69 @@ std::shared_ptr<void> Job::reserve() const {
     return file;
 }
 
+static HRESULT copyAttachment(IDataObject* object,LONG index,Bytes size,const Path& path,Transfer& transfer) {
+    FORMATETC format{CLIPFORMAT(RegisterClipboardFormatW(CFSTR_FILECONTENTS)),nullptr,DVASPECT_CONTENT,index,TYMED_ISTREAM|TYMED_HGLOBAL};
+    STGMEDIUM medium{};
+    auto hr=object->GetData(&format,&medium);
+    if (FAILED(hr)) return hr;
+    std::unique_ptr<STGMEDIUM,decltype(&ReleaseStgMedium)> release(&medium,ReleaseStgMedium);
+    ComPtr<IStream> input;
+    if (medium.tymed==TYMED_ISTREAM) input=medium.pstm;
+    if (medium.tymed==TYMED_HGLOBAL) hr=CreateStreamOnHGlobal(medium.hGlobal,FALSE,&input);
+    if (FAILED(hr)) return hr;
+    if (!input) return DV_E_TYMED;
+    ComPtr<IStream> output;
+    hr=SHCreateStreamOnFileEx(path.c_str(),STGM_WRITE|STGM_SHARE_EXCLUSIVE,FILE_ATTRIBUTE_NORMAL,TRUE,nullptr,&output);
+    if (FAILED(hr)) return hr;
+    Bytes copied=0;
+    while (copied<size) {
+        if (!transfer.proceed()) {
+            hr=COPYENGINE_E_USER_CANCELLED;
+            break;
+        }
+        ULARGE_INTEGER chunk{},written{};
+        chunk.QuadPart=std::min<Bytes>(size-copied,1024*1024);
+        hr=input->CopyTo(output.Get(),chunk,nullptr,&written);
+        if (FAILED(hr)) break;
+        copied+=written.QuadPart;
+        transfer.bytes+=written.QuadPart;
+        if (!written.QuadPart || hr==S_FALSE) break;
+    }
+    if (SUCCEEDED(hr) && size!=ULLONG_MAX && copied!=size) hr=STG_E_READFAULT;
+    if (SUCCEEDED(hr)) hr=output->Commit(STGC_DEFAULT);
+    output.Reset();
+    if (FAILED(hr)) DeleteFileW(path.c_str());
+    return hr;
+}
+
 void runTransfer(HWND hwnd,Job job,std::shared_ptr<Transfer> transfer) {
+    const bool retriable=(job.action==Copy || job.action==Cut) && !job.playback && !job.attachments;
     transfer->reservation=job.reserve();
+    if (retriable && !transfer->cancelled) {
+        for (const auto& path:job.sources) {
+            Result row{Text::NotRun,path};
+            if (!transfer->cancelled) identity(path,row.volume,row.id);
+            transfer->results.push_back(std::move(row));
+        }
+        const auto& first=transfer->results.front();
+        if (job.retryId && (first.volume!=job.retryVolume || first.id!=job.retryId)) {
+            std::lock_guard guard(transfer->lock);
+            transfer->results.front().state=Text::SourceChanged;
+            PostMessageW(hwnd,TransferReady,0,0);
+            return;
+        }
+    }
     if (!transfer->reservation || transfer->cancelled) {
         std::lock_guard guard(transfer->lock);
         const auto reason=transfer->cancelled?Text::Cancelled:Text::PathBusy;
-        for (const auto& source:job.sources) transfer->results.push_back({reason,source});
+        if (transfer->results.empty())
+            for (const auto& source:job.sources) transfer->results.push_back({reason,source});
+        for (auto& row:transfer->results) row.state=reason;
         PostMessageW(hwnd,TransferReady,0,0);
         return;
     }
     if (job.action==CompressZip || job.action==Extract) {
-        auto result=job.action==Extract?extractArchive(job):compressZip(job);
+        auto result=job.action==Extract?extractArchive(job,*transfer):compressZip(job,*transfer);
         Change created;
         if (result.state==Text::Completed && captureCreated(result.actual,created))
             transfer->created.push_back(std::move(created));
@@ -373,13 +451,15 @@ void runTransfer(HWND hwnd,Job job,std::shared_ptr<Transfer> transfer) {
         return;
     }
     OleInitialize(nullptr);
-    for (auto& source:job.sources) transfer->results.push_back({Text::NotRun,source,{}});
+    if (transfer->results.empty())
+        for (auto& source:job.sources) transfer->results.push_back({Text::NotRun,source,{}});
     if (job.action==Cut && !PathIsNetworkPathW(job.target.c_str())) {
-        for (const auto& source:job.sources) {
-            Change move{source,job.target/source.filename()};
+        for (const auto& row:transfer->results) {
+            const auto& source=row.source;
+            Change move{source,job.target/source.filename(),row.volume,row.id};
             if (source.root_name()!=job.target.root_name()) continue;
             if (GetFileAttributesW(move.after.c_str())!=INVALID_FILE_ATTRIBUTES) continue;
-            if (identity(source,move.volume,move.id)) transfer->moves.push_back(std::move(move));
+            if (move.id) transfer->moves.push_back(std::move(move));
         }
     }
     std::unordered_set<wstring> fresh;
@@ -389,7 +469,7 @@ void runTransfer(HWND hwnd,Job job,std::shared_ptr<Transfer> transfer) {
     Bytes total=0;
     constexpr DWORD special=FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT|FILE_ATTRIBUTE_ENCRYPTED|
         FILE_ATTRIBUTE_OFFLINE|FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS|FILE_ATTRIBUTE_RECALL_ON_OPEN;
-    bool plain=job.action==Copy && !duplicate;
+    bool plain=job.action==Copy && !duplicate && !job.attachments;
     if (plain) {
         for (const auto& source:job.sources) {
             if (transfer->cancelled) break;
@@ -413,8 +493,25 @@ void runTransfer(HWND hwnd,Job job,std::shared_ptr<Transfer> transfer) {
     const bool direct=plain && fresh.size()==job.sources.size() && total>=1024*1024;
     if (direct) transfer->total=total;
     HRESULT status=S_OK;
+    if (job.attachments) {
+        ComPtr<IDataObject> object;
+        status=job.attachments->data->Resolve(IID_PPV_ARGS(&object));
+        transfer->work=unsigned(job.sources.size());
+        for (size_t i=0;SUCCEEDED(status) && i<job.sources.size() && transfer->proceed();++i) {
+            auto& row=transfer->results[i];
+            transfer->showFile(row.source.c_str());
+            const auto path=job.target/row.source;
+            const auto hr=copyAttachment(object.Get(),LONG(i),job.attachments->sizes[i],path,*transfer);
+            if (hr==COPYENGINE_E_USER_CANCELLED) break;
+            row.state=SUCCEEDED(hr)?Text::Completed:Text::Failed;
+            if (SUCCEEDED(hr)) row.actual=path;
+            if (FAILED(hr)) row.detail=errorText(hr);
+            ++transfer->done;
+            ++transfer->completedWork;
+        }
+    }
     if (direct) status=copyFiles(job,*transfer);
-    if ((!direct || status==E_ACCESSDENIED) && job.action!=Shortcut) {
+    if ((!direct || status==E_ACCESSDENIED) && job.action!=Shortcut && !job.attachments) {
         transfer->total=0;
         status=perform(hwnd,job,*transfer,duplicate);
     }
@@ -433,7 +530,7 @@ void runTransfer(HWND hwnd,Job job,std::shared_ptr<Transfer> transfer) {
             row.detail.clear();
             row.actual=actual->second;
         }
-        if (row.state==Text::Completed && (job.action==Restore || job.action==Shortcut ||
+        if (row.state==Text::Completed && (job.action==Restore || job.action==Shortcut || job.attachments ||
             (job.action==Copy && (duplicate || fresh.erase(lower(row.actual.native())))))) {
             Change created;
             if (captureCreated(row.actual,created)) transfer->created.push_back(std::move(created));
@@ -551,7 +648,9 @@ void Window::queue(Job job) {
     if (job.sources.empty()) return;
     if (!job.playback && conflicts(job,this)) return showError(hwnd,tr(Text::PathBusy));
     if (jobs.empty()) folderSizes.transfer(true);
+    job.number=++nextJob;
     jobs.push_back(std::move(job));
+    InvalidateRect(hwnd,nullptr,FALSE);
     if (!transfer) runNext();
 }
 
@@ -577,7 +676,10 @@ void Window::retryTask() {
     const auto sequence=GetClipboardSequenceNumber();
     if (retry.action==Cut) syncCutPaths();
     const bool cut=retry.action==Cut && std::binary_search(cutPaths.begin(),cutPaths.end(),row.source,PathOrder{});
-    queue({retry.action,{row.source},retry.target,cut?sequence:0});
+    Job job{retry.action,{row.source},retry.target,cut?sequence:0};
+    job.retryVolume=row.volume;
+    job.retryId=row.id;
+    queue(std::move(job));
     if (transfer) row.retry.reset();
 }
 
@@ -591,7 +693,8 @@ void Window::runNext() {
         PostMessageW(hwnd,TransferReady,0,0);
         return;
     }
-    if (jobs.front().action==Copy || jobs.front().action==Cut) {
+    if (jobs.front().action==Copy || jobs.front().action==Cut ||
+        jobs.front().action==CompressZip || jobs.front().action==Extract) {
         if (!taskbar && SUCCEEDED(CoCreateInstance(CLSID_TaskbarList,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&taskbar))) &&
             FAILED(taskbar->HrInit())) taskbar.Reset();
         transferProgress();
@@ -703,8 +806,15 @@ void Window::finishJob() {
         SendMessageW(log,WM_SETREDRAW,FALSE,0);
         std::shared_ptr<Result::Retry> retry;
         int failedRow=-1;
-        for (auto& row:transfer->results) {
-            if ((job.action==Copy || job.action==Cut) && !job.playback && !job.disconnected &&
+        constexpr size_t historyLimit=1000;
+        const auto incoming=transfer->results.size();
+        const auto discard=history.size()+incoming>historyLimit?history.size()+incoming-historyLimit:0;
+        const auto old=std::min(discard,history.size());
+        for (size_t i=0;i<old;++i) ListView_DeleteItem(log,0);
+        history.erase(history.begin(),history.begin()+old);
+        for (auto it=transfer->results.begin()+(discard-old);it!=transfer->results.end();++it) {
+            auto& row=*it;
+            if (row.id && (job.action==Copy || job.action==Cut) && !job.playback && !job.disconnected &&
                 (row.state==Text::Failed || row.state==Text::PathBusy)) {
                 if (!retry) retry=std::make_shared<Result::Retry>(job.action,job.target);
                 row.retry=retry;

@@ -29,6 +29,11 @@ struct ArchiveApi {
     int (*encrypted)(EntryInfo*)=archiveFunction<decltype(encrypted)>("archive_entry_is_encrypted");
     LPCWSTR (*hardlink)(EntryInfo*)=archiveFunction<decltype(hardlink)>("archive_entry_hardlink_w");
 
+    __int64 (*mtime)(EntryInfo*)=archiveFunction<decltype(mtime)>("archive_entry_mtime");
+    int (*hasTime)(EntryInfo*)=archiveFunction<decltype(hasTime)>("archive_entry_mtime_is_set");
+    long (*nanos)(EntryInfo*)=archiveFunction<decltype(nanos)>("archive_entry_mtime_nsec");
+    __int64 (*consumed)(Archive*,int)=archiveFunction<decltype(consumed)>("archive_filter_bytes");
+
     bool available() const {
         return create && release && open && next && read && path && utf8Path && type && encrypted && hardlink;
     }
@@ -37,9 +42,10 @@ struct ArchiveApi {
 struct CreatedItem {
     Path path;
     bool directory;
+    FILETIME modified{};
 };
 
-DWORD readArchive(const Path& source,const Path& destination,vector<CreatedItem>& created) {
+DWORD readArchive(const Path& source,const Path& destination,vector<CreatedItem>& created,Transfer* transfer=nullptr) {
     const auto name=lower(source.filename().native());
     const bool gzip=name.ends_with(L".tar.gz") || name.ends_with(L".tgz");
     const char* format=nullptr;
@@ -64,8 +70,14 @@ DWORD readArchive(const Path& source,const Path& destination,vector<CreatedItem>
     }
     if (api.open(reader.get(),source.c_str(),65536)!=0) return ERROR_INVALID_DATA;
     const bool probe=destination.empty();
+    if (transfer && api.consumed) {
+        WIN32_FILE_ATTRIBUTE_DATA info{};
+        if (GetFileAttributesExW(source.c_str(),GetFileExInfoStandard,&info))
+            transfer->total=(Bytes(info.nFileSizeHigh)<<32)|info.nFileSizeLow;
+    }
     vector<BYTE> buffer(probe?4096:131072);
     for (size_t index=0;;++index) {
+        if (transfer && transfer->cancelled) return ERROR_CANCELLED;
         EntryInfo* entry{};
         const auto status=api.next(reader.get(),&entry);
         if (status==1) return index?ERROR_SUCCESS:ERROR_NO_MORE_FILES;
@@ -112,20 +124,35 @@ DWORD readArchive(const Path& source,const Path& destination,vector<CreatedItem>
             if (directory) return ERROR_SUCCESS;
             return api.read(reader.get(),buffer.data(),buffer.size())<0?ERROR_INVALID_DATA:ERROR_SUCCESS;
         }
-        if (directory) continue;
+        FILETIME modified{};
+        if (api.mtime && (!api.hasTime || api.hasTime(entry))) {
+            const auto seconds=api.mtime(entry);
+            if (seconds>=-11644473600LL && seconds<=253402300799LL) {
+                const Bytes ticks=Bytes(seconds+11644473600LL)*10000000+(api.nanos?api.nanos(entry)/100:0);
+                modified={DWORD(ticks),DWORD(ticks>>32)};
+            }
+        }
+        if (directory) {
+            if (!created.empty() && created.back().path==output) created.back().modified=modified;
+            continue;
+        }
+        transfer->showFile(relative.c_str());
         output/=relative.filename();
         const auto file=CreateFileW(output.c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
         if (file==INVALID_HANDLE_VALUE) return GetLastError();
         std::unique_ptr<void,decltype(&CloseHandle)> handle(file,CloseHandle);
         created.push_back({output,false});
         for (;;) {
+            if (transfer->cancelled) return ERROR_CANCELLED;
             const auto size=api.read(reader.get(),buffer.data(),buffer.size());
             if (size<0) return ERROR_INVALID_DATA;
             if (!size) break;
             DWORD written;
             if (!WriteFile(file,buffer.data(),DWORD(size),&written,nullptr)) return GetLastError();
             if (written!=DWORD(size)) return ERROR_DISK_FULL;
+            if (api.consumed) transfer->bytes=std::max<__int64>(0,api.consumed(reader.get(),-1));
         }
+        if (modified.dwHighDateTime || modified.dwLowDateTime) SetFileTime(file,nullptr,nullptr,&modified);
     }
 }
 }
@@ -135,7 +162,7 @@ bool canExtract(const Path& source) {
     return readArchive(source,{},created)==ERROR_SUCCESS;
 }
 
-Result extractArchive(const Job& job) {
+Result extractArchive(const Job& job,Transfer& transfer) {
     const auto& source=job.sources.front();
     Path target=job.target;
     for (int number=2;!CreateDirectoryW(target.c_str(),nullptr);++number) {
@@ -145,14 +172,25 @@ Result extractArchive(const Job& job) {
         target=job.target.native()+L" ("+to_wstring(number)+L")";
     }
     vector<CreatedItem> created;
-    const auto error=readArchive(source,target,created);
-    if (!error) return {Text::Completed,source,target};
+    const auto error=readArchive(source,target,created,&transfer);
+    if (!error) {
+        for (auto i=created.rbegin();i!=created.rend();++i) {
+            if (!i->directory || !i->modified.dwHighDateTime) continue;
+            const auto folder=CreateFileW(i->path.c_str(),FILE_WRITE_ATTRIBUTES,FILE_SHARE_READ|FILE_SHARE_WRITE,
+                nullptr,OPEN_EXISTING,FILE_FLAG_BACKUP_SEMANTICS|FILE_FLAG_OPEN_REPARSE_POINT,nullptr);
+            if (folder==INVALID_HANDLE_VALUE) continue;
+            SetFileTime(folder,nullptr,nullptr,&i->modified);
+            CloseHandle(folder);
+        }
+        return {Text::Completed,source,target};
+    }
     // 仅回收本次创建的文件和空目录，不递归删除用户随后放入的内容。
     for (auto i=created.rbegin();i!=created.rend();++i) {
         if (i->directory) RemoveDirectoryW(i->path.c_str());
         if (!i->directory) DeleteFileW(i->path.c_str());
     }
     RemoveDirectoryW(target.c_str());
+    if (error==ERROR_CANCELLED) return {Text::ExtractCanceled,source};
     if (error==ERROR_INVALID_NAME) return {Text::UnsupportedLink,source,{}};
     if (error==ERROR_INVALID_DATA) return {Text::InvalidArchive,source,{}};
     if (error==ERROR_FILE_ENCRYPTED) return {Text::Encrypted,source,{}};
