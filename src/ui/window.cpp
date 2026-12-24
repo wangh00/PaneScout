@@ -197,6 +197,9 @@ void Pane::stop(bool keepIndex) {
     countSelection(true);
     visible.clear();
     order.clear();
+    nextPage.clear();
+    remainder.reset();
+    otherTypes.clear();
     media.clear();
     groupRows.clear();
     headings.clear();
@@ -252,6 +255,37 @@ void Pane::rebuild(bool restore) {
     countSelection(true);
 }
 
+void Pane::takeResults(Batch& batch) {
+    remainder=std::move(batch.remainder);
+    order=std::move(batch.order);
+    otherTypes=std::move(batch.otherTypes);
+    media=std::move(batch.media);
+    const auto& tab=current();
+    nextPage.clear();
+    beyondPage=batch.limited;
+    limited=batch.limited;
+    if (!tab.searching() || order.size()<=tab.resultLimit) return;
+    nextPage.assign(order.begin()+tab.resultLimit,order.end());
+    order.resize(tab.resultLimit);
+    limited=true;
+}
+
+void Pane::appendPage() {
+    const auto end=nextPage.begin()+std::min(nextPage.size(),searchPage);
+    order.insert(order.end(),nextPage.begin(),end);
+    const bool append=!grouped() && scan->criteria==current();
+    if (append) {
+        visible.insert(visible.end(),nextPage.begin(),end);
+        ListView_SetItemCountEx(list,int(visible.size()),LVSICF_NOSCROLL|LVSICF_NOINVALIDATEALL);
+    }
+    if (!append) {
+        remember();
+        rebuild(true);
+    }
+    nextPage.erase(nextPage.begin(),end);
+    limited=!nextPage.empty() || beyondPage;
+}
+
 void Pane::consume() {
     std::deque<Batch> batches;
     {
@@ -261,6 +295,17 @@ void Pane::consume() {
     scan->space.notify_one();
     auto& tab = current();
     for (auto& batch : batches) {
+        if (!batch.finished && batch.remainder) {
+            if (batch.remainder!=remainder) continue;
+            scan->storage.push_back(std::move(remainder->items));
+            media.merge(remainder->media);
+            nextPage=std::move(remainder->order);
+            remainder.reset();
+            loading=false;
+            beyondPage=false;
+            appendPage();
+            continue;
+        }
         if (tab.fast) {
             for (const auto& [path,bytes]:batch.folderTotals)
                 folderSizes.remember(path,{bytes,GetTickCount64(),batch.includeHidden});
@@ -274,15 +319,15 @@ void Pane::consume() {
             }
             scan->storage.clear();
             scan->storage.push_back(std::move(batch.items));
-            media=std::move(batch.media);
-            limited=batch.limited;
-            order=std::move(batch.order);
+            takeResults(batch);
             loading=!batch.finished;
             if (order.empty()) SetWindowTextW(empty,batch.hint.c_str());
-            if (!tab.filters.empty() || !tab.selection.empty() || !tab.top.empty()) {
+            if (grouped() || !tab.selection.empty() || !tab.top.empty()) {
                 rebuild(true);
                 continue;
             }
+            groupRows.clear();
+            headings.clear();
             visible=order;
             rebuilding=false;
             ListView_SetItemCountEx(list,int(visible.size()),LVSICF_NOSCROLL);
@@ -296,9 +341,12 @@ void Pane::consume() {
         if (!batch.finished) {
             if (batch.items.empty()) continue;
             scan->storage.push_back(std::move(batch.items));
+            const bool prefiltered=tab.recursive && scan->criteria==tab;
             for (auto& item : scan->storage.back()) {
+                if (tab.recursive && order.size()>=tab.resultLimit) break;
                 order.push_back(&item);
-                if (tab.filters.empty() && (tab.filter.empty() || StrStrIW(item.name.c_str(), tab.filter.c_str()))) visible.push_back(&item);
+                if (prefiltered || (tab.filters.empty() && (tab.filter.empty() || StrStrIW(item.name.c_str(),tab.filter.c_str()))))
+                    visible.push_back(&item);
             }
             ListView_SetItemCountEx(list, static_cast<int>(visible.size()), LVSICF_NOINVALIDATEALL | LVSICF_NOSCROLL);
             if (!visible.empty()) ShowWindow(empty, SW_HIDE);
@@ -312,13 +360,19 @@ void Pane::consume() {
         SetWindowTextW(empty, failed ? summary.c_str() :
             (tab.recursive || !tab.filter.empty() ? tr(Text::NoMatch) : tr(Text::EmptyFolder)));
         if (ListView_GetSelectedCount(list) || ListView_GetTopIndex(list) > 0) remember();
-        if (batch.limited) {
+        if (!batch.items.empty()) {
+            // The worker has finished. Rows outside the reserved replacement buffer belong to our mutable storage.
+            for (auto& row:batch.order) {
+                if (batch.owns(row)) continue;
+                auto& slot=batch.items.emplace_back(std::move(*const_cast<Entry*>(row)));
+                if (!batch.media.empty()) batch.relocateColumn(row,&slot,batch.media);
+                row=&slot;
+            }
+            scan->storage.clear();
             scan->storage.push_back(std::move(batch.items));
         }
-        order = std::move(batch.order);
-        media=std::move(batch.media);
+        takeResults(batch);
         rebuild(true);
-        if (batch.limited) scan->storage.erase(scan->storage.begin(),scan->storage.end()-1);
     }
 }
 
@@ -989,9 +1043,11 @@ void Window::focus(int side) {
 }
 
 void Window::start(int side, bool rebuildIndex, std::shared_ptr<Scan> previousScan) {
+    if (!previousScan && networkRequest && networkRequest->side==side) networkRequest.reset();
     auto& p = panes[side];
     auto& t = p.current();
     KillTimer(hwnd,10+side);
+    KillTimer(hwnd,90+side);
     KillTimer(hwnd,40+side);
     KillTimer(hwnd,50+side);
     KillTimer(hwnd,56+side);
@@ -1057,7 +1113,7 @@ void Window::start(int side, bool rebuildIndex, std::shared_ptr<Scan> previousSc
     ListView_GetColumnOrderArray(p.list,columnCount,positions.data());
     if (positions!=t.positions) ListView_SetColumnOrderArray(p.list,columnCount,t.positions.data());
     InvalidateRect(ListView_GetHeader(p.list),nullptr,FALSE);
-    for (int i=0; i<9; ++i) {
+    for (int i=0; i<columnCount; ++i) {
         HDITEMW item{HDI_FORMAT};
         const auto header = ListView_GetHeader(p.list);
         Header_GetItem(header,i,&item);
@@ -1072,7 +1128,7 @@ void Window::start(int side, bool rebuildIndex, std::shared_ptr<Scan> previousSc
         queryIndex(side,rebuildIndex);
     }
     if (!t.fast) {
-        p.scan = std::make_shared<Scan>();
+        prepareScan(p);
         if (previousScan && !t.recursive && sizeMode!=SizeMode::Off) {
             std::lock_guard guard(previousScan->lock);
             if (previousScan->pendingWatch && !previousScan->overflow && previousScan->changes.empty()) {
@@ -1080,9 +1136,6 @@ void Window::start(int side, bool rebuildIndex, std::shared_ptr<Scan> previousSc
                 p.scan->opened=previousScan->opened;
             }
         }
-        p.scan->resultLimit=t.resultLimit;
-        p.scan->mediaFilter=t.sort>=7 || t.filters.contains(7) || t.filters.contains(8);
-        if (sizeMode!=SizeMode::Off) p.scan->sizeCache=data/L"FolderSize";
         std::thread(readDirectory,hwnd,side,p.scan,t.path,hidden,t.sort,t.descending,t.recursive,t.query,t.downloads).detach();
     }
     if (side==active) {
@@ -1092,6 +1145,30 @@ void Window::start(int side, bool rebuildIndex, std::shared_ptr<Scan> previousSc
     InvalidateRect(hwnd,nullptr,FALSE);
 }
 
+
+void Pane::updateSizeRows() {
+    auto& tab=current();
+    if (loading || !scan || tab.searching()) return;
+    const bool regroup=tab.filters.contains(3) || (grouped() && tab.group==4);
+    if (!regroup && tab.sort!=3) return;
+    vector<const Entry*> folders;
+    if (tab.sort==3) {
+        for (auto& batch:scan->storage) {
+            for (auto& entry:batch) {
+                if (!entry.directory()) continue;
+                entry.size=scan->folderBytes(entry);
+                folders.push_back(&entry);
+            }
+        }
+        sortRows(folders,3,tab.descending,scan->cancelled);
+        if (!regroup && std::equal(folders.begin(),folders.end(),order.begin())) return;
+    }
+    remember();
+    if (!firstVisible()) tab.top.clear();
+    std::copy(folders.begin(),folders.end(),order.begin());
+    rebuild(true);
+    InvalidateRect(GetParent(list),nullptr,FALSE);
+}
 
 void Window::scheduleSizes(int side,bool viewChanged) {
     auto& p=panes[side];
@@ -1110,7 +1187,10 @@ void Window::measureSizes(int side,SizeWork work) {
     if (checking && !p.scan->localSizes) return;
     if (work==SizeWork::Automatic && sizeMode==SizeMode::Manual) return;
     if (p.sizing && !p.sizing->ready && !p.sizing->cancelled) {
-        if (checking) return;
+        if (checking) {
+            if (p.current().filters.contains(3) && !p.scan->checkedSizeFilter) SetTimer(hwnd,58+side,250,nullptr);
+            return;
+        }
         if (!manual) {
             scheduleSizes(side,false);
             return;
@@ -1125,8 +1205,7 @@ void Window::measureSizes(int side,SizeWork work) {
     const auto reference=p.scan->sizeTime();
     const auto opened=p.scan->localSizes?p.scan->opened:0;
     if (checking && !folderSizes.hasTree) return;
-    const auto add=[&](int row) {
-        const auto& entry=*p.visible[row];
+    const auto add=[&](const Entry& entry,int row) {
         if (!entry.canMeasure()) return;
         const bool hot=hoverList==p.list && row==hoverRow;
         if (work==SizeWork::Automatic && sizeMode==SizeMode::Hover && !hot) return;
@@ -1138,12 +1217,19 @@ void Window::measureSizes(int side,SizeWork work) {
     };
     if (manual) {
         for (int i=ListView_GetNextItem(p.list,-1,LVNI_SELECTED);i>=0;i=ListView_GetNextItem(p.list,i,LVNI_SELECTED))
-            add(i);
+            add(*p.visible[i],i);
     }
-    if (!manual) {
+    const auto rule=p.current().filters.find(3);
+    const bool checkFiltered=checking && rule!=p.current().filters.end() && rule->second.option>4 && !p.scan->checkedSizeFilter;
+    if (checkFiltered) {
+        p.scan->checkedSizeFilter=true;
+        for (const auto entry:p.order)
+            if (entry->directory()) add(*entry,-1);
+    }
+    if (!manual && !checkFiltered) {
         const int first=ListView_GetTopIndex(p.list);
         const int end=std::min(int(p.visible.size()),first+ListView_GetCountPerPage(p.list)+1);
-        for (int i=first;i<end;++i) add(i);
+        for (int i=first;i<end;++i) add(*p.visible[i],i);
     }
     if (job->rows.empty()) return;
     p.lastSizeRow=0;
@@ -1180,6 +1266,7 @@ void Window::resetSizes(bool clear) {
         if (p.sizing) p.sizing->cancelled=true;
         KillTimer(hwnd,50+i);
         if (!p.current().searching() && !clear) refresh(i);
+        if (clear) p.updateSizeRows();
         InvalidateRect(p.list,nullptr,FALSE);
     }
 }
@@ -1192,20 +1279,31 @@ void Window::refreshTagSearch() {
     }
 }
 
+void Window::prepareScan(Pane& p) {
+    const auto& t=p.current();
+    p.scan=std::make_shared<Scan>();
+    auto& scan=*p.scan;
+    if (t.searching()) scan.criteria=t;
+    if (!t.searching() && !t.filters.empty()) scan.criteria.filters.insert(t.filters.lower_bound(9),t.filters.end());
+    scan.hidden=hidden;
+    scan.mediaFilter=t.sort==7 || t.sort==8 || t.filters.contains(7) || t.filters.contains(8);
+    scan.resultLimit=t.resultLimit;
+    if (t.recursive || (t.fast && t.resultLimit>searchPage))
+        scan.lookahead=std::min(t.resultLimit,8*searchPage);
+    scan.useSizeTotals=sizeMode!=SizeMode::Off;
+    if (scan.useSizeTotals && (!t.fast || t.scope==0)) scan.sizeCache=data/L"FolderSize";
+}
+
 void Window::queryIndex(int side,bool rebuild) {
     auto& p=panes[side];
-    auto& t=p.current();
-    p.scan=std::make_shared<Scan>();
-    p.scan->mediaFilter=t.sort>=7 || t.filters.contains(7) || t.filters.contains(8);
-    p.scan->resultLimit=t.resultLimit;
+    const auto& t=p.current();
+    prepareScan(p);
     if (StrStrIW(t.expression.c_str(),L"tag:")) {
         for (const auto& [path,records]:tags) {
             const auto mask=tagMask(path);
             if (mask) p.scan->tagged[lower(path.parent_path().native())][lower(path.filename().native())]=mask;
         }
     }
-    p.scan->createdFilter=t.sort==5 || t.filters.contains(5);
-    if (sizeMode!=SizeMode::Off && t.scope==0) p.scan->sizeCache=data/L"FolderSize";
     p.engine->submit(&p,hwnd,side,{p.scan,t.expression,t.sort,t.descending,hidden},rebuild);
 }
 
@@ -1291,6 +1389,7 @@ void Window::selectTab(int index) {
 
 void Window::toggleDual() {
     if (dual) {
+        if (networkRequest && networkRequest->side==1) networkRequest.reset();
         panes[1].remember();
         panes[1].stop();
         KillTimer(hwnd,11);
@@ -1371,7 +1470,7 @@ LRESULT Window::notify(NMHDR* header) {
     case LVN_COLUMNCLICK: {
         focus(side);
         const int columnIndex=reinterpret_cast<NMLISTVIEW*>(header)->iSubItem;
-        if (columnIndex>8) break;
+        if (columnIndex<0 || columnIndex>=columnCount) break;
         tab().descending=tab().sort==columnIndex && !tab().descending;
         tab().sort=columnIndex;
         saveView();
@@ -1457,6 +1556,18 @@ LRESULT Window::message(UINT msg, WPARAM w, LPARAM l) {
         start(int(w));
         return 0;
     case NetworkReady: networkReady(); return 0;
+    case PinsReady: {
+        std::unique_ptr<vector<Path>> folders(reinterpret_cast<vector<Path>*>(l));
+        if (!closing && !folders->empty()) {
+            loadSettings(true);
+            const auto before=pins.size();
+            for (auto& path:*folders)
+                if (pinAt(path)==pins.end()) pins.push_back(std::move(path));
+            if (before!=pins.size()) saveSettings(L"pins");
+        }
+        if (--shellWorkers==0 && closing) DestroyWindow(hwnd);
+        return 0;
+    }
     case CrumbsReady: {
         std::unique_ptr<CrumbResult> result(reinterpret_cast<CrumbResult*>(l));
         showCrumbs(*result);
@@ -1509,6 +1620,7 @@ LRESULT Window::message(UINT msg, WPARAM w, LPARAM l) {
         return TRUE;
     case WM_DESTROY:
         saveWindows(false);
+        sharing.reset();
         std::erase(liveWindows,this);
         if (!liveWindows.empty() && pendingVolumes) SetTimer(liveWindows.front()->hwnd,81,160,nullptr);
         closeShell();
@@ -1879,6 +1991,10 @@ LRESULT Window::message(UINT msg, WPARAM w, LPARAM l) {
             p.remember();
             p.current().filter=controlText(p.filter);
             p.current().top.clear();
+            if (p.current().recursive && (p.limited || p.loading || !p.scan->criteria.filter.empty())) {
+                p.current().resultLimit=searchPage;
+                SetTimer(hwnd,90+side,280,nullptr);
+            }
             if (!p.failed && !p.loading)
                 SetWindowTextW(p.empty,!p.current().filter.empty() || p.current().recursive ? tr(Text::NoMatch) : tr(Text::EmptyFolder));
             p.rebuild(true);
@@ -2030,6 +2146,22 @@ LRESULT Window::message(UINT msg, WPARAM w, LPARAM l) {
         tick();
         return 0;
     case WM_TIMER:
+        if (w==92 || w==93) {
+            KillTimer(hwnd,w);
+            auto& p=panes[w-92];
+            if (p.gridSide && !p.groupRows.empty() && p.gridColumns()!=p.groupColumns) {
+                p.remember();
+                p.rebuild(true);
+            }
+            return 0;
+        }
+        if (w==90 || w==91) {
+            KillTimer(hwnd,w);
+            const int side=int(w)-90;
+            if (tool==Tool::Browse && side<=int(dual) && panes[side].current().recursive)
+                start(side);
+            return 0;
+        }
         if (w==83) {
             KillTimer(hwnd,w);
             reviewTags();
@@ -2112,6 +2244,7 @@ LRESULT Window::message(UINT msg, WPARAM w, LPARAM l) {
             const int side=int(w)-56;
             auto& p=panes[side];
             p.nextExpiry=0;
+            p.updateSizeRows();
             InvalidateRect(p.list,nullptr,FALSE);
             if (sizeNetwork) scheduleSizes(side);
             return 0;
@@ -2135,6 +2268,7 @@ LRESULT Window::message(UINT msg, WPARAM w, LPARAM l) {
             if (!overflow)
                 for (const auto& path:changes) folderSizes.invalidate(path);
             if (p.sizing && !p.manualSize && !p.sizing->checked.load()) p.sizing->cancelled=true;
+            p.updateSizeRows();
             InvalidateRect(p.list,nullptr,FALSE);
             scheduleSizes(side,false);
             return 0;
@@ -2192,24 +2326,7 @@ LRESULT Window::message(UINT msg, WPARAM w, LPARAM l) {
                 KillTimer(hwnd,w);
                 p.sizing.reset();
                 if (ListView_GetSelectedCount(p.list)) p.countSelection(true);
-                if (p.current().sort==3 && !p.current().searching() && !p.loading && p.scan) {
-                    vector<const Entry*> folders;
-                    for (auto& batch:p.scan->storage) {
-                        for (auto& entry:batch) {
-                            if (!entry.directory()) continue;
-                            const auto total=folderSizes.get(entry.path(),hidden);
-                            entry.size=total.visibleIn(*p.scan,entry)?total.bytes:ULLONG_MAX;
-                            folders.push_back(&entry);
-                        }
-                    }
-                    sortRows(folders,3,p.current().descending,p.scan->cancelled);
-                    if (!std::equal(folders.begin(),folders.end(),p.order.begin())) {
-                        p.remember();
-                        if (ListView_GetTopIndex(p.list)==0) p.current().top.clear();
-                        std::copy(folders.begin(),folders.end(),p.order.begin());
-                        p.rebuild(true);
-                    }
-                }
+                p.updateSizeRows();
             }
             RECT column;
             if (ListView_GetSubItemRect(p.list,ListView_GetTopIndex(p.list),3,LVIR_BOUNDS,&column)) {

@@ -98,12 +98,43 @@ public:
     IFACEMETHODIMP ResumeTimer() override { return S_OK; }
 };
 
-static bool captureCreated(const Path& path,Change& change) {
+static bool captureCreated(const Path& path,Change& change,Transfer* task=nullptr) {
     BY_HANDLE_FILE_INFORMATION attributes;
     if (!identity(path,change.volume,change.id,&attributes)) return false;
     change.directory=(attributes.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY)!=0;
     change.before=path;
     change.written=attributes.ftLastWriteTime;
+    if (!change.directory || !task) return true;
+    if (attributes.dwFileAttributes&FILE_ATTRIBUTE_REPARSE_POINT) return false;
+    // Newly created directories start empty. Copies and restores need a snapshot of nested changes.
+    vector<Path> pending{path};
+    while (!pending.empty()) {
+        const auto folder=std::move(pending.back());
+        pending.pop_back();
+        WIN32_FIND_DATAW item;
+        const auto handle=FindFirstFileExW((folder/L"*").c_str(),FindExInfoBasic,&item,
+                                           FindExSearchNameMatch,nullptr,FIND_FIRST_EX_LARGE_FETCH);
+        if (handle==INVALID_HANDLE_VALUE) return false;
+        const auto close=[](HANDLE find){FindClose(find);};
+        const std::unique_ptr<void,decltype(close)> find(handle,close);
+        const auto parent=std::hash<Path>{}(folder);
+        do {
+            if (!task->proceed()) return false;
+            if (!wcscmp(item.cFileName,L".") || !wcscmp(item.cFileName,L"..")) continue;
+            const auto flags=item.dwFileAttributes;
+            if ((flags&FILE_ATTRIBUTE_DIRECTORY) && !(flags&FILE_ATTRIBUTE_REPARSE_POINT))
+                pending.push_back(folder/item.cFileName);
+            Bytes stamp=parent;
+            const auto add=[&](Bytes value){stamp=(stamp^value)*1099511628211ULL;};
+            add(std::hash<std::wstring_view>{}(item.cFileName));
+            add(flags);
+            add((Bytes(item.nFileSizeHigh)<<32)|item.nFileSizeLow);
+            add((Bytes(item.ftLastWriteTime.dwHighDateTime)<<32)|item.ftLastWriteTime.dwLowDateTime);
+            add((Bytes(item.ftCreationTime.dwHighDateTime)<<32)|item.ftCreationTime.dwLowDateTime);
+            change.contents+=stamp;
+        } while (FindNextFileW(handle,&item));
+        if (GetLastError()!=ERROR_NO_MORE_FILES) return false;
+    }
     return true;
 }
 
@@ -130,9 +161,12 @@ static HRESULT perform(HWND hwnd,const Job& job,Transfer& transfer,bool duplicat
         if (recycle && job.playback) {
             const auto& expected=job.expected[i];
             Change now;
-            if (!captureCreated(row.source,now) || now.volume!=expected.volume || now.id!=expected.id ||
+            if (!captureCreated(row.source,now,&transfer) || now.volume!=expected.volume || now.id!=expected.id ||
+                now.directory!=expected.directory || now.contents!=expected.contents ||
                 (!now.directory && CompareFileTime(&now.written,&expected.written)!=0)) {
+                if (transfer.cancelled) return COPYENGINE_E_USER_CANCELLED;
                 row.state=Text::SourceChanged;
+                if (expected.directory) row.detail=tr(Text::FolderChangedSkip);
                 continue;
             }
         }
@@ -443,7 +477,7 @@ void runTransfer(HWND hwnd,Job job,std::shared_ptr<Transfer> transfer) {
     if (job.action==CompressZip || job.action==Extract) {
         auto result=job.action==Extract?extractArchive(job,*transfer):compressZip(job,*transfer);
         Change created;
-        if (result.state==Text::Completed && captureCreated(result.actual,created))
+        if (result.state==Text::Completed && captureCreated(result.actual,created,transfer.get()))
             transfer->created.push_back(std::move(created));
         std::lock_guard guard(transfer->lock);
         transfer->results.push_back(std::move(result));
@@ -533,7 +567,7 @@ void runTransfer(HWND hwnd,Job job,std::shared_ptr<Transfer> transfer) {
         if (row.state==Text::Completed && (job.action==Restore || job.action==Shortcut || job.attachments ||
             (job.action==Copy && (duplicate || fresh.erase(lower(row.actual.native())))))) {
             Change created;
-            if (captureCreated(row.actual,created)) transfer->created.push_back(std::move(created));
+            if (captureCreated(row.actual,created,transfer.get())) transfer->created.push_back(std::move(created));
         }
         if (transfer->cancelled && row.state==Text::NotRun) row.state=Text::Cancelled;
         if (row.state!=Text::NotRun || SUCCEEDED(status) || status==COPYENGINE_E_USER_CANCELLED) continue;
@@ -545,7 +579,13 @@ void runTransfer(HWND hwnd,Job job,std::shared_ptr<Transfer> transfer) {
     PostMessageW(hwnd,TransferReady,0,0);
 }
 
+bool Window::historyBusy() {
+    return std::ranges::any_of(liveWindows,[](const Window* window){return !window->jobs.empty();});
+}
+
 void Window::recordEdit(FileEdit edit) {
+    ++editRevision;
+    edit.origin=hwnd;
     redo.clear();
     if (edit.changes.empty()) {
         if (!undo.empty()) undo.back().gap=true;
@@ -564,19 +604,23 @@ void Window::recordCreated(const Path& path) {
 void Window::replay(Command direction) {
     auto& source=direction==Undo?undo:redo;
     auto& target=direction==Undo?redo:undo;
-    if (transfer || source.empty()) return;
+    if (historyBusy() || source.empty()) return;
+    const auto revision=editRevision;
     auto& edit=source.back();
     const bool renameOrMove=edit.action==Rename || edit.action==Cut;
-    if (edit.blocked || edit.gap) {
+    if (edit.blocked || edit.gap || edit.origin!=hwnd) {
         const auto& first=edit.changes.front();
         const auto& path=renameOrMove && direction==Undo?first.after:first.before;
         const auto action=renameOrMove?(edit.action==Cut?Text::Move:Text::Rename):
                 (edit.action==Recycle?Text::Recycle:Text::RestoreItems);
-        const auto prompt=wstring(tr(edit.blocked?Text::SkipFailedEdit:Text::NoUndoItem))+
+        const auto question=edit.gap?Text::NoUndoItem:Text::OtherWindowEdit;
+        const auto prompt=wstring(tr(edit.blocked?Text::SkipFailedEdit:question))+
             L"\n\n"+tr(action)+L" ("+to_wstring(edit.changes.size())+L")\n"+path.native();
         const auto choice=MessageBoxW(hwnd,prompt.c_str(),tr(direction==Undo?Text::Undo:Text::Redo),
             MB_ICONQUESTION|(edit.blocked?MB_YESNOCANCEL|MB_DEFBUTTON3:MB_YESNO|MB_DEFBUTTON2));
+        if (revision!=editRevision || historyBusy()) return;
         if (edit.blocked && choice==IDYES) {
+            ++editRevision;
             source.pop_back();
             return;
         }
@@ -586,11 +630,13 @@ void Window::replay(Command direction) {
     }
     if (renameOrMove) {
         if (!applyNames(hwnd,edit.changes,direction==Undo)) {
-            edit.blocked=true;
+            if (revision==editRevision) edit.blocked=true;
             return;
         }
         updateTagPaths(edit.changes,direction==Undo);
         if (target.size()>=32) target.pop_front();
+        ++editRevision;
+        edit.origin=hwnd;
         target.push_back(std::move(edit));
         source.pop_back();
         for (int i=0;i<=int(dual);++i) refresh(i);
@@ -610,10 +656,12 @@ void Window::replay(Command direction) {
         if (MessageBoxW(hwnd,(question+L"\n"+job.sources.front().native()).c_str(),title,
                         MB_YESNO|MB_DEFBUTTON2|MB_ICONQUESTION)!=IDYES) return;
     }
-    if (conflicts(job,this)) return showError(hwnd,tr(Text::PathBusy));
+    if (revision!=editRevision || historyBusy()) return;
+    job.revision=++editRevision;
     job.expected=std::move(edit.changes);
     job.savedTags=std::move(edit.tags);
     source.pop_back();
+    job.undoDepth=undo.size();
     queue(std::move(job));
 }
 
@@ -812,14 +860,17 @@ void Window::finishJob() {
             }
             if (inverse.changes.size()!=size_t(completed)) inverse.changes.clear();
             if (!job.playback) recordEdit(std::move(inverse));
+            inverse.origin=hwnd;
             if (job.playback && inverse.changes.empty()) {
                 auto& stack=job.playback==Undo?redo:undo;
                 if (!stack.empty()) stack.back().gap=true;
             }
-            if (job.playback && !inverse.changes.empty()) {
-                auto& stack=job.playback==Undo?redo:undo;
-                if (stack.size()>=32) stack.pop_front();
-                stack.push_back(std::move(inverse));
+            if (job.playback==Redo && !inverse.changes.empty()) {
+                if (undo.size()<32) undo.insert(undo.begin()+job.undoDepth,std::move(inverse));
+            }
+            if (job.playback==Undo && job.revision==editRevision && !inverse.changes.empty()) {
+                if (redo.size()>=32) redo.pop_front();
+                redo.push_back(std::move(inverse));
             }
         }
         if (job.playback && size_t(completed)!=job.sources.size()) {
@@ -828,11 +879,14 @@ void Window::finishJob() {
                 const auto state=transfer->results[i].state;
                 if (state==Text::Completed) continue;
                 remaining.changes.push_back(std::move(job.expected[i]));
-                if (state==Text::Failed || state==Text::NameTaken || state==Text::SourceChanged)
+                if (state==Text::Failed || state==Text::NameTaken || state==Text::SourceChanged || state==Text::RecycleFailed)
                     remaining.blocked=true;
             }
+            remaining.origin=hwnd;
             auto& stack=job.playback==Undo?undo:redo;
-            stack.push_back(std::move(remaining));
+            if (job.revision==editRevision) stack.push_back(std::move(remaining));
+            if (job.revision!=editRevision && job.playback==Undo && stack.size()<32)
+                stack.insert(stack.begin()+job.undoDepth,std::move(remaining));
         }
         if (job.clipboardSequence && completed && GetClipboardSequenceNumber()==job.clipboardSequence) {
             pendingClipboard=job.clipboardSequence;

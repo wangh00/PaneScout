@@ -8,11 +8,13 @@ using namespace winrt::Windows::Data::Json;
 
 namespace {
 void readView(const JsonObject& obj,FolderView& view) {
-    view.sort=std::clamp(int(obj.GetNamedNumber(L"sort")),0,8);
+    view.sort=std::clamp(int(obj.GetNamedNumber(L"sort")),0,columnCount-1);
     view.descending=obj.GetNamedBoolean(L"descending");
     view.grid=std::clamp(int(obj.GetNamedNumber(L"grid",0)),0,7);
     const int previous=obj.GetNamedBoolean(L"groupDates",view.group==2)?2:0;
-    view.group=std::clamp(int(obj.GetNamedNumber(L"group",previous)),0,4);
+    view.group=std::clamp(int(obj.GetNamedNumber(L"group",previous)),0,5);
+    for (const auto& key:obj.GetNamedArray(L"collapsed",JsonArray()))
+        view.collapsed.emplace(key.GetString().c_str());
     view.columns=std::clamp(int(obj.GetNamedNumber(L"columns",7)),0,2*pathColumnBit-1);
     const auto positions=obj.GetNamedArray(L"positions",nullptr);
     if (positions && positions.Size()<=view.positions.size()) {
@@ -31,6 +33,11 @@ JsonObject writeView(const FolderView& view) {
     value.SetNamedValue(L"grid",JsonValue::CreateNumberValue(view.grid));
     value.SetNamedValue(L"columns",JsonValue::CreateNumberValue(view.columns));
     value.SetNamedValue(L"group",JsonValue::CreateNumberValue(view.group));
+    if (!view.collapsed.empty()) {
+        JsonArray collapsed;
+        for (const auto& key:view.collapsed) collapsed.Append(JsonValue::CreateStringValue(key));
+        value.SetNamedValue(L"collapsed",collapsed);
+    }
     if (!std::ranges::is_sorted(view.positions)) {
         JsonArray positions;
         for (int column:view.positions) positions.Append(JsonValue::CreateNumberValue(column));
@@ -72,10 +79,15 @@ Workspace readSpace(const JsonObject& object) {
                 saved.query={query.GetStringAt(0).c_str(),query.GetStringAt(1).c_str(),
                     Bytes(query.GetNumberAt(2)),Bytes(query.GetNumberAt(3)),unsigned(query.GetNumberAt(4))};
             }
+            if (saved.searching()) {
+                const auto limit=t.GetNamedNumber(L"resultLimit",searchPage);
+                if (limit>=searchPage && limit<=INT_MAX) saved.resultLimit=size_t(limit);
+            }
             for (const auto& value:t.GetNamedArray(L"filters",JsonArray())) {
                 const auto filter=value.GetArray();
                 const int column=int(filter.GetNumberAt(0)),option=int(filter.GetNumberAt(1));
-                if (column<0 || column>8 || option<3 || ((column==1 || column==5) && option>6)) continue;
+                constexpr int lastOption[]{5,6,INT_MAX,9,3,6,11,8,8,8,5,5,5,5,5,10,5,9,12};
+                if (column<0 || column>=columnCount || option<3 || option>lastOption[column]) continue;
                 saved.filters[column]={option,filter.GetStringAt(2).c_str()};
             }
             saved.top=t.GetNamedString(L"top",L"").c_str();
@@ -84,8 +96,6 @@ Workspace readSpace(const JsonObject& object) {
             const DWORD serial=DWORD(t.GetNamedNumber(L"volume",0));
             if (serial) saved.offline=std::make_shared<OfflineDrive>(Path(t.GetNamedString(L"root").c_str()),serial);
             saved.viewLoaded=true;
-            saved.normalSort=std::clamp(int(t.GetNamedNumber(L"normalSort",0)),0,8);
-            saved.normalDescending=t.GetNamedBoolean(L"normalDescending",false);
             space.tabs[i].push_back(std::move(saved));
         }
         if (space.tabs[i].empty()) throw winrt::hresult_invalid_argument();
@@ -121,6 +131,8 @@ JsonObject writeSpace(const Workspace& space) {
                 query.Append(JsonValue::CreateNumberValue(tab.query.days));
                 t.SetNamedValue(L"query",query);
             }
+            if (tab.searching() && tab.resultLimit>searchPage)
+                t.SetNamedValue(L"resultLimit",JsonValue::CreateNumberValue(double(tab.resultLimit)));
             if (!tab.filters.empty()) {
                 JsonArray filters;
                 for (const auto& [column,rule]:tab.filters) {
@@ -141,10 +153,6 @@ JsonObject writeSpace(const Workspace& space) {
             if (tab.offline) {
                 t.SetNamedValue(L"volume",JsonValue::CreateNumberValue(tab.offline->serial));
                 t.SetNamedValue(L"root",JsonValue::CreateStringValue(tab.offline->root.c_str()));
-            }
-            if (tab.downloads) {
-                t.SetNamedValue(L"normalSort",JsonValue::CreateNumberValue(tab.normalSort));
-                t.SetNamedValue(L"normalDescending",JsonValue::CreateBooleanValue(tab.normalDescending));
             }
             tabs.Append(t);
         }

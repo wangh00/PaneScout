@@ -2,6 +2,7 @@
 #include <regex>
 #include <chrono>
 #include <cmath>
+#include <bit>
 
 namespace {
 struct Characters {
@@ -241,8 +242,8 @@ struct Expression {
 
     bool matches(std::wstring_view name,const Characters& table) const {
         if (!extensions.empty()) {
-            const auto dot=name.rfind(L'.');
-            if (dot==name.npos) return false;
+            const auto dot=extensions.size()==1?name.size()-extensions.front().size()-1:name.rfind(L'.');
+            if (dot>=name.size() || name[dot]!=L'.') return false;
             const auto ext=name.substr(dot+1);
             const auto same=[&](const wstring& suffix) {
                 if (suffix.size()!=ext.size()) return false;
@@ -254,6 +255,10 @@ struct Expression {
         }
         for (const auto& term:terms) {
             const auto& word=term.word;
+            if (name.starts_with(word)) {
+                if (term.exclude) return false;
+                continue;
+            }
             bool found=false;
             const auto firstLetter=word.front(),lastLetter=word.back();
             const bool firstInitial=term.initials && firstLetter>=L'a' && firstLetter<=L'z';
@@ -289,8 +294,60 @@ void FolderIndex::add(std::wstring_view name,DWORD attributes,Bytes size,FILETIM
     names.insert(names.end(),name.begin(),name.end());
 }
 
+static wstring searchTime(std::chrono::steady_clock::time_point started) {
+    const std::chrono::duration<double,std::milli> elapsed=std::chrono::steady_clock::now()-started;
+    wchar_t timing[48];
+    swprintf_s(timing,L"%.2f ms",elapsed.count());
+    return timing;
+}
+
+Batch IndexMatches::page(const SearchRequest& request,const std::atomic_bool& stopping) const {
+    const auto started=std::chrono::steady_clock::now();
+    Batch result;
+    const auto& scan=*request.scan;
+    const auto limit=scan.resultLimit+scan.lookahead;
+    result.items.reserve(limit);
+    SearchPage ranking{result,scan,request.column,request.descending,false};
+    Entry candidate;
+    size_t position=0;
+    for (const auto& group:groups) {
+        const auto& folder=*group.folder;
+        const auto parent=std::make_shared<const Path>(folder.path);
+        const auto first=position;
+        for (;position<group.end;++position) {
+            if ((position&31)==0 && (stopping || scan.stopSearch)) return {};
+            for (auto bits=positions[position];bits;bits&=bits-1) {
+                const auto& item=folder.items[(position-first)*32+std::countr_zero(bits)];
+                const auto name=folder.name(item);
+                if (result.items.size()<limit) {
+                    result.items.emplace_back(wstring(name),parent,item.modified,item.size,item.attributes);
+                    continue;
+                }
+                if (result.limited && request.column==3 && !(item.attributes&FILE_ATTRIBUTE_DIRECTORY)) {
+                    const auto worst=result.order.front();
+                    if (worst->directory() || (request.descending?item.size<worst->size:item.size>worst->size)) {
+                        ranking.noteType(name);
+                        continue;
+                    }
+                }
+                candidate.name=name;
+                if (candidate.folder!=parent) candidate.folder=parent;
+                candidate.modified=item.modified;
+                candidate.size=item.size;
+                candidate.attributes=item.attributes;
+                ranking.consider(candidate);
+            }
+        }
+    }
+    if (!ranking.finish()) return {};
+    result.finished=true;
+    result.status=searchTime(started);
+    return result;
+}
+
 Batch findNames(const vector<Catalog>& indexes,const SearchRequest& request,const std::atomic_bool& stopping,
                 const FastSearch::Client* initial) {
+    request.scan->matches.reset();
     Batch result;
     result.finished=true;
     if (request.text.find_first_not_of(L" \t")==wstring::npos) {
@@ -305,12 +362,17 @@ Batch findNames(const vector<Catalog>& indexes,const SearchRequest& request,cons
             result.hint=query.error;
             return result;
         }
-        SearchPage page{result,*request.scan,request.column,request.descending};
-        const bool readCreated=request.column==5 || request.scan->createdFilter;
+        const bool readCreated=request.column==5 || request.scan->criteria.filters.contains(5);
+        const bool materialize=readCreated || request.column>=7 || request.scan->mediaFilter ||
+            std::ranges::any_of(indexes,[](const Catalog& index){return index.mft;});
+        SearchPage page{result,*request.scan,request.column,request.descending,materialize};
+        IndexMatches matches;
         const bool checkDate=query.since.dwHighDateTime || query.since.dwLowDateTime;
         const auto excluded=~request.hidden;
         const auto mask=query.mask;
-        const auto limit=request.scan->resultLimit;
+        const auto limit=request.scan->resultLimit+request.scan->lookahead;
+        const auto& criteria=request.scan->criteria;
+        const bool filtered=!criteria.filters.empty() || !criteria.filter.empty();
         Entry candidate;
         for (const auto& index:indexes) {
             if (!query.drive.empty() && lower(index.root.root_name().wstring())!=query.drive) continue;
@@ -321,15 +383,19 @@ Batch findNames(const vector<Catalog>& indexes,const SearchRequest& request,cons
                 const auto colors=query.colors?tagged.find(lower(folder.path.native())):tagged.end();
                 if (query.colors && colors==tagged.end()) continue;
                 std::shared_ptr<const Path> parent;
+                uint32_t* bits=nullptr;
                 constexpr size_t chunk=1024;
                 for (size_t start=0;start<folder.items.size();start+=chunk) {
                     if (stopping || request.scan->stopSearch) return {};
                     const auto end=folder.items.data()+std::min(start+chunk,folder.items.size());
                     auto next=folder.items.data()+start;
                     while (next!=end) {
-                        while (end-next>=4 && (next[0].mask&mask)!=mask && (next[1].mask&mask)!=mask &&
-                               (next[2].mask&mask)!=mask && (next[3].mask&mask)!=mask) next+=4;
-                        while (next!=end && (next->mask&mask)!=mask) ++next;
+                        if ((next->mask&mask)!=mask) {
+                            ++next;
+                            while (end-next>=4 && (next[0].mask&mask)!=mask && (next[1].mask&mask)!=mask &&
+                                   (next[2].mask&mask)!=mask && (next[3].mask&mask)!=mask) next+=4;
+                            while (next!=end && (next->mask&mask)!=mask) ++next;
+                        }
                         if (next==end) break;
                         const auto& item=*next++;
                         if (visibilityOf(item.attributes)&excluded) continue;
@@ -355,44 +421,62 @@ Batch findNames(const vector<Catalog>& indexes,const SearchRequest& request,cons
                         }
                         if (size<query.minimum || size>query.maximum || (checkDate && (CompareFileTime(&modified,&query.since)<0 ||
                             CompareFileTime(&modified,&query.until)>=0))) continue;
-                        if (!parent) parent=std::make_shared<const Path>(folder.path);
-                        if (result.items.size()<limit) {
+                        if (!parent) {
+                            parent=std::make_shared<const Path>(folder.path);
+                            if (!materialize) {
+                                const auto first=matches.positions.size();
+                                matches.positions.resize(first+(folder.items.size()+31)/32);
+                                matches.groups.push_back({&folder,matches.positions.size()});
+                                bits=matches.positions.data()+first;
+                            }
+                        }
+                        const auto offset=size_t(&item-folder.items.data());
+                        if (bits && !filtered) bits[offset/32]|=1u<<(offset%32);
+                        if (!filtered && result.items.size()<limit) {
+                            if (result.items.size()==256) result.items.reserve(std::min(limit,searchPage));
                             result.items.emplace_back(wstring(name),parent,modified,size,attributes,created);
                             continue;
                         }
-                        if (request.column>=7 && request.scan->stopSearch) return {};
-                        if (!result.limited && initial && limit==searchPage && !request.scan->mediaFilter) {
-                            Batch preview;
-                            preview.items.assign(result.items.begin(),result.items.begin()+256);
-                            for (const auto& row:preview.items) preview.order.push_back(&row);
-                            if (!sortBatch(preview,*request.scan,request.column,request.descending) ||
-                                !request.scan->send(initial->window,initial->side,std::move(preview))) return {};
+                        if (!filtered && result.limited && request.column==3 && !directory && !result.remainder) {
+                            const auto worst=result.order.front();
+                            if (worst->directory() || (request.descending?size<worst->size:size>worst->size)) {
+                                page.noteType(name);
+                                continue;
+                            }
                         }
                         candidate.name=name;
-                        candidate.folder=parent;
+                        if (candidate.folder!=parent) candidate.folder=parent;
                         candidate.modified=modified;
                         candidate.size=size;
                         candidate.attributes=attributes;
                         candidate.created=created;
+                        if (filtered && !page.accepts(candidate)) continue;
+                        if (bits && filtered) bits[offset/32]|=1u<<(offset%32);
+                        if (result.items.size()<limit) {
+                            result.items.push_back(std::move(candidate));
+                            continue;
+                        }
+                        if (request.column>=7 && request.scan->stopSearch) return {};
+                        if (!result.limited && initial && limit==searchPage && request.column<7 && !request.scan->mediaFilter) {
+                            Batch preview;
+                            preview.items.assign(result.items.begin(),result.items.begin()+256);
+                            for (const auto& row:preview.items) preview.order.push_back(&row);
+                            if (!sortRows(preview.order,request.column,request.descending,request.scan->cancelled) ||
+                                !request.scan->send(initial->window,initial->side,std::move(preview))) return {};
+                        }
                         page.consider(candidate);
                     }
                 }
             }
         }
+        if (!page.finish()) return {};
+        if (result.limited && !materialize) request.scan->matches=std::make_shared<IndexMatches>(std::move(matches));
     } catch (const std::regex_error&) {
         result.items.clear();
         result.hint=tr(Text::InvalidRegex);
         return result;
     }
-    if (!result.limited) {
-        result.order.reserve(result.items.size());
-        for (const auto& item:result.items) result.order.push_back(&item);
-    }
-    if (!sortBatch(result,*request.scan,request.column,request.descending)) return {};
-    const std::chrono::duration<double,std::milli> elapsed=std::chrono::steady_clock::now()-started;
-    wchar_t timing[48];
-    swprintf_s(timing,L"%.2f ms",elapsed.count());
-    result.status=timing;
+    result.status=searchTime(started);
     if (result.items.empty()) result.hint=tr(Text::NoMatch);
     return result;
 }

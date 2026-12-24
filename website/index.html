@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title data-en="Wclar — A lightweight dual-pane file manager for Windows">Wclar — 轻量双栏 Windows 文件管理器</title>
-  <meta name="description" content="Wclar 是一款轻量便携的 Windows 双栏文件管理器，支持自定义快速访问、按路径和标签搜索、跨窗口移动标签页、按需更新文件夹大小、多窗口共享搜索索引、组合筛选、七色标签、文件缩略图、PDF 预览、右键压缩、空间分析和程序内更新。A portable Windows file manager with dual panes, customizable Quick access, path and tag search, cached folder sizes, session restore, shared search indexes across windows, column filters, tags, thumbnails, PDF previews, archive shortcuts, disk usage analysis and in-app updates.">
+  <meta name="description" content="Wclar 是轻量便携的 Windows 双栏文件管理器。按属性筛选文件，按所在目录分组查看搜索结果，浏览压缩包并按需解压，还能跨窗口撤销操作。Wclar is a portable dual-pane file manager for Windows. Filter by file properties, group results by folder, browse archives and undo changes across windows.">
   <link rel="icon" href="Wclar.ico">
   <link rel="stylesheet" href="style.css">
   <script src="site.js" defer></script>
@@ -79,7 +79,7 @@
         <div class="descriptions" aria-live="polite">
           <p data-en="Drag tabs between panes or windows. Press Ctrl+Shift+C to copy selected files to the other pane.">把标签页拖到另一栏或另一个窗口。按 Ctrl+Shift+C 把选中的文件复制到对侧。</p>
           <p hidden data-en="Click a color to see tagged items from different folders. Select several and right-click to copy, move or rename them together.">点击侧栏颜色，集中查看不同目录里的文件和文件夹。多选后右键即可批量复制、移动或改名。</p>
-          <p hidden data-en="Press Ctrl+K and type ext:pdf tag:blue to find PDFs with a blue tag. Add dm:week to narrow the results to this week.">按 Ctrl+K，输入 ext:pdf tag:blue 找到带蓝色标签的 PDF。加上 dm:week，只看本周修改的文件。</p>
+          <p hidden data-en="Press Ctrl+K and type ext:pdf tag:blue to find PDFs with a blue tag. Group by Location to see which folders they came from.">按 Ctrl+K，输入 ext:pdf tag:blue 找到带蓝色标签的 PDF。按「所在目录」分组，就能看出它们分别存在哪些文件夹里。</p>
           <p hidden data-en="See the largest files by type. Two windows analyzing the same folder share one scan.">按类型找出最占空间的文件。两个窗口同时分析同一目录，只需扫描一次。</p>
           <p hidden data-en="Press Space to view images and text, flip through PDFs or play supported audio and video.">按空格预览图片和文本、翻阅 PDF，或播放系统支持的音视频。</p>
           <p hidden data-en="Click Quick access to customize the sidebar, or drag a folder onto the heading to pin it.">点击「快速访问」自定义侧栏，也可以把文件夹拖到标题上直接固定。</p>
@@ -99,8 +99,9 @@
     </section>
     <section class="archives content">
       <div>
-        <h2 data-en="Right-click to compress.">右键就能打包</h2>
+        <h2 data-en="Pack a folder or extract one file.">打包整个目录，解压单个文件</h2>
         <p data-en="Select files or folders and choose Compress to ZIP. If Wclar detects WinRAR, 7-Zip or Bandizip, use its submenu to create an archive in one click or adjust the settings first.">选中文件或文件夹，右键选择「压缩为 ZIP」。如果检测到 WinRAR、7-Zip 或 Bandizip，还能在对应的子菜单里直接打包，或先调整压缩选项。</p>
+        <p data-en="Double-click a supported archive to browse its folders. Select just the files you need from a ZIP, 7z, RAR, CAB or TAR archive.">双击压缩包即可浏览内部目录。在系统支持的 ZIP、7z、RAR、CAB 或 TAR 等压缩包里，只需选中要解压的文件。</p>
       </div>
       <div>
         <img class="archive-zh" src="archive-zh.png" width="874" height="267" loading="lazy" alt="右键菜单中的「压缩为 ZIP」和 WinRAR 子菜单，可直接生成 Studio.rar 或 Studio.zip">
@@ -122,7 +123,7 @@
         <details>
           <summary data-en="How do I search by date, path or tag?">怎么按日期、路径或标签搜索？</summary>
           <p data-en="Press Ctrl+K and try path:&quot;Project A&quot; tag:blue. Add dm:month or a date range such as dm:2026-01-01..2026-01-31. Both dates are included.">按 Ctrl+K，输入 path:&quot;Project A&quot; tag:蓝色，查找所在路径含 Project A 的蓝色标签项目。加上 dm:month 限定本月，或用 dm:2026-01-01..2026-01-31 指定日期范围，包含首尾两天。</p>
-          <p data-en="For large searches, Wclar shows the first 10,000 items in the selected sort order across all matches. Click Load more for another 10,000.">搜索完成后，Wclar 按当前排序显示全部匹配项中的前 10,000 项。点击底部「加载更多」可再显示 10,000 项。</p>
+          <p data-en="Column filters apply to all matches, even when only the first 10,000 are visible. Load more shows another 10,000 and reuses cached results when available. Save your workspace to keep your place.">即使只显示前 10,000 项，列筛选也会查找全部匹配项。点击「加载更多」每次再显示 10,000 项，程序会尽量复用已有结果。保存工作区可保留加载进度。</p>
         </details>
         <details>
           <summary data-en="Will Wclar scan the same folders again?">再次打开目录，还要重新计算大小吗？</summary>
@@ -151,16 +152,21 @@
         <details>
           <summary data-en="How do I switch views, group and filter files?">怎么切换视图、分组和筛选文件？</summary>
           <p data-en="Press Ctrl+Shift+1–4 for four icon sizes or Ctrl+Shift+5–9 for list, details, tiles, content and compact details. Choose View → Folder template to show photo dimensions or music duration.">按 Ctrl+Shift+1–4 切换四档图标，按 Ctrl+Shift+5–9 切换列表、详细信息、平铺、内容和紧凑详细信息。在「视图 → 文件夹模板」中选择图片或音乐，即可显示尺寸或时长。</p>
-          <p data-en="In Details, open View → Group by to group by name, date modified, type or size. Choose None to turn off date groups in Downloads.">在详细信息视图中，右键打开「视图 → 分组方式」，按名称、修改日期、类型或大小分组。选择「不分组」可关闭下载目录的日期分组。</p>
-          <p data-en="Use the column arrows to combine filters. For example, choose .mp4 under Type and 1 GB or more under Size. Add Dimensions and Duration under View → Columns, or press Alt+Shift+P for details.">点击列头下拉箭头组合筛选。例如在「类型」选择 .mp4，在「大小」选择 ≥ 1 GB，就能找出大视频。通过「视图 → 显示列」添加尺寸和时长，或按 Alt+Shift+P 查看详细信息。</p>
+          <p data-en="In Details or an icon view, open View → Group by and choose name, date modified, type or size. In search results, choose Location to group by parent folder. Click a heading to collapse or expand a group. Choose None to turn grouping off.">在详细信息或图标视图中，右键打开「视图 → 分组方式」，按名称、修改日期、类型或大小分组。搜索结果还可按「所在目录」分组。点击组标题即可折叠或展开，选择「不分组」可关闭分组。</p>
+          <p data-en="In Details, open View → Columns to add Date taken, Rating or Sync status. Click the column arrows to combine filters. For example, narrow down a photo collection by date taken and star rating.">在详细信息视图中，通过「视图 → 显示列」添加拍摄日期、分级或同步状态等列。点击列头下拉箭头组合筛选，例如按拍摄日期和星级挑选照片。</p>
+        </details>
+        <details>
+          <summary data-en="How do I edit file properties or share files?">怎么编辑文件属性或共享文件？</summary>
+          <p data-en="Right-click one file and choose Edit properties to change its title, authors or rating. Windows determines which fields you can write. Press Alt+Shift+P to open the details pane.">右键单个文件，选择「编辑属性」修改标题、作者或分级。可以写入的字段取决于 Windows 对该格式的支持。按 Alt+Shift+P 可打开详细信息窗格。</p>
+          <p data-en="Select one or more files, right-click and choose Share to open the Windows share panel.">选中一个或多个文件，右键选择「共享」，即可打开 Windows 共享面板。</p>
         </details>
         <details>
           <summary data-en="How do I open a folder without leaving my search?">怎么打开文件夹又保留搜索结果？</summary>
           <p data-en="Middle-click a folder to open it in a new tab. Drag tabs to reorder them or pull one out into a separate window. If you opened the folder in the current tab, use the Back button, a mouse side button or Alt + Left to restore your search.">用鼠标中键点击文件夹，在新标签页打开。拖动标签页可以排序，拖出窗口可以分开浏览。如果已在当前标签页进入文件夹，点击后退、按鼠标后退侧键或 Alt + 左方向键就能回到原来的搜索结果。</p>
         </details>
         <details>
-          <summary data-en="Can I extract just one file from a ZIP?">怎么只解压 ZIP 里的一个文件？</summary>
-          <p data-en="Open the ZIP in Wclar, select the files you need and choose Extract selection. Pick a destination folder. Windows handles the extraction.">在 Wclar 中打开 ZIP，选中需要的文件，点击「解压所选项目」，再选择目标文件夹。解压由 Windows 完成。</p>
+          <summary data-en="Can I extract just one file from an archive?">怎么只解压压缩包里的一个文件？</summary>
+          <p data-en="Open the archive, browse to the file or folder you want, then choose Extract selection and pick a destination. Supported formats depend on Windows and the archive.">打开压缩包，进入相应目录，选中需要的文件或文件夹，点击「解压所选项目」并选择目标位置。支持的格式取决于 Windows 系统组件和压缩包本身。</p>
         </details>
         <details>
           <summary data-en="How do I open the Windows context menu?">怎么打开 Windows 原生右键菜单？</summary>
@@ -172,7 +178,8 @@
         </details>
         <details>
           <summary data-en="What can I undo?">哪些操作可以撤销？</summary>
-          <p data-en="Press Ctrl+Z to undo and Ctrl+Y to redo. Each window remembers up to 32 reversible actions. If an overwrite or merge cannot be undone, Wclar asks before going back further. You can retry unfinished items after a partial undo.">按 Ctrl+Z 撤销，Ctrl+Y 重做。每个窗口保留最多 32 步可恢复操作。遇到无法撤销的覆盖或合并时，Wclar 会先询问是否撤销更早的操作。批量撤销时可以单独重试未完成的项目。</p>
+          <p data-en="Press Ctrl+Z to undo and Ctrl+Y to redo. Windows in the same process share up to 32 actions. Wclar shows the path and asks for confirmation before undoing or redoing an action from another window.">按 Ctrl+Z 撤销，Ctrl+Y 重做。同一进程的窗口共享最近 32 步操作。撤销或重做其他窗口的操作前，Wclar 会显示路径，请你确认。</p>
+          <p data-en="If you add a file to a copied folder, undo skips that folder to protect the new file. You can retry unfinished items after a partial undo.">如果复制文件夹后又往里面添加了文件，撤销时会跳过这个文件夹，保留新增的文件。批量撤销也可以单独重试未完成的项目。</p>
         </details>
         <details>
           <summary data-en="Can I give one file several colors?">一个文件能打多个颜色标签吗？</summary>

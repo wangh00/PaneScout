@@ -1,5 +1,33 @@
 # Changelog
 
+## v1.0.2
+
+**[Download / 下载 Wclar.exe · Windows x64](https://github.com/wangh00/Wclar/releases/download/v1.0.2/Wclar.exe)** · [Website / 官网](https://wclar.whyyzs.de/)
+
+### English
+
+- **Filter all search results.** Column filters now include matches beyond the first 10,000. Load more reuses previous matches when possible, and saved workspaces remember how many results you opened.
+- **Group files and search results.** Group by name, date modified, type or size in Details and icon views. In search results, choose Location to see files by parent folder. Click a heading to collapse or expand a group.
+- **Find files by their properties.** Sort and filter by ten more properties, including date taken, artist, authors, rating, size on disk and sync status. Size filters and groups use measured folder sizes when available.
+- **Edit and share files.** Right-click a file to edit its title, authors or rating where Windows supports writing these fields. Choose Share to open the Windows share panel. Closing the window while the panel opens now waits for the request to return.
+- **Extract only what you need.** Browse folders inside ZIP, 7z, RAR, CAB and TAR archives and extract selected items. Format support depends on Windows and the archive.
+- **Undo across windows.** Windows in the same process share up to 32 actions. Wclar asks you to confirm the path before undoing or redoing an action from another window. Undoing a folder copy skips folders that have changed, protecting files added later.
+- **Keep tabs in place.** Fixed duplicate tabs when reopening the second pane, delayed network replies opening in the wrong tab and closed tabs failing to reconnect after a USB drive returns.
+
+New users only need `Wclar.exe`. The identical `PaneScout.exe` keeps automatic updates working for older installations.
+
+### 中文说明
+
+- **筛选全部搜索结果**。列筛选现在也能找到第 10,000 项之后的文件。「加载更多」会尽量复用已有结果，恢复工作区时也会保留已加载的结果数量。
+- **给文件和搜索结果分组**。详细信息和图标视图都能按名称、修改日期、类型或大小分组。搜索结果还可按「所在目录」分组，点击组标题即可折叠或展开。
+- **按文件属性查找**。新增拍摄日期、艺术家、作者、分级、占用空间、同步状态等 10 项属性的排序和筛选。按大小筛选和分组时，会使用已计算的文件夹大小。
+- **编辑属性与共享文件**。右键单个文件即可修改 Windows 支持写入的标题、作者和分级。选择「共享」可打开 Windows 共享面板。修复了面板打开期间立即关窗可能访问已销毁窗口的问题。
+- **按需解压**。可浏览 ZIP、7z、RAR、CAB 和 TAR 等压缩包的内部目录，只解压选中的文件或文件夹。支持的格式取决于 Windows 系统组件和压缩包本身。
+- **跨窗口撤销和重做**。同一进程的窗口共享最近 32 步操作，跨窗口操作前会提示确认路径。撤销文件夹复制时会跳过内容已变化的目录，保留后来添加的文件。
+- **修复标签页异常**。解决重新打开双栏时标签页重复、网络请求延迟返回导致其他标签页跳转，以及 U 盘重连后已关闭的标签页无法恢复的问题。
+
+首次下载只需选择 `Wclar.exe`。同一版本的 `PaneScout.exe` 内容完全相同，供旧版自动更新使用。
+
 ## v1.0.1
 
 **[Download / 下载 Wclar.exe · Windows x64](https://github.com/wangh00/Wclar/releases/download/v1.0.1/Wclar.exe)** · [Website / 官网](https://wclar.whyyzs.de/)

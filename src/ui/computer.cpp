@@ -129,20 +129,18 @@ void Window::resumeDrives(bool rollback) {
                 reconnect(tab);
                 for (auto& step:tab.previous) reconnect(step);
                 for (auto& step:tab.next) reconnect(step);
+                const auto saved=tab.suspended;
+                if (!saved) continue;
+                auto location=saved->location;
+                if (!restore(location,saved->root,saved->serial)) continue;
+                tab.suspended.reset();
+                static_cast<Location&>(tab)=std::move(location);
+                if (&tab!=&p.current() || side>int(dual)) continue;
+                if (saved->reopen && side==active && tool==Tool::Computer) reopen=true;
+                if (tool!=Tool::Browse) continue;
+                p.width=0;
+                start(side);
             }
-        }
-        for (auto& t:p.tabs) {
-            const auto saved=t.suspended;
-            if (!saved) continue;
-            auto location=saved->location;
-            if (!restore(location,saved->root,saved->serial)) continue;
-            t.suspended.reset();
-            static_cast<Location&>(t)=std::move(location);
-            if (&t!=&p.current() || side>int(dual)) continue;
-            if (saved->reopen && side==active && tool==Tool::Computer) reopen=true;
-            if (tool!=Tool::Browse) continue;
-            p.width=0;
-            start(side);
         }
     }
     if (reopen) showTool(Tool::Browse);

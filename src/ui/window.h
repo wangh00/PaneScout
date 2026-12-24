@@ -47,7 +47,7 @@ enum Command {
     ShowTaken, ShowArtist, ShowAlbum, ShowBitrate, ShowAuthor, ShowTitle, ShowRating, ShowOwner, ShowAllocated, ShowCloud, ShowPath,
     ShowProtected, MapDrive, TerminalCmd, TerminalPS, TerminalWT, FullScreen, ColumnFilter, History, PortableDevices, NetworkPage, UsePane,
     NetworkPlaces, TabActions, RetryTask, ViewGeneral, ViewPictures, ViewMusic, ViewVideos,
-    PasteLink, QueueMenu, UnlockDrive, ListOnly, EditQuickAccess, MoreResults, QuickMenu
+    PasteLink, QueueMenu, UnlockDrive, ListOnly, EditQuickAccess, MoreResults, QuickMenu, GroupParent, ShareFiles, EditTitle, EditAuthor, EditRating
 };
 
 inline constexpr Text extraHeaders[]{Text::Created,Text::Attributes,Text::Pixels,Text::Duration,Text::Taken,
@@ -63,6 +63,7 @@ struct FolderView {
     bool descending=false;
     int grid=0;
     int group=0;
+    std::unordered_set<wstring> collapsed;
     std::array<int,columnCount> widths{};
     std::array<int,columnCount> positions{0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18};
     int columns=7;
@@ -73,16 +74,9 @@ struct OfflineDrive {
     DWORD serial;
 };
 
-struct Location : FolderView {
+struct Location : FolderView, RowFilters {
     std::shared_ptr<const OfflineDrive> offline;
     Path path;
-    std::unordered_set<wstring> collapsed;
-    struct Filter {
-        int option;
-        wstring value;
-    };
-    std::map<int,Filter> filters;
-    wstring filter;
     size_t resultLimit=searchPage;
     bool recursive = false, fast = false;
     wstring expression;
@@ -94,9 +88,6 @@ struct Location : FolderView {
     Path top;
 
     bool downloads=false;
-    int normalSort=0;
-    bool normalDescending=false;
-
 };
 
 struct SuspendedLocation {
@@ -126,12 +117,13 @@ struct Pane {
     int counted=0, lastCounted=-1;
     bool incomplete=false;
     void countSelection(bool restart);
-    bool matches(const Entry& entry,Bytes now) const;
     vector<int> groupRows;
     HIMAGELIST gridImages{};
-    int gridSide=0;
+    int gridSide=0,groupColumns=1;
+    int gridColumns() const;
     bool scrolling=false,restoringResults=false;
     void populateRows();
+    void updateSizeRows();
     bool grouped() const;
     int firstVisible() const;
     int itemAt(POINT point) const;
@@ -145,7 +137,12 @@ struct Pane {
     size_t lastSizeRow=0;
     ULONGLONG nextExpiry=0;
     std::shared_ptr<FastSearch> engine;
-    vector<const Entry*> order, visible;
+    vector<const Entry*> order, visible, nextPage;
+    std::shared_ptr<Batch> remainder;
+    bool beyondPage=false;
+    void appendPage();
+    void takeResults(Batch& batch);
+    std::unordered_set<wstring> otherTypes;
     MediaValues media;
     bool loading = false, rebuilding = false, failed = false, entering = true;
     bool returning = false;
@@ -181,7 +178,7 @@ struct PlaceItem {
     Path path;
 };
 
-constexpr UINT NetworkReady=WM_APP+30;
+constexpr UINT NetworkReady=WM_APP+30, PinsReady=WM_APP+31;
 constexpr UINT SettingsChanged=WM_APP+26, TagRenamed=WM_APP+28, TagsReviewed=WM_APP+29;
 void notifySettings(HWND source);
 constexpr UINT DriveReady = WM_APP + 6;
@@ -264,6 +261,7 @@ struct Change {
     FILETIME written{};
     bool directory=false;
     std::shared_ptr<ITEMIDLIST> recycled;
+    Bytes contents=0;
 };
 using Changes = vector<Change>;
 
@@ -272,6 +270,7 @@ struct FileEdit {
     Changes changes;
     TagMap tags;
     bool gap=false,blocked=false;
+    HWND origin{};
 };
 
 struct Attachments {
@@ -285,6 +284,8 @@ struct Job {
     Path target;
     DWORD clipboardSequence = 0;
     Command playback{};
+    unsigned long long revision=0;
+    size_t undoDepth=0;
     Changes expected;
     TagMap savedTags;
     bool disconnected=false;
@@ -292,6 +293,7 @@ struct Job {
     DWORD retryVolume=0;
     Bytes retryId=0;
     std::shared_ptr<Attachments> attachments;
+    Path archiveMember;
     bool uses(const Path& root) const;
     void paths(const std::function<void(const Path&,bool)>& visit) const;
     std::shared_ptr<void> reserve() const;
@@ -333,6 +335,7 @@ void runTransfer(HWND hwnd, Job job, std::shared_ptr<Transfer> transfer);
 const Path& systemTar();
 Path duplicateArchiveName(const vector<Path>& paths);
 bool canExtract(const Path& source);
+bool browsableArchive(const Path& path);
 Result extractArchive(const Job& job,Transfer& transfer);
 
 bool validName(const wstring& name);
@@ -379,6 +382,7 @@ struct Window {
     Tool shellReturn=Tool::Browse;
     Command shellPage=RecyclePage;
     wstring shellTitle() const;
+    bool browseArchive(const Path& source);
     void openShell(const Path& zip={},Command page=RecyclePage,PCIDLIST_ABSOLUTE server=nullptr);
     struct NetworkRequest {
         Path path;
@@ -470,6 +474,9 @@ struct Window {
     Change inlineName;
     void beginRename(int side,int row);
     void finishRename(int side,LPCWSTR name,int next=-1);
+    void shareFiles(const vector<Path>& paths);
+    std::shared_ptr<struct ShareSession> sharing;
+    void editProperty(const Path& path,Command action);
     void multiProperties(const vector<Path>& paths);
     vector<Workspace> spaces;
     vector<Hit> hits;
@@ -489,7 +496,9 @@ struct Window {
     Bytes sampledBytes=0,rate=0;
     bool revealTransfer=false;
     vector<Result> history;
-    std::deque<FileEdit> undo, redo;
+    inline static std::deque<FileEdit> undo, redo;
+    inline static unsigned long long editRevision=0;
+    static bool historyBusy();
     void recordEdit(FileEdit edit);
     void replay(Command direction);
     void recordCreated(const Path& path);
@@ -607,6 +616,7 @@ struct Window {
                 const wstring& name, bool selected=false, bool enabled=true);
     void focus(int side);
     void start(int side, bool rebuildIndex = false, std::shared_ptr<Scan> previousScan = {});
+    void prepareScan(Pane& pane);
     void queryIndex(int side,bool rebuild=false);
     void refreshTagSearch();
     void scheduleSizes(int side,bool viewChanged=true);

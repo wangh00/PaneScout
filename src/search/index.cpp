@@ -373,13 +373,22 @@ void FastSearch::run(bool rebuild) {
     auto lastResults=GetTickCount64();
     auto lastPulse=GetTickCount64();
     vector<Client> targets;
-    const auto deliver=[&](const Client& client,bool results,const Catalog* completed,unsigned& collected) {
+    const auto deliver=[&](const Client& client,bool results,const Catalog* completed,unsigned& collected,bool paging) {
         const auto& current=client.request;
         if (current.scan->stopSearch) return;
         Batch batch;
         if (results) {
             lastResults=GetTickCount64();
-            batch=findNames(catalogs,current,stopping,client.pending?&client:nullptr);
+            auto& scan=*current.scan;
+            const auto requested=scan.requestedLimit.load();
+            const bool more=requested>scan.resultLimit;
+            if (more) {
+                scan.resultLimit=requested;
+                scan.lookahead=std::min(requested,8*searchPage);
+            }
+            // Only an idle worker can reuse positions. Index updates publish a fresh search.
+            batch=paging && more && scan.matches ? scan.matches->page(current,stopping)
+                : findNames(catalogs,current,stopping,client.pending?&client:nullptr);
             if (!batch.finished) return;
         }
         size_t total=0,skipped=0;
@@ -407,7 +416,9 @@ void FastSearch::run(bool rebuild) {
         }
         current.scan->send(client.window,client.side,std::move(batch));
     };
-    const auto publish=[&](bool results,const Catalog* completed=nullptr,bool pendingOnly=false) {
+    enum class Audience { All, Pending, IdleRequests };
+    const auto publish=[&](bool results,const Catalog* completed=nullptr,Audience audience=Audience::All) {
+        const bool pendingOnly=audience!=Audience::All;
         {
             std::lock_guard guard(lock);
             if (pendingOnly && rebuildRequested) return;
@@ -418,7 +429,7 @@ void FastSearch::run(bool rebuild) {
             }
         }
         unsigned collected=0;
-        for (const auto& client:targets) deliver(client,results,completed,collected);
+        for (const auto& client:targets) deliver(client,results,completed,collected,audience==Audience::IdleRequests);
         targets.clear();
     };
     const auto pulse=[&](size_t count) {
@@ -426,7 +437,7 @@ void FastSearch::run(bool rebuild) {
         const auto now=GetTickCount64();
         if (now-lastPulse<40) return true;
         partial=count;
-        if (WaitForSingleObject(wake,0)==WAIT_OBJECT_0) publish(true,nullptr,true);
+        if (WaitForSingleObject(wake,0)==WAIT_OBJECT_0) publish(true,nullptr,Audience::Pending);
         if (now-lastPulse>=220) {
             publish(now-lastResults>=800 && !stage.empty());
             lastPulse=now;
@@ -577,7 +588,7 @@ void FastSearch::run(bool rebuild) {
         const DWORD delay=due?DWORD(std::max(due,now)-now):INFINITE;
         const auto event=WaitForMultipleObjects(DWORD(events.size()),events.data(),FALSE,delay);
         if (stopping || event==WAIT_FAILED) return;
-        if (event==WAIT_OBJECT_0) publish(true,nullptr,true);
+        if (event==WAIT_OBJECT_0) publish(true,nullptr,Audience::IdleRequests);
         if (event==parentEvent && event<events.size()) {
             ChangedPaths renamed;
             if (!parent->collect(roots.front().parent_path(),{},renamed) ||

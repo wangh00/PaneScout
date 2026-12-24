@@ -368,6 +368,10 @@ void Window::glass(HDC dc,RECT rect,Material style,float opacity) {
                 for (int i=x;i<=end;++i) {
                     const auto sample=source[i-region.left];
                     output[i]={body(sample.rgbBlue),body(sample.rgbGreen),body(sample.rgbRed),255};
+                    while (i<end && std::bit_cast<DWORD>(source[i+1-region.left])==std::bit_cast<DWORD>(sample)) {
+                        output[i+1]=output[i];
+                        ++i;
+                    }
                 }
                 x=end;
                 continue;
@@ -414,6 +418,11 @@ void Window::glass(HDC dc,RECT rect,Material style,float opacity) {
                 output[i]={channel(original.rgbBlue,sample.rgbBlue),
                            channel(original.rgbGreen,sample.rgbGreen),
                            channel(original.rgbRed,sample.rgbRed),255};
+                while (i<end && std::bit_cast<DWORD>(refracted[i+1-x])==std::bit_cast<DWORD>(sample) &&
+                       (cover==1 || std::bit_cast<DWORD>(backgroundRow[i+1-region.left])==std::bit_cast<DWORD>(original))) {
+                    output[i+1]=output[i];
+                    ++i;
+                }
             }
             x=end;
         }
@@ -432,13 +441,13 @@ void Window::drawFrame(HDC dc,int width) {
     const int start=width-px(128);
     if (bounds.right<start-px(6) || bounds.top>px(53)) return;
     glass(dc,{start,px(9),start+px(120),px(47)},Material::Glass);
+    Graphics g(dc);
+    g.SetSmoothingMode(SmoothingModeAntiAlias);
     const int codes[]{HTMINBUTTON,HTMAXBUTTON,HTCLOSE};
     for (int i=0;i<3;++i) {
         const int x=start+px(i*40+20), y=px(28);
         const bool hot=frameHover==codes[i];
         const bool close=hot && i==2;
-        Graphics g(dc);
-        g.SetSmoothingMode(SmoothingModeAntiAlias);
         if (hot) {
             SolidBrush tint(Color(close?0xff191919:framePressed?0x33000000:0x18000000));
             g.FillEllipse(&tint,x-px(16),y-px(16),px(32),px(32));
@@ -711,6 +720,8 @@ static LRESULT CALLBACK listProcedure(HWND list,UINT msg,WPARAM w,LPARAM l,UINT_
     if (list==window.panes[0].list || list==window.panes[1].list) {
         const int side=list==window.panes[1].list;
         auto& p=window.panes[side];
+        if (msg==WM_SIZE && p.gridSide && !p.groupRows.empty())
+            SetTimer(window.hwnd,92+side,90,nullptr);
         if (msg==WM_XBUTTONUP) {
             window.focus(side);
             return SendMessageW(window.hwnd,msg,w,l);
@@ -728,12 +739,13 @@ static LRESULT CALLBACK listProcedure(HWND list,UINT msg,WPARAM w,LPARAM l,UINT_
         if (msg==WM_MBUTTONUP || msg==WM_LBUTTONDOWN || msg==WM_LBUTTONDBLCLK || msg==WM_RBUTTONDOWN) {
             const int row=p.itemAt({GET_X_LPARAM(l),GET_Y_LPARAM(l)});
             if (row>=0 && !p.visible[row]->folder) {
-                if (msg!=WM_LBUTTONDOWN) return 0;
+                if (msg!=WM_LBUTTONDOWN || p.visible[row]->name.empty()) return 0;
                 window.focus(side);
                 p.remember();
                 const auto& name=p.visible[row]->name;
                 auto& collapsed=p.current().collapsed;
                 if (!collapsed.erase(name)) collapsed.insert(name);
+                window.saveView(&p);
                 p.rebuild(true);
                 window.scheduleSizes(side);
                 window.schedulePreview();
@@ -764,7 +776,7 @@ static LRESULT CALLBACK listProcedure(HWND list,UINT msg,WPARAM w,LPARAM l,UINT_
                 return 0;
             }
         }
-        if (msg==WM_KEYDOWN && !p.groupRows.empty() && (w==VK_DOWN || w==VK_UP || w==VK_HOME)) {
+        if (msg==WM_KEYDOWN && !p.gridSide && !p.groupRows.empty() && (w==VK_DOWN || w==VK_UP || w==VK_HOME)) {
             const int step=w==VK_UP?-1:1;
             const int next=w==VK_HOME?0:ListView_GetNextItem(list,-1,LVNI_FOCUSED)+step;
             if (next>=0 && next<int(p.visible.size()) && !p.visible[next]->folder) {

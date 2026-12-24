@@ -62,9 +62,9 @@ The cache holds up to 30,000 independent roots. Their subtree details share a 32
 
 When you revisit a folder on a local fixed drive or restart Wclar, a background check uses the NTFS change journal to confirm cached sizes for visible folders. Unchanged totals appear as soon as they are verified. Changed or unverifiable totals stay blank until updated under the selected policy. Automatic calculation starts about half a second after scrolling stops. In Manual only mode, right-click to refresh. Network totals expire after 60 seconds. With network calculation enabled in Smart or Automatic mode, visible folders refresh on demand.
 
-Downloads shows files and folders together, newest first. In Details, right-click and choose **View → Group by** to group by name, date modified, type or size. Choose **None** to hide the headings. Each folder remembers its view, sorting and columns.
+Downloads shows files and folders together, newest first. In Details or an icon view, right-click and choose **View → Group by** to group by name, date modified, type or size. Search results can also be grouped by parent folder. Click a heading to collapse or expand it. Choose **None** to hide the headings. Each folder remembers its view, sorting and columns.
 
-Use the drop-down arrows in column headers to combine filters. Under **View → Columns**, add the parent folder, date taken, dimensions, artist, album, bit rate, duration, authors, title, rating, owner, size on disk or sync status. Wclar reads extra properties on demand. Windows supplies cloud status and installed sync providers supply cloud actions in the context menu. Press **Alt+Shift+P** for the details pane or **F11** for full screen.
+Use the drop-down arrows in column headers to combine filters. Under **View → Columns**, add the parent folder, date taken, dimensions, artist, album, bit rate, duration, authors, title, rating, owner, size on disk or sync status. Wclar reads extra properties on demand. Filter for blank or populated fields, text, dates, ratings, size on disk or sync status. Right-click a file and choose **Edit properties** to change its title, authors or rating if its Windows property handler supports writing. Choose **Share** to open the Windows share panel. Windows supplies cloud status and installed sync providers supply cloud actions in the context menu. Press **Alt+Shift+P** for the details pane or **F11** for full screen.
 
 ## Find files
 
@@ -77,7 +77,9 @@ Use the drop-down arrows in column headers to combine filters. Under **View → 
 
 ![Indexed search for PDFs with a blue tag](docs/images/search.png)
 
-Indexed search matches **names**, including initials of common Chinese characters. The first scan builds a local index. Later searches reuse it. Wclar can read the NTFS master file table and USN journal when the volume and permissions allow it. It can also enumerate directories. **F5** rebuilds the active index. For broad queries, Wclar shows initial matches while it searches. The first 10,000 results follow the selected sort order across all matches. Click **Load more** to show another 10,000.
+Indexed search matches **names**, including initials of common Chinese characters. The first scan builds a local index. Later searches reuse it. Wclar can read the NTFS master file table and USN journal when the volume and permissions allow it. It can also enumerate directories. **F5** rebuilds the active index.
+
+Indexed and recursive searches apply column filters to all matches before showing the first 10,000 in the selected sort order. **Load more** shows another 10,000 and reuses cached matches when available. Saving the workspace also saves how many results you loaded.
 
 | Query | Matches |
 | --- | --- |
@@ -104,12 +106,12 @@ Use **Ctrl+Shift+F** to combine fields. Choose the last 1, 7 or 30 days, or ente
 - **Check a backup.** Directory comparison pairs entries by relative path and compares equal-sized files byte by byte. Review missing or changed items before copying.
 - **Review files.** Press **Space** to preview images, text and PDFs or play supported audio and video. Press **F2** to rename one item in place or review a batch rename.
 - **Keep your place.** Open a folder from indexed search and press **Alt+Left** to return to the same query, selection and scroll position. Middle-click a folder to open it in a new tab instead.
-- **Undo and redo.** Each window keeps up to 32 reversible actions. If an overwrite, merge or permanent deletion cannot be undone, Wclar asks before undoing an earlier action. Retrying a partial undo only affects unfinished items.
+- **Undo and redo.** Windows in the same process share up to 32 reversible actions. Wclar asks before replaying an action from another window. If an overwrite, merge or permanent deletion cannot be undone, Wclar asks before undoing an earlier action. Retrying a partial undo only affects unfinished items.
 - **Control transfers.** Drag to a folder, tab or pinned location. Open **Tasks** to pause, resume or cancel a copy or move. Use **…** to reorder waiting jobs, cancel one or all pending jobs, or clear the last 1,000 records. Retrying a copy or move checks the source identity to avoid acting on a replacement file with the same name.
 - **Choose where to paste.** Right-click a folder to paste inside it. **Ctrl+V** pastes into the current directory and **Ctrl+Shift+V** creates shortcuts. Paste attachments from apps that provide file streams. Windows handles device items.
 - **Inspect disk usage.** One scan shows folder sizes, the 200 largest files, file types and items to review. Switch views without rescanning. Select the skipped count to see paths and reasons or retry unreadable folders. Totals cover measured logical sizes and count hard links once per path.
 - **Create archives.** Right-click one or more files or folders and choose **Compress to ZIP**. When Wclar detects WinRAR, 7-Zip or Bandizip, its submenu offers the app’s compression options and quick archive commands. Quick compression adds a number if the filename is taken. On systems without `tar.exe`, Windows handles naming and progress through **Send to → Compressed (zipped) folder**.
-- **Extract archives.** Support for ZIP, 7z, RAR, TAR, TAR.GZ and TGZ depends on the Windows archive components and the archive itself.
+- **Browse and extract archives.** Open a ZIP, 7z, RAR, CAB or TAR archive to browse its folders. When Windows cannot display it directly, Wclar uses the system archive reader to list entries and extract a selected file, folder or the entire archive. Supported formats depend on Windows and the archive.
 - **Windows context menu.** Press **Shift+F10** to use installed shell extensions. Wclar loads them in a separate process and limits menu loading to eight seconds. The timeout does not apply to file operations.
 
 | Folder view | Image preview |

@@ -73,6 +73,16 @@ struct Catalog {
     bool mft = false;
 };
 
+struct IndexMatches {
+    struct Group {
+        const FolderIndex* folder;
+        size_t end;
+    };
+    vector<Group> groups;
+    vector<uint32_t> positions;
+    Batch page(const SearchRequest& request,const std::atomic_bool& stopping) const;
+};
+
 using Pulse = std::function<bool(size_t)>;
 bool enumerateMft(HANDLE volume, Catalog& index, const Path& excluded, const Pulse& pulse);
 bool beginJournal(HANDLE volume,Catalog& index,LONGLONG* first=nullptr);

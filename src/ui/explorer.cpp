@@ -2,10 +2,60 @@
 #include "menu.h"
 #include "shell_menu.h"
 #include <winnetwk.h>
-#include <winrt/base.h>
+#include <winrt/Windows.ApplicationModel.DataTransfer.h>
+#include <winrt/Windows.Foundation.Collections.h>
+#include <winrt/Windows.Storage.h>
 
 #pragma comment(lib,"mpr.lib")
 using Microsoft::WRL::ComPtr;
+
+using namespace winrt::Windows::ApplicationModel::DataTransfer;
+
+struct ShareSession {
+    DataTransferManager manager{nullptr};
+    DataTransferManager::DataRequested_revoker requested;
+};
+
+static winrt::fire_and_forget provideFiles(DataRequest request,vector<Path> paths) {
+    using namespace winrt::Windows::Storage;
+    const auto deferral=request.GetDeferral();
+    try {
+        co_await winrt::resume_background();
+        vector<IStorageItem> items;
+        items.reserve(paths.size());
+        for (const auto& path:paths) {
+            if (PathIsDirectoryW(path.c_str())) {
+                items.push_back(co_await StorageFolder::GetFolderFromPathAsync(path.native()));
+                continue;
+            }
+            items.push_back(co_await StorageFile::GetFileFromPathAsync(path.native()));
+        }
+        const auto package=request.Data();
+        package.Properties().Title(paths.size()==1?paths.front().filename().native():L"Wclar");
+        package.SetStorageItems(items,true);
+    } catch (const winrt::hresult_error& error) {
+        request.FailWithDisplayText(error.message());
+    }
+    deferral.Complete();
+}
+
+void Window::shareFiles(const vector<Path>& paths) {
+    // WinRT can dispatch WM_CLOSE while the share UI is opening.
+    ++shellWorkers;
+    try {
+        const auto interop=winrt::get_activation_factory<DataTransferManager,IDataTransferManagerInterop>();
+        auto session=std::make_shared<ShareSession>();
+        winrt::check_hresult(interop->GetForWindow(hwnd,winrt::guid_of<DataTransferManager>(),winrt::put_abi(session->manager)));
+        sharing.reset();
+        session->requested=session->manager.DataRequested(winrt::auto_revoke,
+            [paths](const auto&,const DataRequestedEventArgs& args){provideFiles(args.Request(),paths);});
+        if (!closing) winrt::check_hresult(interop->ShowShareUIForWindow(hwnd));
+        if (!closing) sharing=std::move(session);
+    } catch (const winrt::hresult_error& error) {
+        if (!closing) showError(hwnd,error.message().c_str());
+    }
+    if (--shellWorkers==0 && closing) PostMessageW(hwnd,WM_CLOSE,0,0);
+}
 
 void Window::closeShell() {
     if (!browser) return;
@@ -45,7 +95,13 @@ void Window::openShell(const Path& zip,Command page,PCIDLIST_ABSOLUTE server) {
     if (FAILED(hr)) {
         closeShell();
         if (zip.empty() || page==NetworkPage) return showError(hwnd,errorText(hr));
-        ShellExecuteW(hwnd,L"open",zip.c_str(),nullptr,nullptr,SW_SHOWNORMAL);
+        if (browseArchive(zip)) return;
+        SHELLEXECUTEINFOW open{sizeof(open)};
+        open.fMask=SEE_MASK_FLAG_NO_UI;
+        open.hwnd=hwnd;
+        open.lpFile=zip.c_str();
+        open.nShow=SW_SHOWNORMAL;
+        if (!ShellExecuteExW(&open)) showError(hwnd,errorText(GetLastError()));
         return;
     }
     shellRoot=std::move(folder);
@@ -240,6 +296,10 @@ void Window::networkReady() {
     openShell(request->path,NetworkPage,request->id);
 }
 
+bool browsableArchive(const Path& path) {
+    return PathMatchSpecW(path.c_str(),L"*.zip;*.7z;*.rar;*.tar;*.tar.gz;*.tgz;*.tar.bz2;*.tar.xz;*.tar.zst;*.cab");
+}
+
 void Window::openResolved(const Path& path,DWORD attributes,bool typed) {
     if (attributes&FILE_ATTRIBUTE_DIRECTORY) {
         if (typed) rememberAddress(path);
@@ -257,7 +317,7 @@ void Window::openResolved(const Path& path,DWORD attributes,bool typed) {
             if (PathIsDirectoryW(target)) return navigate(target);
         }
     }
-    if (!_wcsicmp(path.extension().c_str(),L".zip")) return openShell(path);
+    if (browsableArchive(path)) return openShell(path);
     SHELLEXECUTEINFOW open{sizeof(open)};
     open.hwnd=hwnd;
     open.lpFile=path.c_str();

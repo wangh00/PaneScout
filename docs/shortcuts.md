@@ -66,6 +66,6 @@ Click a folder in the address bar to go there. Drag files between panes or onto 
 
 点击地址栏中的文件夹可直接跳转。可以在双栏之间拖放，也可以拖到文件夹上。按住 Ctrl 复制，Shift 移动，Alt 创建快捷方式。
 
-Each window remembers up to 32 operations. Undo uses the Recycle Bin for new items and copies. Overwrites, merges and moves across volumes can reset the history.
+Windows in the same process share up to 32 operations. Confirm the path before undoing or redoing an action from another window. Undo uses the Recycle Bin for new items and copies. After an overwrite, merge or cross-volume move that cannot be undone, Wclar asks before undoing an earlier action. It skips folders whose contents have changed or cannot be verified.
 
-每个窗口最多保留 32 步操作。撤销新建和复制时，程序会把新项目移入回收站。覆盖、合并及跨卷移动等无法完整撤销的操作会重置记录。
+同一进程的窗口共享最近 32 步操作。撤销或重做其他窗口的操作前会提示确认路径。撤销新建和复制时，程序会把新项目移入回收站。遇到覆盖、合并、跨卷移动等无法完整撤销的操作时，Wclar 会在撤销更早的操作前询问。文件夹内容已变化或无法核对时，程序会跳过该文件夹。

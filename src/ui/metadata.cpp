@@ -1,6 +1,7 @@
 #include "window.h"
 #include <propkey.h>
 #include <propsys.h>
+#include <propvarutil.h>
 
 void MediaInfo::read(const Path& path,DWORD flags) {
     if (flags&(FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_OFFLINE|FILE_ATTRIBUTE_RECALL_ON_OPEN|
@@ -30,6 +31,10 @@ wstring MediaInfo::durationText() const {
 }
 
 namespace {
+int stars(Bytes value) {
+    return int(value>0)+int(value>12)+int(value>37)+int(value>62)+int(value>87);
+}
+
 struct FileMetadata {
     Path path;
     FILETIME modified{};
@@ -38,12 +43,13 @@ struct FileMetadata {
     int requested=0;
     std::array<wstring,columnCount-9> fields;
     wstring created;
+    std::array<Bytes,columnCount-9> numbers{};
     MediaInfo info;
     std::atomic_bool ready=false;
 
-    void read(bool media=true) {
+    void read(bool media=true,bool creation=true) {
         WIN32_FILE_ATTRIBUTE_DATA data{};
-        if (GetFileAttributesExW(path.c_str(),GetFileExInfoStandard,&data)) created=formatTime(data.ftCreationTime);
+        if (creation && GetFileAttributesExW(path.c_str(),GetFileExInfoStandard,&data)) created=formatTime(data.ftCreationTime);
         if (media) info.read(path,attributes);
         if (!requested) return;
         constexpr int allocated=1<<15,sync=1<<16;
@@ -53,8 +59,10 @@ struct FileMetadata {
                 nullptr,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,nullptr);
             if (handle!=INVALID_HANDLE_VALUE) {
                 FILE_STANDARD_INFO standard{};
-                if (GetFileInformationByHandleEx(handle,FileStandardInfo,&standard,sizeof(standard)))
-                    fields[8]=formatSize(standard.AllocationSize.QuadPart);
+                if (GetFileInformationByHandleEx(handle,FileStandardInfo,&standard,sizeof(standard))) {
+                    numbers[8]=standard.AllocationSize.QuadPart;
+                    fields[8]=formatSize(numbers[8]);
+                }
                 CloseHandle(handle);
             }
         }
@@ -74,6 +82,8 @@ struct FileMetadata {
                 PWSTR text=nullptr;
                 if (SUCCEEDED(store->GetValue(keys[i],&value)) && value.vt!=VT_EMPTY &&
                     SUCCEEDED(PSFormatForDisplayAlloc(keys[i],value,PDFF_DEFAULT,&text))) {
+                    if (value.vt==VT_FILETIME) numbers[i]=(Bytes(value.filetime.dwHighDateTime)<<32)|value.filetime.dwLowDateTime;
+                    if (value.vt==VT_UI4) numbers[i]=value.ulVal;
                     fields[i]=text;
                     CoTaskMemFree(text);
                 }
@@ -104,6 +114,112 @@ struct FileMetadata {
         fields[9]=tr(state);
     }
 };
+}
+
+bool RowFilters::matchesProperties(const Entry& entry) const {
+    FileMetadata metadata{entry.path(),entry.modified,entry.attributes};
+    const auto first=filters.lower_bound(9);
+    for (auto it=first;it!=filters.end();++it) metadata.requested|=1<<(it->first-2);
+    metadata.read(false,false);
+    for (auto it=first;it!=filters.end();++it) {
+        const auto& [column,rule]=*it;
+        const auto& text=metadata.fields[column-9];
+        if (rule.option==3 && !StrStrIW(text.c_str(),rule.value.c_str())) return false;
+        if (rule.option==4 && text.empty()) return false;
+        if (rule.option==5 && !text.empty()) return false;
+        if (rule.option<6) continue;
+        if (text.empty()) return false;
+        const int bucket=rule.option-6;
+        const auto number=metadata.numbers[column-9];
+        if (column==9) {
+            FILETIME now;
+            GetSystemTimeAsFileTime(&now);
+            const Bytes days[]{1,7,30};
+            if (number+days[bucket]*864000000000ULL<((Bytes(now.dwHighDateTime)<<32)|now.dwLowDateTime)) return false;
+        }
+        if (column==15 && bucket+1!=stars(number)) return false;
+        if (column==17 && bucket!=int(number>=1048576)+int(number>=104857600)+int(number>=1073741824)) return false;
+        if (column==18) {
+            constexpr Text states[]{Text::CloudOnline,Text::CloudLocal,Text::CloudPinned,Text::CloudBusy,
+                                    Text::CloudError,Text::CloudWait,Text::CloudPause};
+            if (text!=tr(states[bucket])) return false;
+        }
+    }
+    return true;
+}
+
+void ColumnValue::load(const Entry& entry,int column,bool withMedia) {
+    const auto path=entry.path();
+    if (withMedia || column==7 || column==8) read(path,entry.attributes);
+    if (column<9) return;
+    FileMetadata metadata{path,entry.modified,entry.attributes};
+    metadata.requested=1<<(column-2);
+    metadata.read(false,false);
+    text=std::move(metadata.fields[column-9]);
+    number=metadata.numbers[column-9];
+}
+
+void Window::editProperty(const Path& path,Command action) {
+    using Microsoft::WRL::ComPtr;
+    const PROPERTYKEY keys[]{PKEY_Title,PKEY_Author,PKEY_Rating};
+    constexpr Text titles[]{Text::DocTitle,Text::EditAuthors,Text::EditStars};
+    const auto& key=keys[action-EditTitle];
+    const auto title=tr(titles[action-EditTitle]);
+    const Job edit{Rename,{path}};
+    const auto reservation=edit.reserve();
+    if (!reservation || conflicts(edit,nullptr)) return showError(hwnd,tr(Text::PathBusy));
+    ComPtr<IPropertyStore> store;
+    auto hr=SHGetPropertyStoreFromParsingName(path.c_str(),nullptr,GPS_READWRITE,IID_PPV_ARGS(&store));
+    if (FAILED(hr)) return showError(hwnd,errorText(hr));
+    ComPtr<IPropertyStoreCapabilities> capabilities;
+    if (SUCCEEDED(store.As(&capabilities)) && capabilities->IsPropertyWritable(key)==S_FALSE)
+        return showError(hwnd,tr(Text::PropertyReadOnly));
+    PROPVARIANT previous{};
+    hr=store->GetValue(key,&previous);
+    if (FAILED(hr)) return showError(hwnd,errorText(hr));
+    wstring initial;
+    if (previous.vt==VT_LPWSTR) initial=previous.pwszVal;
+    if (previous.vt==(VT_VECTOR|VT_LPWSTR)) {
+        for (ULONG i=0;i<previous.calpwstr.cElems;++i) {
+            if (i) initial+=L"; ";
+            initial+=previous.calpwstr.pElems[i];
+        }
+    }
+    if (previous.vt==VT_UI4) initial=to_wstring(stars(previous.ulVal));
+    PropVariantClear(&previous);
+    const auto input=prompt(hwnd,title,initial);
+    if (input.empty() || input==initial) return;
+    PROPVARIANT value{};
+    if (action==EditTitle) hr=InitPropVariantFromString(input.c_str(),&value);
+    if (action==EditAuthor) {
+        vector<wstring> names;
+        for (size_t start=0;start<input.size();) {
+            const auto end=input.find_first_of(L";；",start);
+            auto name=input.substr(start,end-start);
+            StrTrimW(name.data(),L" \t");
+            if (*name.c_str()) names.emplace_back(name.c_str());
+            if (end==wstring::npos) break;
+            start=end+1;
+        }
+        vector<LPCWSTR> authors;
+        for (const auto& name:names) authors.push_back(name.c_str());
+        if (authors.empty()) return showError(hwnd,title);
+        hr=InitPropVariantFromStringVector(authors.data(),ULONG(authors.size()),&value);
+    }
+    if (action==EditRating) {
+        if (input.size()!=1 || input.front()<L'0' || input.front()>L'5') return showError(hwnd,title);
+        constexpr ULONG values[]{0,1,25,50,75,99};
+        if (input.front()!=L'0') hr=InitPropVariantFromUInt32(values[input.front()-L'0'],&value);
+    }
+    if (SUCCEEDED(hr)) hr=store->SetValue(key,value);
+    PropVariantClear(&value);
+    if (SUCCEEDED(hr)) hr=store->Commit();
+    capabilities.Reset();
+    store.Reset();
+    if (FAILED(hr)) return showError(hwnd,errorText(hr));
+    recordEdit({});
+    SHChangeNotify(SHCNE_UPDATEITEM,SHCNF_PATHW,path.c_str(),nullptr);
+    refresh(active);
 }
 
 wstring attributeText(DWORD flags) {
@@ -150,7 +266,12 @@ struct PropertyQueue {
 
 wstring Window::metadataCell(Pane& p,const Entry& item,int column) {
     if (column==5 && (item.created.dwHighDateTime || item.created.dwLowDateTime)) return formatTime(item.created);
-    if ((column==7 || column==8) && !p.media.empty()) {
+    if (column>=9 && column==p.current().sort) {
+        if (p.loading) return {};
+        const auto it=p.media.find(&item);
+        return it==p.media.end()?wstring{}:it->second.text;
+    }
+    if ((column==7 || column==8) && p.scan->mediaFilter && !p.loading) {
         const auto it=p.media.find(&item);
         if (it==p.media.end()) return {};
         return column==7?it->second.dimensionsText():it->second.durationText();
@@ -160,8 +281,10 @@ wstring Window::metadataCell(Pane& p,const Entry& item,int column) {
     auto& cache=properties->cache;
     const auto path=item.path();
     const auto it=cache.find(path);
-    const bool media=(p.current().columns&(32|64))!=0;
-    const int requested=p.current().columns&extraMask;
+    const bool media=!p.scan->mediaFilter && (p.current().columns&(32|64))!=0;
+    const auto& tab=p.current();
+    const int sorted=tab.sort>=9?1<<(tab.sort-2):0;
+    const int requested=tab.columns&extraMask&~sorted;
     const bool reuse=it!=cache.end() && item.attributes==it->second->attributes &&
                      !CompareFileTime(&item.modified,&it->second->modified);
     if (reuse && (!media || it->second->mediaRequested) && !(requested&~it->second->requested)) {

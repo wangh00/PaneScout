@@ -12,6 +12,7 @@
 #include <deque>
 #include <filesystem>
 #include <memory>
+#include <map>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -81,10 +82,34 @@ struct MediaInfo {
     wstring durationText() const;
 };
 
-using MediaValues=std::unordered_map<const Entry*,MediaInfo>;
+struct ColumnValue : MediaInfo {
+    wstring text;
+    Bytes number=0;
+    void load(const Entry& entry,int column,bool withMedia);
+};
+using MediaValues=std::unordered_map<const Entry*,ColumnValue>;
+
+struct Scan;
+struct RowFilters {
+    struct Filter {
+        int option;
+        wstring value;
+        bool operator==(const Filter&) const = default;
+    };
+    std::map<int,Filter> filters;
+    wstring filter;
+    bool operator==(const RowFilters&) const = default;
+    bool matchesProperties(const Entry& entry) const;
+    bool accepts(const Entry& entry,Bytes now,Bytes size,const MediaInfo* info) const;
+};
 
 struct Batch {
+    std::shared_ptr<Batch> remainder;
     MediaValues media;
+    void loadColumn(const Entry* item,int column,bool withMedia,const MediaInfo* cached=nullptr);
+    bool owns(const Entry* item) const;
+    void relocateColumn(const Entry* from,const Entry* to,MediaValues& destination);
+    std::unordered_set<wstring> otherTypes;
     wstring status, hint;
     vector<std::pair<Path,Bytes>> folderTotals;
     unsigned includeHidden=0;
@@ -102,15 +127,22 @@ inline constexpr size_t searchPage=10000;
 
 struct Scan {
     size_t resultLimit=searchPage;
+    size_t lookahead=0;
+    std::atomic_size_t requestedLimit=0;
+    std::shared_ptr<struct IndexMatches> matches;
+    RowFilters criteria;
+    unsigned hidden=0;
+    Bytes folderBytes(const Entry& entry) const;
     std::unordered_map<wstring,std::unordered_map<wstring,unsigned>> tagged;
+    bool useSizeTotals=false;
     Path sizeCache;
     std::shared_ptr<Watch> pendingWatch;
-    bool watchingSizes=false, localSizes=false;
+    bool watchingSizes=false, localSizes=false, checkedSizeFilter=false;
     ULONGLONG sizeTime() const { return watchingSizes?opened:GetTickCount64(); }
     ChangedPaths changes;
     bool overflow=false;
     ULONGLONG opened=GetTickCount64();
-    bool network=false, mediaFilter=false, createdFilter=false;
+    bool network=false, mediaFilter=false;
     HANDLE cancelled = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     std::atomic_bool stopSearch = false;
     std::mutex lock;
@@ -130,12 +162,23 @@ struct SearchPage {
     const Scan& scan;
     int column;
     bool descending;
+    bool cacheEntries=true;
     HRESULT apartment=E_FAIL;
+    FILETIME clock{};
+    std::array<const wstring*,64> recentTypes{};
+    void noteType(std::wstring_view name);
+    void retain(Entry& entry,const Entry* original);
+    vector<MediaInfo> filteredMedia;
+    MediaInfo candidateMedia;
+    const bool filterMedia=scan.criteria.filters.contains(7) || scan.criteria.filters.contains(8);
+    const bool filterProperties=!scan.criteria.filters.empty() && scan.criteria.filters.rbegin()->first>=9;
+    bool accepts(const Entry& entry);
+    void prepare();
+    bool finish(bool mixFolders=false);
     ~SearchPage() { if (SUCCEEDED(apartment)) CoUninitialize(); }
     void consider(Entry& entry);
 };
 
-bool sortBatch(Batch& batch,const Scan& scan,int column,bool descending,bool mixFolders=false);
 bool sortRows(vector<const Entry*>& rows, int column, bool descending, HANDLE cancelled, bool mixFolders=false,
               const MediaValues* media=nullptr);
 wstring attributeText(DWORD flags);

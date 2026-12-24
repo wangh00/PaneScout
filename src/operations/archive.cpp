@@ -1,4 +1,5 @@
-#include "ui/window.h"
+#include "ui/glass.h"
+#include "ids.h"
 #include <bit>
 
 namespace {
@@ -29,6 +30,7 @@ struct ArchiveApi {
     int (*encrypted)(EntryInfo*)=archiveFunction<decltype(encrypted)>("archive_entry_is_encrypted");
     LPCWSTR (*hardlink)(EntryInfo*)=archiveFunction<decltype(hardlink)>("archive_entry_hardlink_w");
 
+    __int64 (*size)(EntryInfo*)=archiveFunction<decltype(size)>("archive_entry_size");
     __int64 (*mtime)(EntryInfo*)=archiveFunction<decltype(mtime)>("archive_entry_mtime");
     int (*hasTime)(EntryInfo*)=archiveFunction<decltype(hasTime)>("archive_entry_mtime_is_set");
     long (*nanos)(EntryInfo*)=archiveFunction<decltype(nanos)>("archive_entry_mtime_nsec");
@@ -45,14 +47,30 @@ struct CreatedItem {
     FILETIME modified{};
 };
 
-DWORD readArchive(const Path& source,const Path& destination,vector<CreatedItem>& created,Transfer* transfer=nullptr) {
+struct ArchiveIndex {
+    struct Item {
+        wstring name;
+        Bytes size;
+    };
+    std::map<Path,vector<Item>> folders;
+    std::atomic<DWORD> status=ERROR_IO_PENDING;
+    std::atomic_bool cancelled=false;
+};
+
+DWORD readArchive(const Path& source,const Path& destination,vector<CreatedItem>& created,Transfer* transfer=nullptr,
+                  ArchiveIndex* listing=nullptr,const Path& member={}) {
     const auto name=lower(source.filename().native());
-    const bool gzip=name.ends_with(L".tar.gz") || name.ends_with(L".tgz");
+    const char* filter=nullptr;
+    if (name.ends_with(L".tar.gz") || name.ends_with(L".tgz")) filter="archive_read_support_filter_gzip";
+    if (name.ends_with(L".tar.xz")) filter="archive_read_support_filter_xz";
+    if (name.ends_with(L".tar.bz2")) filter="archive_read_support_filter_bzip2";
+    if (name.ends_with(L".tar.zst")) filter="archive_read_support_filter_zstd";
     const char* format=nullptr;
     if (name.ends_with(L".zip")) format="archive_read_support_format_zip_seekable";
     if (name.ends_with(L".7z")) format="archive_read_support_format_7zip";
     if (name.ends_with(L".rar")) format="archive_read_support_format_rar";
-    if (name.ends_with(L".tar") || gzip) format="archive_read_support_format_tar";
+    if (name.ends_with(L".cab")) format="archive_read_support_format_cab";
+    if (name.ends_with(L".tar") || filter) format="archive_read_support_format_tar";
     if (!format) return ERROR_NOT_SUPPORTED;
 
     static const ArchiveApi api;
@@ -64,12 +82,13 @@ DWORD readArchive(const Path& source,const Path& destination,vector<CreatedItem>
         const auto rar5=archiveFunction<ArchiveApi::Enable>("archive_read_support_format_rar5");
         if (rar5) rar5(reader.get());
     }
-    if (gzip) {
-        const auto filter=archiveFunction<ArchiveApi::Enable>("archive_read_support_filter_gzip");
-        if (!filter || filter(reader.get())!=0) return ERROR_NOT_SUPPORTED;
+    if (filter) {
+        const auto enableFilter=archiveFunction<ArchiveApi::Enable>(filter);
+        if (!enableFilter || enableFilter(reader.get())!=0) return ERROR_NOT_SUPPORTED;
     }
     if (api.open(reader.get(),source.c_str(),65536)!=0) return ERROR_INVALID_DATA;
     const bool probe=destination.empty();
+    const auto prefix=member.native()+L"\\";
     if (transfer && api.consumed) {
         WIN32_FILE_ATTRIBUTE_DATA info{};
         if (GetFileAttributesExW(source.c_str(),GetFileExInfoStandard,&info))
@@ -77,10 +96,13 @@ DWORD readArchive(const Path& source,const Path& destination,vector<CreatedItem>
     }
     vector<BYTE> buffer(probe?4096:131072);
     for (size_t index=0;;++index) {
-        if (transfer && transfer->cancelled) return ERROR_CANCELLED;
+        if ((transfer && transfer->cancelled) || (listing && listing->cancelled)) return ERROR_CANCELLED;
         EntryInfo* entry{};
         const auto status=api.next(reader.get(),&entry);
-        if (status==1) return index?ERROR_SUCCESS:ERROR_NO_MORE_FILES;
+        if (status==1) {
+            if (!member.empty() && created.empty()) return ERROR_FILE_NOT_FOUND;
+            return index?ERROR_SUCCESS:ERROR_NO_MORE_FILES;
+        }
         if (status!=0) return ERROR_INVALID_DATA;
         if (api.encrypted(entry)) return ERROR_FILE_ENCRYPTED;
         const auto type=api.type(entry);
@@ -102,10 +124,24 @@ DWORD readArchive(const Path& source,const Path& destination,vector<CreatedItem>
             relative=converted;
         }
         if (relative.has_root_path() || (!directory && !validName(relative.filename().native()))) return ERROR_INVALID_NAME;
+        if (listing || !member.empty()) {
+            if (std::find(relative.begin(),relative.end(),L"..")!=relative.end()) return ERROR_INVALID_NAME;
+            relative=relative.lexically_normal();
+            if (!relative.has_filename()) relative=relative.parent_path();
+            if (relative==L".") continue;
+            if (!member.empty() && relative!=member && !relative.native().starts_with(prefix)) continue;
+        }
         Path output=destination;
         for (const auto& part:directory?relative:relative.parent_path()) {
             if (part.empty() || part==L".") continue;
             if (!validName(part.native())) return ERROR_INVALID_NAME;
+            if (listing) {
+                const auto child=output/part;
+                if (listing->folders.try_emplace(child).second)
+                    listing->folders[output].push_back({part.native(),ULLONG_MAX});
+                output=child;
+                continue;
+            }
             if (probe) continue;
             output/=part;
             if (CreateDirectoryW(output.c_str(),nullptr)) {
@@ -117,6 +153,13 @@ DWORD readArchive(const Path& source,const Path& destination,vector<CreatedItem>
             const DWORD attrs=GetFileAttributesW(output.c_str());
             if ((attrs&(FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT))!=FILE_ATTRIBUTE_DIRECTORY)
                 return ERROR_INVALID_NAME;
+        }
+        if (listing) {
+            if (!directory) {
+                const auto length=api.size?api.size(entry):0;
+                listing->folders[output].push_back({relative.filename().native(),Bytes(std::max<__int64>(0,length))});
+            }
+            continue;
         }
         if (probe) {
             // 菜单只检查首个文件的数据开头，目录很多时不遍历整个包。
@@ -155,6 +198,124 @@ DWORD readArchive(const Path& source,const Path& destination,vector<CreatedItem>
         if (modified.dwHighDateTime || modified.dwLowDateTime) SetFileTime(file,nullptr,nullptr,&modified);
     }
 }
+
+struct ArchiveDialog {
+    Path source,folder,selected;
+    std::shared_ptr<ArchiveIndex> index=std::make_shared<ArchiveIndex>();
+    const vector<ArchiveIndex::Item>* rows=nullptr;
+    DialogShade shade;
+
+    void showFolder(HWND dialog,Path path) {
+        const auto list=GetDlgItem(dialog,ID_ROWS);
+        ListView_SetItemCount(list,0);
+        folder=std::move(path);
+        rows=&index->folders[folder];
+        EnableWindow(GetDlgItem(dialog,ID_PARENT),!folder.empty());
+        EnableWindow(GetDlgItem(dialog,IDOK),FALSE);
+        SetDlgItemTextW(dialog,ID_HINT,(source.filename()/folder).c_str());
+        ListView_SetItemCount(list,int(rows->size()));
+        if (!rows->empty()) ListView_EnsureVisible(list,0,FALSE);
+    }
+};
+
+INT_PTR CALLBACK archiveDialog(HWND dialog,UINT msg,WPARAM w,LPARAM l) {
+    if (msg==WM_INITDIALOG) {
+        SetWindowLongPtrW(dialog,DWLP_USER,l);
+        auto& view=*reinterpret_cast<ArchiveDialog*>(l);
+        view.shade.open(dialog);
+        SetWindowTextW(dialog,view.source.filename().c_str());
+        SetDlgItemTextW(dialog,ID_HINT,tr(Text::Reading));
+        SetDlgItemTextW(dialog,ID_PARENT,tr(Text::Up));
+        SetDlgItemTextW(dialog,IDOK,tr(Text::ExtractSelected));
+        SetDlgItemTextW(dialog,ID_EXTRACT_ALL,tr(Text::ExtractTo));
+        SetDlgItemTextW(dialog,IDCANCEL,tr(Text::Close));
+        for (int id:{ID_PARENT,IDOK,ID_EXTRACT_ALL}) EnableWindow(GetDlgItem(dialog,id),FALSE);
+        const auto list=GetDlgItem(dialog,ID_ROWS);
+        ListView_SetExtendedListViewStyle(list,LVS_EX_FULLROWSELECT|LVS_EX_DOUBLEBUFFER|LVS_EX_LABELTIP);
+        RECT rect;
+        GetClientRect(list,&rect);
+        column(list,0,tr(Text::Name),rect.right*3/4);
+        column(list,1,tr(Text::Size),rect.right/4-GetSystemMetrics(SM_CXVSCROLL));
+        std::thread([index=view.index,source=view.source] {
+            vector<CreatedItem> created;
+            const auto error=readArchive(source,{},created,nullptr,index.get());
+            if (!error) {
+                for (auto& [path,items]:index->folders) {
+                    if (index->cancelled) return;
+                    std::sort(items.begin(),items.end(),[](const auto& a,const auto& b){
+                        if ((a.size==ULLONG_MAX)!=(b.size==ULLONG_MAX)) return a.size==ULLONG_MAX;
+                        return StrCmpLogicalW(a.name.c_str(),b.name.c_str())<0;
+                    });
+                }
+            }
+            index->status=error;
+        }).detach();
+        SetTimer(dialog,1,60,nullptr);
+        return TRUE;
+    }
+    auto* view=reinterpret_cast<ArchiveDialog*>(GetWindowLongPtrW(dialog,DWLP_USER));
+    if (!view) return FALSE;
+    const auto list=GetDlgItem(dialog,ID_ROWS);
+    if (msg==WM_TIMER && w==1) {
+        const auto error=view->index->status.load();
+        if (error==ERROR_IO_PENDING) return TRUE;
+        KillTimer(dialog,1);
+        if (error) return EndDialog(dialog,IDABORT);
+        view->showFolder(dialog,{});
+        EnableWindow(GetDlgItem(dialog,ID_EXTRACT_ALL),TRUE);
+        return TRUE;
+    }
+    if (msg==WM_DESTROY) view->index->cancelled=true;
+    if (msg==WM_COMMAND) {
+        const auto id=LOWORD(w);
+        if (id==IDCANCEL || id==ID_EXTRACT_ALL) return EndDialog(dialog,id);
+        if (id==ID_PARENT) view->showFolder(dialog,view->folder.parent_path());
+        if (id==IDOK) {
+            const int row=ListView_GetNextItem(list,-1,LVNI_SELECTED);
+            if (row<0) return TRUE;
+            view->selected=view->folder/(*view->rows)[row].name;
+            return EndDialog(dialog,IDOK);
+        }
+        return TRUE;
+    }
+    if (msg!=WM_NOTIFY) return FALSE;
+    const auto header=reinterpret_cast<NMHDR*>(l);
+    if (header->hwndFrom!=list) return FALSE;
+    if (header->code==LVN_GETDISPINFOW) {
+        auto& item=reinterpret_cast<NMLVDISPINFOW*>(l)->item;
+        if (!(item.mask&LVIF_TEXT)) return FALSE;
+        const auto& entry=(*view->rows)[item.iItem];
+        const auto text=item.iSubItem?(entry.size==ULLONG_MAX?tr(Text::Folder):formatSize(entry.size)):entry.name;
+        lstrcpynW(item.pszText,text.c_str(),item.cchTextMax);
+    }
+    if (header->code==LVN_ITEMCHANGED || header->code==LVN_ODSTATECHANGED)
+        EnableWindow(GetDlgItem(dialog,IDOK),ListView_GetSelectedCount(list)>0);
+    if (header->code==NM_DBLCLK || header->code==NM_RETURN) {
+        const auto row=ListView_GetNextItem(list,-1,LVNI_SELECTED);
+        if (row<0) return TRUE;
+        const auto& entry=(*view->rows)[row];
+        if (entry.size!=ULLONG_MAX) return SendMessageW(dialog,WM_COMMAND,IDOK,0);
+        view->showFolder(dialog,view->folder/entry.name);
+    }
+    return FALSE;
+}
+}
+
+bool Window::browseArchive(const Path& source) {
+    ArchiveDialog view{source};
+    const auto result=DialogBoxParamW(GetModuleHandleW(nullptr),MAKEINTRESOURCEW(ID_ARCHIVE),hwnd,
+                                      archiveDialog,reinterpret_cast<LPARAM>(&view));
+    if (result==IDABORT || result==-1) return false;
+    if (result==IDCANCEL) return true;
+    const auto parent=chooseFolder(hwnd,tr(Text::ExtractDestination),source.parent_path());
+    if (parent.empty()) return true;
+    auto name=source.stem();
+    if (lower(name.extension().native())==L".tar") name=name.stem();
+    if (!validName(name.native())) name=tr(Text::ExtractFiles);
+    Job job{Extract,{source},parent/name};
+    job.archiveMember=std::move(view.selected);
+    queue(std::move(job));
+    return true;
 }
 
 bool canExtract(const Path& source) {
@@ -172,7 +333,7 @@ Result extractArchive(const Job& job,Transfer& transfer) {
         target=job.target.native()+L" ("+to_wstring(number)+L")";
     }
     vector<CreatedItem> created;
-    const auto error=readArchive(source,target,created,&transfer);
+    const auto error=readArchive(source,target,created,&transfer,nullptr,job.archiveMember);
     if (!error) {
         for (auto i=created.rbegin();i!=created.rend();++i) {
             if (!i->directory || !i->modified.dwHighDateTime) continue;

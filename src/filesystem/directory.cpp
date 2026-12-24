@@ -100,6 +100,32 @@ static Bytes ticks(FILETIME time) {
     return (Bytes(time.dwHighDateTime) << 32) | time.dwLowDateTime;
 }
 
+Bytes Scan::folderBytes(const Entry& entry) const {
+    if (!useSizeTotals && sizeCache.empty()) return ULLONG_MAX;
+    const auto total=folderSizes.get(entry.path(),hidden);
+    return total.visibleIn(*this,entry)?total.bytes:ULLONG_MAX;
+}
+
+bool SearchPage::accepts(const Entry& entry) {
+    const auto& criteria=scan.criteria;
+    if (criteria.filters.empty() && criteria.filter.empty()) return true;
+    if (!clock.dwHighDateTime) GetSystemTimeAsFileTime(&clock);
+    if (filterMedia) {
+        if (apartment==E_FAIL) apartment=CoInitializeEx(nullptr,COINIT_MULTITHREADED);
+        candidateMedia={};
+        candidateMedia.read(entry.path(),entry.attributes);
+    }
+    const auto size=entry.directory() && criteria.filters.contains(3)?scan.folderBytes(entry):entry.size;
+    if (!criteria.accepts(entry,ticks(clock),size,&candidateMedia)) return false;
+    if (filterProperties) {
+        if (apartment==E_FAIL) apartment=CoInitializeEx(nullptr,COINIT_MULTITHREADED);
+        if (!criteria.matchesProperties(entry)) return false;
+    }
+    if (filterMedia && filteredMedia.size()<scan.resultLimit+scan.lookahead && !batch.limited)
+        filteredMedia.push_back(candidateMedia);
+    return true;
+}
+
 void readDirectory(HWND window, int side, std::shared_ptr<Scan> scan, Path root,
                    unsigned hidden, int column, bool descending, bool recursive, Query query, bool downloads) {
     std::shared_ptr<Watch> owner;
@@ -137,8 +163,8 @@ void readDirectory(HWND window, int side, std::shared_ptr<Scan> scan, Path root,
     GetSystemTimeAsFileTime(&now);
     const auto earliest = query.days ? ticks(now) - 864000000000ULL * query.days : 0;
     vector<Path> directories{root};
-    Batch batch;
-    vector<const Entry*> rows;
+    Batch batch,final;
+    auto& rows=final.order;
     size_t scanned = 0;
     unsigned skipped = 0;
     size_t limit = 100;
@@ -153,8 +179,8 @@ void readDirectory(HWND window, int side, std::shared_ptr<Scan> scan, Path root,
         batch.items.reserve(limit);
         return true;
     };
-    Batch final;
     SearchPage page{final,*scan,column,descending};
+    const auto capacity=scan->resultLimit+scan->lookahead;
     while (!directories.empty() && !scan->stopSearch) {
         const auto folder = std::make_shared<const Path>(std::move(directories.back()));
         directories.pop_back();
@@ -182,10 +208,11 @@ void readDirectory(HWND window, int side, std::shared_ptr<Scan> scan, Path root,
             if (recursive && scanned % 2048 == 0 && !flush()) return;
             Entry entry{data.cFileName, folder, data.ftLastWriteTime,
                         (Bytes(data.nFileSizeHigh) << 32) | data.nFileSizeLow, data.dwFileAttributes,data.ftCreationTime};
-            if (column==3 && !recursive && entry.directory() && !scan->sizeCache.empty()) {
-                const auto total=folderSizes.get(entry.path(),hidden);
-                entry.size=total.visibleIn(*scan,entry)?total.bytes:ULLONG_MAX;
+            if (!recursive && page.filterProperties) {
+                if (page.apartment==E_FAIL) page.apartment=CoInitializeEx(nullptr,COINIT_MULTITHREADED);
+                if (!scan->criteria.matchesProperties(entry)) continue;
             }
+            if (column==3 && !recursive && entry.directory()) entry.size=scan->folderBytes(entry);
             if (recursive) {
                 if (entry.directory() && !(entry.attributes & FILE_ATTRIBUTE_REPARSE_POINT))
                     directories.push_back(entry.path());
@@ -193,12 +220,9 @@ void readDirectory(HWND window, int side, std::shared_ptr<Scan> scan, Path root,
                 if (!extensions.empty() && (entry.directory() || !extensions.contains(lower(entry.extension())))) continue;
                 if (entry.size < query.minimum || (query.maximum && entry.size > query.maximum)) continue;
                 if (ticks(entry.modified) < earliest) continue;
-                if (rows.size()+batch.items.size()==scan->resultLimit) {
-                    if (!final.limited) {
-                        final.items.reserve(scan->resultLimit);
-                        for (const auto* item:rows) final.items.push_back(*item);
-                        for (const auto& item:batch.items) final.items.push_back(item);
-                    }
+                if (!page.accepts(entry)) continue;
+                if (rows.size()+batch.items.size()==capacity) {
+                    if (!batch.items.empty() && !flush()) return;
                     page.consider(entry);
                     continue;
                 }
@@ -214,8 +238,7 @@ void readDirectory(HWND window, int side, std::shared_ptr<Scan> scan, Path root,
     }
     const DWORD error = batch.error;
     if (!batch.items.empty() && !flush()) return;
-    if (!final.limited) final.order=std::move(rows);
-    if (!sortBatch(final,*scan,column,descending,downloads && !recursive && column==1)) return;
+    if (!page.finish(downloads && !recursive && column==1)) return;
     final.finished = true;
     final.scanned = scanned;
     final.skipped = skipped;
@@ -295,7 +318,19 @@ struct RowLess {
         if (column==5) result=CompareFileTime(&a->created,&b->created);
         if (column==6 && a->attributes!=b->attributes)
             result=attributeText(a->attributes).compare(attributeText(b->attributes));
-        if (column>=7) {
+        if (column>=9) {
+            const auto left=media->find(a),right=media->find(b);
+            const bool knownLeft=left!=media->end() && !left->second.text.empty();
+            const bool knownRight=right!=media->end() && !right->second.text.empty();
+            if (knownLeft!=knownRight) return knownLeft;
+            if (knownLeft) {
+                const auto& x=left->second;
+                const auto& y=right->second;
+                const bool numeric=column==9 || column==12 || column==15 || column==17;
+                result=numeric?(x.number>y.number)-(x.number<y.number):StrCmpLogicalW(x.text.c_str(),y.text.c_str());
+            }
+        }
+        if (column==7 || column==8) {
             const auto value=[&](const Entry* entry)->Bytes {
                 const auto found=media->find(entry);
                 if (found==media->end()) return 0;
@@ -312,55 +347,104 @@ struct RowLess {
     }
 };
 
+void SearchPage::noteType(std::wstring_view name) {
+    if (name.size()<2 || batch.otherTypes.size()>=2048) return;
+    auto& recent=recentTypes[(name.back()*7+name[name.size()-2])%recentTypes.size()];
+    if (recent && name.ends_with(*recent)) return;
+    const auto dot=name.rfind(L'.');
+    if (dot!=wstring::npos) recent=&*batch.otherTypes.emplace(name.substr(dot)).first;
+}
+
+bool Batch::owns(const Entry* item) const {
+    const std::less<const Entry*> before;
+    return !items.empty() && !before(item,items.data()) && before(item,items.data()+items.size());
+}
+
+void SearchPage::prepare() {
+    if (batch.order.empty()) {
+        batch.order.reserve(batch.items.size());
+        for (const auto& item:batch.items) batch.order.push_back(&item);
+    }
+    if (column<7 && !scan.mediaFilter && !filterMedia) return;
+    if (apartment==E_FAIL) apartment=CoInitializeEx(nullptr,COINIT_MULTITHREADED);
+    for (size_t i=0;i<batch.order.size() && !scan.stopSearch;++i)
+        batch.loadColumn(batch.order[i],column,scan.mediaFilter,filterMedia?&filteredMedia[i]:nullptr);
+    vector<MediaInfo>().swap(filteredMedia);
+}
+
+void SearchPage::retain(Entry& entry,const Entry* original) {
+    auto& rest=batch.remainder;
+    if (!rest) return;
+    if (rest->items.size()==8*searchPage) {
+        rest.reset();
+        return;
+    }
+    auto& saved=rest->items.emplace_back(std::move(entry));
+    if (!batch.media.empty()) batch.relocateColumn(original,&saved,rest->media);
+}
+
 void SearchPage::consider(Entry& entry) {
     auto& heap=batch.order;
     const RowLess compare{column,descending,false,&batch.media};
-    const auto readMedia=[&](const Entry* item) {
-        if (scan.stopSearch || item->directory()) return;
-        MediaInfo info;
-        info.read(item->path(),item->attributes);
-        if (info.width || info.duration) batch.media.emplace(item,info);
-    };
     if (!batch.limited) {
         batch.limited=true;
-        heap.reserve(batch.items.size());
-        if (column>=7) apartment=CoInitializeEx(nullptr,COINIT_MULTITHREADED);
-        for (const auto& item:batch.items) {
-            if (column>=7) readMedia(&item);
-            heap.push_back(&item);
-        }
+        prepare();
         std::make_heap(heap.begin(),heap.end(),compare);
+        if (cacheEntries) {
+            batch.remainder=std::make_shared<Batch>();
+            // Metadata keys point into the buffer. Plain rows can grow on demand.
+            if (column>=7 || filterMedia) batch.remainder->items.reserve(8*searchPage);
+        }
     }
-    if (column>=7) readMedia(&entry);
-    if (!compare(&entry,heap.front())) {
-        if (column>=7) batch.media.erase(&entry);
+    const bool hasValues=column>=7 || filterMedia;
+    if (hasValues && !scan.stopSearch)
+        batch.loadColumn(&entry,column,scan.mediaFilter,filterMedia?&candidateMedia:nullptr);
+    const bool replace=compare(&entry,heap.front());
+    const auto& excluded=replace?*heap.front():entry;
+    if (!excluded.directory()) noteType(excluded.name);
+    if (!replace) {
+        retain(entry,&entry);
+        if (hasValues) batch.media.erase(&entry);
         return;
     }
     std::pop_heap(heap.begin(),heap.end(),compare);
-    auto* slot=&batch.items[heap.back()-batch.items.data()];
-    std::swap(*slot,entry);
-    if (column>=7) {
-        batch.media.erase(slot);
-        auto value=batch.media.extract(&entry);
-        if (value) {
-            value.key()=slot;
-            batch.media.insert(std::move(value));
-        }
+    const auto displaced=heap.back();
+    // Streamed rows are still on screen. Only replacements need private slots.
+    if (!batch.owns(displaced)) {
+        if (batch.items.empty()) batch.items.reserve(heap.size());
+        heap.back()=&batch.items.emplace_back();
+        if (batch.remainder) batch.items.back()=*displaced;
+    }
+    auto& slot=batch.items[heap.back()-batch.items.data()];
+    std::swap(slot,entry);
+    retain(entry,displaced);
+    if (hasValues) {
+        batch.media.erase(displaced);
+        batch.relocateColumn(&entry,&slot,batch.media);
     }
     std::push_heap(heap.begin(),heap.end(),compare);
 }
 
-bool sortBatch(Batch& batch,const Scan& scan,int column,bool descending,bool mixFolders) {
-    if ((column>=7 || scan.mediaFilter) && !(batch.limited && column>=7)) {
-        const auto hr=CoInitializeEx(nullptr,COINIT_MULTITHREADED);
-        for (const auto item:batch.order) {
-            if (scan.stopSearch) break;
-            if (item->directory()) continue;
-            MediaInfo info;
-            info.read(item->path(),item->attributes);
-            if (info.width || info.duration) batch.media.emplace(item,info);
-        }
-        if (SUCCEEDED(hr)) CoUninitialize();
+void Batch::relocateColumn(const Entry* from,const Entry* to,MediaValues& destination) {
+    auto value=media.extract(from);
+    if (!value) return;
+    value.key()=to;
+    destination.insert(std::move(value));
+}
+
+void Batch::loadColumn(const Entry* item,int column,bool withMedia,const MediaInfo* cached) {
+    if (item->directory() && column!=16 && column!=18) return;
+    ColumnValue value;
+    if (cached) static_cast<MediaInfo&>(value)=*cached;
+    if (!cached || column>=9) value.load(*item,column,!cached && withMedia);
+    if (value.width || value.duration || !value.text.empty()) media.emplace(item,std::move(value));
+}
+
+bool SearchPage::finish(bool mixFolders) {
+    if (!batch.limited) prepare();
+    if (SUCCEEDED(apartment)) {
+        CoUninitialize();
+        apartment=E_FAIL;
     }
     return sortRows(batch.order,column,descending,scan.cancelled,mixFolders,&batch.media);
 }

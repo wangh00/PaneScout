@@ -140,16 +140,14 @@ bool quickHeader(const Window& window,POINT point) {
     });
 }
 
-bool pinFolders(Window& window,const vector<Path>& sources) {
-    window.loadSettings(true);
-    const auto before=window.pins.size();
-    for (const auto& path:sources) {
-        if (window.pinAt(path)!=window.pins.end() || !PathIsDirectoryW(path.c_str())) continue;
-        window.pins.push_back(path);
-    }
-    if (before==window.pins.size()) return false;
-    window.saveSettings(L"pins");
-    return true;
+void pinFolders(Window& window,vector<Path> sources) {
+    ++window.shellWorkers;
+    std::thread([owner=window.hwnd,paths=std::move(sources)]() mutable {
+        SetThreadErrorMode(SEM_FAILCRITICALERRORS,nullptr);
+        std::erase_if(paths,[](const Path& path){return !PathIsDirectoryW(path.c_str());});
+        auto folders=std::make_unique<vector<Path>>(std::move(paths));
+        if (PostMessageW(owner,PinsReady,0,reinterpret_cast<LPARAM>(folders.get()))) folders.release();
+    }).detach();
 }
 
 class FileDropTarget final : public Microsoft::WRL::RuntimeClass<
@@ -245,8 +243,8 @@ public:
         POINT client{point.x,point.y};
         ScreenToClient(window.hwnd,&client);
         if (canPin && quickHeader(window,client)) {
-            const auto pinned=pinFolders(window,sources);
-            *effect=pinned?(allowedEffects&DROPEFFECT_LINK?DROPEFFECT_LINK:DROPEFFECT_COPY):DROPEFFECT_NONE;
+            pinFolders(window,std::move(sources));
+            *effect=allowedEffects&DROPEFFECT_LINK?DROPEFFECT_LINK:DROPEFFECT_COPY;
             return DragLeave();
         }
         const auto destination=springOpened && abs(client.x-anchor.x)<=4 && abs(client.y-anchor.y)<=4
@@ -300,7 +298,7 @@ void Window::drop(HDROP files) {
     auto items=droppedPaths(files);
     DragFinish(files);
     if (quickHeader(*this,point)) {
-        pinFolders(*this,items);
+        pinFolders(*this,std::move(items));
         return;
     }
     const auto target=hitTarget(*this,point);

@@ -270,6 +270,13 @@ void Window::menu(POINT point,bool context) {
         popup.add(Reveal,tr(Text::Reveal),L"\uE838");
         tagChoices(popup.group(tr(Text::Tags),L"\uE8EC"),paths);
         const auto& first=*pane().visible[ListView_GetNextItem(pane().list,-1,LVNI_SELECTED)];
+        if (!first.directory() && count==1) {
+            auto& edit=popup.group(tr(Text::EditProperties),L"\uE70F");
+            edit.add(EditTitle,tr(Text::DocTitle),L"");
+            edit.add(EditAuthor,tr(Text::Author),L"");
+            edit.add(EditRating,tr(Text::Rating),L"");
+        }
+        popup.add(ShareFiles,tr(Text::ShareFiles),L"\uE72D");
         if (first.directory() && count==1)
             popup.add(Pin,tr(pinAt(paths.front())==pins.end()?Text::PinDrive:Text::UnpinDrive),L"\uE840");
         if (first.directory() && !tab().searching() && sizeMode!=SizeMode::Off) {
@@ -313,8 +320,9 @@ void Window::menu(POINT point,bool context) {
     create.add(NewFolder,tr(Text::NewFolder),L"\uE8F4",L"Ctrl+Shift+N");
     create.add(NewFile,tr(Text::NewFile),L"\uE7C3");
     create.add(Templates,tr(Text::Templates),L"\uE8A5");
-    if (!transfer && !undo.empty()) popup.add(Undo,tr(Text::Undo),L"\uE7A7",L"Ctrl+Z");
-    if (!transfer && !redo.empty()) popup.add(Redo,tr(Text::Redo),L"\uE7A6",L"Ctrl+Y");
+    const bool canReplay=!historyBusy();
+    if (canReplay && !undo.empty()) popup.add(Undo,tr(Text::Undo),L"\uE7A7",L"Ctrl+Z");
+    if (canReplay && !redo.empty()) popup.add(Redo,tr(Text::Redo),L"\uE7A6",L"Ctrl+Y");
     if (!selected || !context) {
         auto& terminal=popup.group(tr(Text::OpenTerminal),L"\uE756");
         terminal.add(TerminalCmd,L"CMD",L"\uE756");
@@ -345,11 +353,12 @@ void Window::menu(POINT point,bool context) {
     for (int i=0;i<int(std::size(extraHeaders));++i)
         columns.add(ShowCreated+i,tr(extraHeaders[i]),L"",L"",bool(tab().columns&(8<<i)));
     if (!tab().searching()) columns.add(ShowPath,tr(Text::ParentFolder),L"",L"",bool(tab().columns&pathColumnBit));
-    if (!tab().searching()) {
+    {
         auto& group=view.group(tr(Text::GroupBy),L"\uE8FD");
         group.add(GroupNone,tr(Text::NoGrouping),L"",L"",!pane().grouped());
         constexpr Command actions[]{GroupName,GroupDates,GroupType,GroupSize};
         for (int i=0;i<4;++i) group.add(actions[i],tr(names[i]),L"",L"",pane().grouped() && tab().group==i+1);
+        if (tab().searching()) group.add(GroupParent,tr(Text::ParentFolder),L"",L"",tab().group==5);
     }
     if (!tab().searching()) {
         auto& preset=view.group(tr(Text::FolderTemplate),L"\uE8B7");
@@ -645,8 +654,28 @@ void Window::command(Command action,int index) {
     if (action==RefreshDrives) return refreshDrives(true);
     if (action==EditQuickAccess) return editQuickAccess();
     if (action==MoreResults) {
-        tab().resultLimit+=searchPage;
-        return refresh(active);
+        auto& searchPane=pane();
+        if (searchPane.loading || !searchPane.limited) return;
+        auto& current=searchPane.current();
+        current.resultLimit+=searchPage;
+        if (current.fast) searchPane.scan->requestedLimit=current.resultLimit;
+        InvalidateRect(hwnd,nullptr,FALSE);
+        if (!searchPane.nextPage.empty()) return searchPane.appendPage();
+        if (!searchPane.remainder && !current.fast) return refresh(active);
+        searchPane.loading=true;
+        if (!searchPane.remainder)
+            return searchPane.engine->submit(&searchPane,hwnd,active,
+                {searchPane.scan,current.expression,current.sort,current.descending,hidden},false);
+        std::thread([window=hwnd,side=active,scan=searchPane.scan,rest=searchPane.remainder,
+                     column=current.sort,descending=current.descending] {
+            rest->order.reserve(rest->items.size());
+            for (const auto& item:rest->items) rest->order.push_back(&item);
+            if (!sortRows(rest->order,column,descending,scan->cancelled,false,&rest->media)) return;
+            Batch ready;
+            ready.remainder=rest;
+            scan->send(window,side,std::move(ready));
+        }).detach();
+        return;
     }
     if (action==Settings) return settings();
     if (action==Hidden || action==ShowProtected) {
@@ -672,7 +701,7 @@ void Window::command(Command action,int index) {
         saveSettings(L"compact");
         return;
     }
-    if (action>=GroupNone && action<=ShowPath) return changeView(action);
+    if (action==GroupParent || (action>=GroupNone && action<=ShowPath)) return changeView(action);
     if (action==CheckItems) {
         checkItems=!checkItems;
         saveSettings(L"checkItems");
@@ -707,7 +736,7 @@ void Window::command(Command action,int index) {
         return;
     }
     if (action==PasteLink) return paste(tab().path,true);
-    if (action>=ShowTool) return toolCommand(action,index);
+    if (action>=ShowTool && action<=ToggleTags) return toolCommand(action,index);
     if (action==PermanentDelete && tool==Tool::Browse) {
         auto paths=pane().selected();
         if (paths.empty() || transfer) return;
@@ -764,6 +793,11 @@ void Window::command(Command action,int index) {
                 start(0);
             }
             toggleDual();
+            auto& right=panes[1];
+            right.tabs.clear();
+            right.tabs.emplace_back(places.front().path);
+            right.index=0;
+            right.width=0;
             return;
         }
         if (index==p.index) p.remember();
@@ -822,6 +856,10 @@ void Window::command(Command action,int index) {
         if (!t.fast) {
             p.checkpoint();
             t.filters.clear();
+            if (!t.recursive) {
+                t.group=0;
+                t.collapsed.clear();
+            }
             if (t.sort>=5) t.sort=0;
             t.expression=t.filter;
         }
@@ -908,6 +946,10 @@ void Window::command(Command action,int index) {
         t.suspended.reset();
         p.checkpoint();
         t.filters.clear();
+        if (!t.searching()) {
+            t.group=0;
+            t.collapsed.clear();
+        }
         t.query=std::move(query);
         t.filter.clear();
         t.selection.clear();
@@ -943,32 +985,37 @@ void Window::command(Command action,int index) {
     case Redo:
         return replay(action);
     default: {
-        const auto paths=p.selected();
-        if (paths.empty()) return;
-        const auto& first=paths.front();
-        if (action==Properties && paths.size()>1) return multiProperties(paths);
-        if (action==Open && paths.size()>1) {
-            if (paths.size()>15 && MessageBoxW(hwnd,tr(Text::OpenMany),L"Wclar",
-                MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2)!=IDYES) return;
-            vector<Path> folders;
-            for (const auto& path:paths) {
-                const auto attributes=GetFileAttributesW(path.c_str());
-                if (attributes!=INVALID_FILE_ATTRIBUTES && (attributes&FILE_ATTRIBUTE_DIRECTORY)) {
-                    folders.push_back(path);
-                    continue;
-                }
-                SHELLEXECUTEINFOW open{sizeof(open)};
-                open.hwnd=hwnd;
-                open.lpFile=path.c_str();
-                open.nShow=SW_SHOWNORMAL;
-                if (!ShellExecuteExW(&open)) break;
+        if (action==Open && ListView_GetSelectedCount(p.list)>1) {
+            vector<Path> folders,files;
+            for (int row=ListView_GetNextItem(p.list,-1,LVNI_SELECTED);row>=0;row=ListView_GetNextItem(p.list,row,LVNI_SELECTED)) {
+                const auto& entry=*p.visible[row];
+                if (entry.folder) (entry.directory()?folders:files).push_back(entry.path());
             }
+            if (folders.size()+files.size()>15 && MessageBoxW(hwnd,tr(Text::OpenMany),L"Wclar",
+                MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2)!=IDYES) return;
+            if (!files.empty()) std::thread([files=std::move(files)] {
+                const auto status=OleInitialize(nullptr);
+                for (const auto& path:files) {
+                    SHELLEXECUTEINFOW open{sizeof(open)};
+                    open.fMask=SEE_MASK_NOASYNC;
+                    open.lpFile=path.c_str();
+                    open.nShow=SW_SHOWNORMAL;
+                    if (!ShellExecuteExW(&open)) break;
+                }
+                if (SUCCEEDED(status)) OleUninitialize();
+            }).detach();
             for (auto& path:folders) p.tabs.emplace_back(std::move(path));
             if (!folders.empty()) selectTab(int(p.tabs.size())-int(folders.size()));
             return;
         }
+        const auto paths=p.selected();
+        if (paths.empty()) return;
+        const auto& first=paths.front();
+        if (action==ShareFiles) return shareFiles(paths);
+        if (action>=EditTitle && action<=EditRating) return editProperty(first,action);
+        if (action==Properties && paths.size()>1) return multiProperties(paths);
         if (action==Open && p.visible[ListView_GetNextItem(p.list,-1,LVNI_SELECTED)]->directory()) return navigate(first);
-        if (action==Open && PathMatchSpecW(first.c_str(),L"*.zip;*.lnk")) return openLocation(first);
+        if (action==Open && (PathMatchSpecW(first.c_str(),L"*.lnk") || browsableArchive(first))) return openLocation(first);
         if (action==Open || action==Properties) {
             SHELLEXECUTEINFOW info{sizeof(info)};
             info.fMask=SEE_MASK_INVOKEIDLIST|SEE_MASK_FLAG_NO_UI|SEE_MASK_FLAG_DDEWAIT|SEE_MASK_NOASYNC;
@@ -1070,12 +1117,15 @@ bool Window::key(MSG& msg) {
             if (key==VK_TAB) selectTab(int((p.index+(shift?p.tabs.size()-1:1))%p.tabs.size()));
             if (key=='T' && !shift) command(NewTab);
             if (key=='T' && shift && !p.closed.empty()) {
-                if (p.closed.back().offline) {
+                const auto available=std::find_if(p.closed.rbegin(),p.closed.rend(),[](const Tab& item) {
+                    return !item.offline && !item.suspended;
+                });
+                if (available==p.closed.rend()) {
                     showError(hwnd,tr(Text::OfflineVolume));
                     return true;
                 }
-                p.tabs.push_back(std::move(p.closed.back()));
-                p.closed.pop_back();
+                p.tabs.push_back(std::move(*available));
+                p.closed.erase(std::prev(available.base()));
                 selectTab(int(p.tabs.size())-1);
             }
             if (key>='1' && key<='9' && key-'1'<p.tabs.size()) selectTab(int(key-'1'));
@@ -1198,7 +1248,8 @@ bool Window::key(MSG& msg) {
         }
         if (key==VK_RETURN && msg.hwnd==p.filter) {
             focus(active);
-            if (!p.visible.empty()) ListView_SetItemState(p.list,p.groupRows.empty()?0:1,LVIS_FOCUSED|LVIS_SELECTED,LVIS_FOCUSED|LVIS_SELECTED);
+            const auto first=std::ranges::find_if(p.visible,[](const Entry* entry){return bool(entry->folder);});
+            if (first!=p.visible.end()) ListView_SetItemState(p.list,int(first-p.visible.begin()),LVIS_FOCUSED|LVIS_SELECTED,LVIS_FOCUSED|LVIS_SELECTED);
             return true;
         }
         if (key==VK_TAB) {focus(active);return true;}
