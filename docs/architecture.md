@@ -22,9 +22,17 @@ A pane starts a scan for its current tab. Workers queue batches and notify the w
 - **Conditional search** enumerates the directory tree on demand. It can filter by name, extension, size and modification date.
 - **Indexed search** keeps a catalog per root, persists it under `%USERPROFILE%/.panescout/Index` and checks cached data against the volume. Full-volume NTFS enumeration and journal updates depend on access and volume support. Directory walking and change notifications cover other cases.
 
+## Folder size cache
+
+A single size worker batches requests for the same volume and visibility settings. It checks the NTFS change journal once per batch and looks up visible folders by volume serial number and file ID. The Windows WinSQLite component stores a directory's parent ID, direct file bytes, recursive total and update state. The UI reads only the in-memory totals. Its path cache and the database page cache each target 1 MiB, excluding working buffers and runtime overhead.
+
+Changed directories need enumeration. Ancestors with changed descendants can reuse their direct bytes and untouched branches. A postorder traversal commits completed descendants even if navigation cancels a request. The worker saves the journal checkpoint and tree changes together. Missing journal coverage invalidates the affected scope. If the store or journal is unavailable, measurement falls back to directory traversal.
+
+The database is capped at 32 MiB and 30,000 independent roots. Eviction removes whole old trees. The database can use a temporary rollback journal while writing. The legacy totals.bin has no parent links and is ignored. Clearing the folder size cache removes both formats.
+
 ## Local files
 
-The data directory is `.panescout` under the Windows profile folder (`FOLDERID_Profile`). On creation, PaneScout imports recognized files from the legacy `Data` directory beside the executable. `settings.json` holds preferences, tags, pins and workspaces. `Index/*.mfi` contains search catalogs and `FolderSize/totals.bin` stores folder totals. Batch rename can write a recovery record in `Recovery` before renaming items. These files can include private file names and paths. The release workflow publishes the license-bearing `PaneScout.exe` and a signed `update.json` manifest.
+The data directory is `.panescout` under the Windows profile folder (`FOLDERID_Profile`). On creation, PaneScout imports recognized files from the legacy `Data` directory beside the executable. `settings.json` holds preferences, tags, pins and workspaces. `Index/*.mfi` contains search catalogs and `FolderSize/tree.db` stores folder totals. Batch rename can write a recovery record in `Recovery` before renaming items. These files can include private file names and paths. The release workflow publishes the license-bearing `PaneScout.exe` and a signed `update.json` manifest.
 
 ## Software updates
 

@@ -12,14 +12,25 @@ constexpr UINT tagMenuBase=720;
 struct PathOrder {
     bool operator()(const Path& a,const Path& b) const {return _wcsicmp(a.c_str(),b.c_str())<0;}
 };
-using TagMap=std::map<Path,unsigned,PathOrder>;
+struct FileTag {
+    unsigned mask=0;
+    DWORD serial=0;
+    Bytes id=0;
+    bool replaced=false;
+    bool operator==(const FileTag&) const = default;
+};
+using TagMap=std::map<Path,vector<FileTag>,PathOrder>;
+struct TagReview {
+    TagMap before,after;
+    std::atomic_bool ready=false;
+};
 
 enum Command {
     NewFolder = 100, Cut, Copy, Paste, Rename, Recycle, More, Dual, Preview, Tasks,
     Back, Forward, Up, Refresh, Search, ClearFilter, Pin, NewTab, CloseTab, SwitchTab,
     Place, SaveSpace, LoadSpace, RemoveSpace, Open, Reveal, Properties, CopyPath,
     CopyAcross, MoveAcross, NewWindow, Hidden, Extensions, Compact, Undo, Redo, Restore, PermanentDelete, Shortcut, Stop, CancelPending,
-    Details, SmallIcons, MediumIcons, LargeIcons, GroupDates, CrumbMenu, PauseJob, CancelJob,
+    Details, SmallIcons, MediumIcons, LargeIcons, ExtraIcons, ListMode, TilesMode, ContentMode, GroupDates, CrumbMenu, PauseJob, CancelJob,
     PreviousPage, NextPage, PlayMedia, SortName, SortDate, SortType, SortSize, ShowDate, ShowType, ShowSize,
     Splitter, PreviewSplitter, TabMenu, NewFile, Fast, Scope, Reindex, SearchHelp,
     TreeToggle, TreeOpen, DriveOpen, RefreshDrives, OpenWith, ChooseApp, ShellMenu, ShellAction, FolderAction, ArchiveAction,
@@ -30,7 +41,8 @@ enum Command {
     DriveMenu, DriveEject, DriveDisconnect, DriveShell, DriveRename, DriveSpace, DriveSearch,
     NewMenu, Templates, CheckItems, SelectNone, InvertSelection, DropMenu, InfoPane,
     GroupNone, GroupName, GroupType, GroupSize, ShowCreated, ShowAttr, ShowPixels, ShowDuration,
-    ShowProtected, MapDrive, TerminalCmd, TerminalPS, TerminalWT, FullScreen, ColumnFilter
+    ShowProtected, MapDrive, TerminalCmd, TerminalPS, TerminalWT, FullScreen, ColumnFilter, History, PortableDevices, NetworkPage, UsePane,
+    NetworkPlaces, TabActions, RetryTask, ViewGeneral, ViewPictures, ViewMusic, ViewVideos
 };
 
 struct FolderView {
@@ -43,7 +55,13 @@ struct FolderView {
     int columns=7;
 };
 
+struct OfflineDrive {
+    Path root;
+    DWORD serial;
+};
+
 struct Location : FolderView {
+    std::shared_ptr<const OfflineDrive> offline;
     Path path;
     std::unordered_set<wstring> collapsed;
     struct Filter {
@@ -67,7 +85,16 @@ struct Location : FolderView {
 
 };
 
+struct SuspendedLocation {
+    Location location;
+    Path root;
+    DWORD serial;
+    bool reopen;
+};
+
 struct Tab : Location {
+    bool pinned=false;
+    std::shared_ptr<const SuspendedLocation> suspended;
     std::deque<Location> previous,next;
     explicit Tab(Path initial) { setPath(std::move(initial)); }
     void setPath(Path destination);
@@ -124,6 +151,8 @@ struct Pane {
 };
 
 struct Workspace {
+    bool computer=false;
+    int active=0;
     wstring name;
     bool dual = false;
     int split = 50;
@@ -137,7 +166,8 @@ struct PlaceItem {
     Path path;
 };
 
-constexpr UINT SettingsChanged=WM_APP+26;
+constexpr UINT NetworkReady=WM_APP+30;
+constexpr UINT SettingsChanged=WM_APP+26, TagRenamed=WM_APP+28, TagsReviewed=WM_APP+29;
 void notifySettings(HWND source);
 constexpr UINT DriveReady = WM_APP + 6;
 constexpr UINT BranchReady = WM_APP + 7;
@@ -154,6 +184,10 @@ struct CrumbResult {
 };
 
 struct Volume {
+    UINT kind=DRIVE_UNKNOWN;
+    bool usb=false;
+    DWORD disk=MAXDWORD, serial=0, priorSerial=0;
+    ULONGLONG started=GetTickCount64();
     Text type=Text::Disk;
     wstring name;
     Bytes total=0, free=0;
@@ -166,6 +200,8 @@ struct Drive {
     Path path;
     std::shared_ptr<Volume> volume;
     wstring title() const;
+    DWORD serial() const {return volume->ready?volume->serial:volume->priorSerial;}
+    UINT kind() const { return volume->ready?volume->kind:GetDriveTypeW(path.c_str()); }
 };
 
 struct Branch;
@@ -230,6 +266,10 @@ struct Job {
     Command playback{};
     Changes expected;
     TagMap savedTags;
+    bool disconnected=false;
+    bool uses(const Path& root) const;
+    void paths(const std::function<void(const Path&,bool)>& visit) const;
+    std::shared_ptr<void> reserve() const;
 };
 struct Result {
     Text state;
@@ -237,9 +277,15 @@ struct Result {
     DWORD createError=ERROR_SUCCESS;
     wstring detail;
     std::shared_ptr<ITEMIDLIST> recycled;
+    struct Retry {
+        Command action;
+        Path target;
+    };
+    std::shared_ptr<const Retry> retry;
     wstring message() const { return tr(state)+detail; }
 };
 struct Transfer {
+    std::shared_ptr<void> reservation;
     std::mutex lock;
     vector<Result> results;
     Changes moves;
@@ -295,17 +341,35 @@ struct Window {
     void terminal(Command action);
     Microsoft::WRL::ComPtr<ITaskbarList3> taskbar;
     void transferProgress();
-    ULONG associationWatch{};
+    ULONG associationWatch{},renameWatch{};
     int dpi = 96, active = 0, split = 50, previewWidth = 300;
     Microsoft::WRL::ComPtr<IExplorerBrowser> browser;
+    Microsoft::WRL::ComPtr<IShellItem> shellRoot;
     Path archivePath, driveTarget;
     Tool shellReturn=Tool::Browse;
-    void openShell(const Path& zip={});
+    Command shellPage=RecyclePage;
+    wstring shellTitle() const;
+    void openShell(const Path& zip={},Command page=RecyclePage,PCIDLIST_ABSOLUTE server=nullptr);
+    struct NetworkRequest {
+        Path path;
+        int side;
+        bool server,typed;
+        std::atomic_bool ready=false;
+        HRESULT status=S_OK;
+        DWORD attributes=0;
+        PIDLIST_ABSOLUTE id=nullptr;
+        ~NetworkRequest() { CoTaskMemFree(id); }
+    };
+    std::shared_ptr<NetworkRequest> networkRequest;
+    void networkReady();
+    void networkPlaces();
+    void rememberAddress(const Path& path);
     void closeShell();
     void shellCommand(Command action);
     void driveMenu(const Path& root,POINT screen);
     void driveCommand(Command action);
-    void openLocation(Path path);
+    void openLocation(Path path,bool typed=false);
+    void openResolved(const Path& path,DWORD attributes,bool typed);
     void addressInput(wstring text);
     struct Template { wstring extension; Path source; vector<BYTE> bytes; wstring name; };
     struct TemplateList {
@@ -331,12 +395,23 @@ struct Window {
     Pane panes[2];
     RECT sidebar{}, previewRect{}, content{};
     vector<PlaceItem> places;
+    inline static vector<Window*> liveWindows;
+    inline static vector<Path> ejecting;
+    vector<Path> fixedRoots() const;
+    inline static DWORD pendingVolumes=0, removedVolumes=0;
     vector<Drive> drives;
     vector<TreeItem> tree;
+    bool sidebarFocus=false;
+    int treeCursor=-1, cardCursor=-1;
+    Path revealTree,expandChildren;
+    void revealBranch();
+    bool navigationKey(UINT key,bool shift);
     bool computerExpanded=false;
     bool tagsExpanded=true;
     int computerScroll=0, computerMaxScroll=0;
-    vector<Path> pins, crumbChoices;
+    vector<Path> pins, crumbChoices, addresses;
+    int menuTab=0;
+    void retryTask();
     std::map<Path,FolderView,PathOrder> views;
     std::map<Path,FolderView,PathOrder> pendingViews;
     void saveView(Pane* changed=nullptr);
@@ -376,7 +451,12 @@ struct Window {
     void replay(Command direction);
     void recordCreated(const Path& path);
     inline static Path data;
-    inline static bool resume=false;
+    inline static bool resume=false, restoreStartup=false, independent=false;
+    inline static vector<Workspace> startup;
+    bool reopenWindows=false;
+    void saveWindows(bool shutdown);
+    void loadWindows();
+    void applyWorkspace(Workspace space);
     Workspace captureSpace() const;
     bool saveSession() const;
     bool restoreSession();
@@ -386,6 +466,12 @@ struct Window {
     Tool tool=Tool::Browse;
     TagMap tags;
     int tagFilter=allTags;
+    DWORD tagVolume(const Path& path) const;
+    std::shared_ptr<TagReview> tagReview;
+    std::map<Path,Path,PathOrder> tagRenames;
+    void reviewTags();
+    void scheduleTags();
+    void finishTags();
     unsigned tagMask(const Path& path) const;
     void tagChoices(Popup& popup,const vector<Path>& paths) const;
     void tagMenu(POINT point,bool context);
@@ -477,10 +563,10 @@ struct Window {
     void button(HDC dc, RECT r, Command cmd, int side, int index, const wstring& icon,
                 const wstring& name, bool selected=false, bool enabled=true);
     void focus(int side);
-    void start(int side, bool rebuildIndex = false);
+    void start(int side, bool rebuildIndex = false, std::shared_ptr<Scan> previousScan = {});
     void queryIndex(int side,bool rebuild=false);
-    void scheduleSizes(int side);
-    void measureSizes(int side,bool manual);
+    void scheduleSizes(int side,bool viewChanged=true);
+    void measureSizes(int side,SizeWork work);
     wstring sizeText(Pane& pane,const Entry& entry);
     void resetSizes(bool clear);
     bool editQuery(Query& query);
@@ -503,7 +589,11 @@ struct Window {
     void displaySpace(bool reset);
     void drawSpace(HDC dc);
     LRESULT spaceNotify(NMHDR* header);
-    void refreshDrives();
+    void refreshDrives(bool force=false,DWORD changedMask=0);
+    void disconnectTasks(const Path& root);
+    void releaseDrive(const Path& root,DWORD serial,bool eject);
+    void resumeDrives(bool rollback=false);
+    static bool conflicts(const Job& job,const Window* owner);
     void resetTree();
     void toggleBranch(int index);
     void insertBranches();

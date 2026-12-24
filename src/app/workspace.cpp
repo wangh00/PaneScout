@@ -9,7 +9,7 @@ namespace {
 void readView(const JsonObject& obj,FolderView& view) {
     view.sort=std::clamp(int(obj.GetNamedNumber(L"sort")),0,8);
     view.descending=obj.GetNamedBoolean(L"descending");
-    view.grid=std::clamp(int(obj.GetNamedNumber(L"grid",0)),0,3);
+    view.grid=std::clamp(int(obj.GetNamedNumber(L"grid",0)),0,7);
     const int previous=obj.GetNamedBoolean(L"groupDates",view.group==2)?2:0;
     view.group=std::clamp(int(obj.GetNamedNumber(L"group",previous)),0,4);
     view.columns=std::clamp(int(obj.GetNamedNumber(L"columns",7)),0,127);
@@ -47,6 +47,8 @@ JsonObject writeView(const FolderView& view) {
 
 Workspace readSpace(const JsonObject& object) {
     Workspace space;
+    space.computer=object.GetNamedBoolean(L"computer",false);
+    space.active=object.GetNamedNumber(L"active",0)==1?1:0;
     space.name=object.GetNamedString(L"name").c_str();
     space.dual=object.GetNamedBoolean(L"dual");
     space.split=std::clamp(int(object.GetNamedNumber(L"split")),35,65);
@@ -54,6 +56,7 @@ Workspace readSpace(const JsonObject& object) {
         for (auto record:object.GetNamedArray(i?L"right":L"left")) {
             const auto t=record.GetObject();
             Tab saved(t.GetNamedString(L"path").c_str());
+            saved.pinned=t.GetNamedBoolean(L"pinned",false);
             saved.filter=t.GetNamedString(L"filter").c_str();
             readView(t,saved);
             saved.viewLoaded=true;
@@ -69,6 +72,8 @@ Workspace readSpace(const JsonObject& object) {
 
 JsonObject writeSpace(const Workspace& space) {
     JsonObject object;
+    object.SetNamedValue(L"computer",JsonValue::CreateBooleanValue(space.computer));
+    object.SetNamedValue(L"active",JsonValue::CreateNumberValue(space.active));
     object.SetNamedValue(L"name",JsonValue::CreateStringValue(space.name));
     object.SetNamedValue(L"dual",JsonValue::CreateBooleanValue(space.dual));
     object.SetNamedValue(L"split",JsonValue::CreateNumberValue(space.split));
@@ -76,6 +81,7 @@ JsonObject writeSpace(const Workspace& space) {
         JsonArray tabs;
         for (const auto& tab:space.tabs[i]) {
             auto t=writeView(tab);
+            if (tab.pinned) t.SetNamedValue(L"pinned",JsonValue::CreateBooleanValue(true));
             t.SetNamedValue(L"path",JsonValue::CreateStringValue(tab.path.c_str()));
             t.SetNamedValue(L"filter",JsonValue::CreateStringValue(tab.filter));
             if (tab.downloads) {
@@ -95,7 +101,19 @@ TagMap readTags(const JsonObject& config) {
     if (config.HasKey(L"tags")) {
         for (const auto& item:config.GetNamedObject(L"tags")) {
             const int mask=int(item.Value().GetNumber());
-            if (mask>0 && mask<(1<<allTags)) tags.emplace(item.Key().c_str(),unsigned(mask));
+            if (mask>0 && mask<(1<<allTags)) tags[item.Key().c_str()].push_back({unsigned(mask)});
+        }
+    }
+    if (config.HasKey(L"tagFiles")) {
+        for (const auto& item:config.GetNamedArray(L"tagFiles")) {
+            const auto fields=item.GetArray();
+            const auto code=fields.GetStringAt(3);
+            wchar_t* end{};
+            const auto id=wcstoull(code.c_str(),&end,10);
+            const int mask=int(fields.GetNumberAt(1));
+            const auto serial=DWORD(fields.GetNumberAt(2));
+            if (*end || !serial || mask<=0 || mask>=(1<<allTags)) continue;
+            tags[fields.GetStringAt(0).c_str()].push_back({unsigned(mask),serial,id,fields.GetBooleanAt(4)});
         }
     }
     return tags;
@@ -115,6 +133,11 @@ void readLists(const JsonObject& config,Window& window) {
             readView(pair.Value().GetObject(),window.views[Path(pair.Key().c_str())]);
     }
     for (const auto& [path,view]:window.pendingViews) window.views[path]=view;
+    window.addresses.clear();
+    for (const auto& entry:config.GetNamedArray(L"addresses",JsonArray())) {
+        if (window.addresses.size()==16) break;
+        window.addresses.emplace_back(entry.GetString().c_str());
+    }
     window.pins=std::move(pins);
     window.spaces=std::move(spaces);
     auto tags=readTags(config);
@@ -183,8 +206,6 @@ void Window::initializeData(const Path& profile) {
             if (config && config.HasKey(L"pins") && config.HasKey(L"workspaces"))
                 copy(L"settings.json");
         }
-        if (local(legacy/L"FolderSize") && local(legacy/L"FolderSize"/L"totals.bin"))
-            copy(Path(L"FolderSize")/L"totals.bin");
         for (const Path dir:{L"Recovery",L"Index"}) {
             if (!local(legacy/dir)) continue;
             for (const auto& entry:fs::directory_iterator(legacy/dir)) {
@@ -238,6 +259,7 @@ void Window::loadSettings(bool refreshSettings) {
         extensions=config.GetNamedBoolean(L"extensions");
         compact=config.GetNamedBoolean(L"compact");
         theme=std::clamp(int(config.GetNamedNumber(L"theme",0)),0,2);
+        reopenWindows=config.GetNamedBoolean(L"reopenWindows",false);
         checkItems=config.GetNamedBoolean(L"checkItems",false);
         if (!refreshSettings) return;
         if (oldTheme!=theme) applyTheme(theme);
@@ -303,6 +325,20 @@ void Window::saveSettings(std::wstring_view key,const wstring& name,const std::f
             flag(L"extensions",extensions);
             flag(L"compact",compact);
             flag(L"checkItems",checkItems);
+            flag(L"reopenWindows",reopenWindows);
+            if (key==L"addresses") {
+                JsonArray paths;
+                if (!name.empty()) {
+                    paths.Append(JsonValue::CreateStringValue(name));
+                    for (const auto& entry:config.GetNamedArray(L"addresses",JsonArray())) {
+                        if (paths.Size()==16) break;
+                        if (_wcsicmp(entry.GetString().c_str(),name.c_str())) paths.Append(entry);
+                    }
+                }
+                config.SetNamedValue(L"addresses",paths);
+                addresses.clear();
+                for (const auto& path:paths) addresses.emplace_back(path.GetString().c_str());
+            }
             if (fresh || key==L"theme") config.SetNamedValue(L"theme",JsonValue::CreateNumberValue(theme));
             if (fresh || key==L"appearance") {
                 JsonObject style;
@@ -322,8 +358,24 @@ void Window::saveSettings(std::wstring_view key,const wstring& name,const std::f
             if (editTags && !tagsChanged && pendingViews.empty()) return true;
             if (fresh || tagsChanged) {
                 JsonObject colors;
-                for (const auto& [path,mask]:tags) colors.SetNamedValue(path.c_str(),JsonValue::CreateNumberValue(mask));
+                JsonArray files;
+                for (const auto& [path,records]:tags) {
+                    for (const auto& record:records) {
+                        if (!record.serial) {
+                            colors.SetNamedValue(path.c_str(),JsonValue::CreateNumberValue(record.mask));
+                            continue;
+                        }
+                        JsonArray fields;
+                        fields.Append(JsonValue::CreateStringValue(path.c_str()));
+                        fields.Append(JsonValue::CreateNumberValue(record.mask));
+                        fields.Append(JsonValue::CreateNumberValue(record.serial));
+                        fields.Append(JsonValue::CreateStringValue(to_wstring(record.id)));
+                        fields.Append(JsonValue::CreateBooleanValue(record.replaced));
+                        files.Append(fields);
+                    }
+                }
                 config.SetNamedValue(L"tags",colors);
+                config.SetNamedValue(L"tagFiles",files);
             }
             if (fresh || key==L"pins") {
                 if (changed && name.empty()) {
@@ -360,6 +412,7 @@ void Window::saveSettings(std::wstring_view key,const wstring& name,const std::f
         }
     };
     if (!write()) return showError(hwnd,tr(Text::SettingsWrite)+data.wstring());
+    if (key==L"reopenWindows" && !reopenWindows) DeleteFileW((data/L"windows.json").c_str());
     if (key==L"views") return;
     notifySettings(hwnd);
     InvalidateRect(hwnd,nullptr,FALSE);
@@ -367,6 +420,8 @@ void Window::saveSettings(std::wstring_view key,const wstring& name,const std::f
 
 Workspace Window::captureSpace() const {
     Workspace space;
+    space.computer=tool==Tool::Computer;
+    space.active=active;
     space.dual=dual;
     space.split=split;
     for (int i=0;i<2;++i) {
@@ -375,6 +430,7 @@ Workspace Window::captureSpace() const {
             Tab saved(t.path);
             static_cast<FolderView&>(saved)=t;
             saved.viewLoaded=true;
+            saved.pinned=t.pinned;
             saved.filter=t.filter;
             saved.sort=t.sort==4?0:t.sort;
             saved.descending=t.descending;
@@ -387,9 +443,7 @@ Workspace Window::captureSpace() const {
 }
 
 bool Window::saveSession() const {
-    auto session=writeSpace(captureSpace());
-    session.SetNamedValue(L"computer",JsonValue::CreateBooleanValue(tool==Tool::Computer));
-    session.SetNamedValue(L"active",JsonValue::CreateNumberValue(active));
+    const auto session=writeSpace(captureSpace());
     std::ofstream stream(data/L"Updates"/L"session.json",std::ios::binary);
     stream<<winrt::to_string(session.Stringify());
     stream.close();
@@ -402,35 +456,73 @@ bool Window::restoreSession() {
         const auto session=readConfig(path);
         if (!session) return false;
         auto space=readSpace(session);
-        const auto computer=session.GetNamedBoolean(L"computer");
-        active=space.dual && session.GetNamedNumber(L"active")==1?1:0;
-        dual=space.dual;
-        split=space.split;
-        for (int i=0;i<2;++i) {
-            panes[i].tabs=std::move(space.tabs[i]);
-            panes[i].index=space.index[i];
-        }
-        return !computer;
+        const bool browse=!space.computer;
+        applyWorkspace(std::move(space));
+        return browse;
     } catch (const winrt::hresult_error&) {
         return false;
     }
 }
 
+void Window::applyWorkspace(Workspace space) {
+    dual=space.dual;
+    active=dual?space.active:0;
+    split=space.split;
+    for (int i=0;i<2;++i) {
+        panes[i].tabs=std::move(space.tabs[i]);
+        panes[i].index=space.index[i];
+    }
+}
+
+void Window::saveWindows(bool shutdown) {
+    if (independent || !reopenWindows) return;
+    static vector<Workspace> exiting;
+    static ULONGLONG lastClose=0;
+    const auto now=GetTickCount64();
+    if (shutdown || now-lastClose>10000) exiting.clear();
+    lastClose=now;
+    if (shutdown) {
+        if (this!=liveWindows.front()) return;
+        for (const auto window:liveWindows) exiting.push_back(window->captureSpace());
+    }
+    if (!shutdown) {
+        exiting.push_back(captureSpace());
+        if (liveWindows.size()>1) return;
+    }
+    JsonArray windows;
+    for (const auto& space:exiting) windows.Append(writeSpace(space));
+    exiting.clear();
+    JsonObject document;
+    document.SetNamedValue(L"windows",windows);
+    const auto temp=data/L"windows.tmp";
+    std::ofstream out(temp,std::ios::binary);
+    out<<winrt::to_string(document.Stringify());
+    out.close();
+    if (!out || !MoveFileExW(temp.c_str(),(data/L"windows.json").c_str(),MOVEFILE_REPLACE_EXISTING))
+        showError(hwnd,tr(Text::SettingsWrite)+data.wstring());
+}
+
+void Window::loadWindows() {
+    if (!reopenWindows) return;
+    try {
+        const auto document=readConfig(data/L"windows.json");
+        if (!document) return;
+        for (const auto& item:document.GetNamedArray(L"windows")) startup.push_back(readSpace(item.GetObject()));
+    } catch (const winrt::hresult_error&) {
+        startup.clear();
+    }
+}
+
 void Window::workspace(Command action,int index) {
     if (action==LoadSpace) {
-        const auto& space=spaces[index];
-        dual=space.dual;
-        split=space.split;
         for (int i=0;i<2;++i) {
             panes[i].stop();
-            panes[i].tabs=space.tabs[i];
-            panes[i].index=space.index[i];
             KillTimer(hwnd,10+i);
         }
-        active=0;
+        applyWorkspace(spaces[index]);
         layout();
         for (int i=0;i<=int(dual);++i) start(i);
-        focus(0);
+        focus(active);
         return;
     }
     if (action==RemoveSpace) {

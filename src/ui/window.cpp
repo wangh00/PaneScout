@@ -1,4 +1,6 @@
 #include "glass.h"
+#include "menu.h"
+#include "filesystem/watch.h"
 #include <windowsx.h>
 #include <dbt.h>
 #include <cstring>
@@ -142,8 +144,7 @@ void Pane::countSelection(bool restart) {
         if (!item.directory()) selectionBytes+=item.size;
         if (item.directory()) {
             const auto size=folderSizes.get(item.path(),window.hidden);
-            const auto now=scan->network?GetTickCount64():scan->opened;
-            const bool known=window.sizeMode!=SizeMode::Off && size.completeAt(now);
+            const bool known=window.sizeMode!=SizeMode::Off && size.visibleIn(*scan,item);
             incomplete|=!known;
             if (known) selectionBytes+=size.bytes;
         }
@@ -296,6 +297,8 @@ void Pane::consume() {
         }
         loading = false;
         if (batch.error) summary = errorText(batch.error);
+        if (batch.error && scan->network && !tab.recursive && batch.error!=ERROR_ACCESS_DENIED)
+            summary+=tr(Text::Reconnecting);
         failed = batch.error != 0;
         SetWindowTextW(empty, failed ? summary.c_str() :
             (tab.recursive || !tab.filter.empty() ? tr(Text::NoMatch) : tr(Text::EmptyFolder)));
@@ -359,9 +362,21 @@ void Window::create(const Path& initial,const Tab* detached) {
     registerDrops();
     SHChangeNotifyEntry watch{nullptr,TRUE};
     associationWatch=SHChangeNotifyRegister(hwnd,SHCNRF_ShellLevel|SHCNRF_NewDelivery,SHCNE_ASSOCCHANGED,AssociationsChanged,1,&watch);
+    renameWatch=SHChangeNotifyRegister(hwnd,SHCNRF_ShellLevel|SHCNRF_NewDelivery,
+        SHCNE_RENAMEITEM|SHCNE_RENAMEFOLDER,TagRenamed,1,&watch);
     AddClipboardFormatListener(hwnd);
     syncCutPaths();
-    const bool browse=!initial.empty() || (resume && restoreSession());
+    liveWindows.push_back(this);
+    if (restoreStartup) {
+        restoreStartup=false;
+        loadWindows();
+    }
+    bool browse=!initial.empty() || (resume && restoreSession());
+    if (!startup.empty() && !detached) {
+        browse=!startup.back().computer;
+        applyWorkspace(std::move(startup.back()));
+        startup.pop_back();
+    }
     resume=false;
     if (!browse) showTool(Tool::Computer);
     if (browse) {
@@ -493,6 +508,7 @@ void Window::layout() {
     const int previewSize=std::clamp(px(previewWidth),px(210),std::max(px(210),width-left-px(dual?640:360)));
     const int right=width-int(previewSize*previewPart+.5f);
     sidebar = {0,0,left,height};
+    if (!left && sidebarFocus) focus(active);
     content = {left,px(56),right,end};
     previewRect = {right,px(56),right+previewSize,end};
     auto changes=BeginDeferWindowPos(10);
@@ -530,7 +546,7 @@ void Window::layout() {
         p.area = {x,px(56),edge,end};
         const bool narrow = span < px(535) || p.current().fast;
         const int filterWidth = std::clamp(span/4,px(100),px(240));
-        const int nav = px(span < px(535) ? 62 : 124);
+        const int nav = px(span < px(535) ? 93 : 153);
         const int row = px(narrow ? 148 : 104);
         p.addressBox = {x+nav,px(104),narrow ? edge-px(12) : edge-filterWidth-px(52),px(138)};
         p.filterBox = {narrow ? x+px(p.current().fast ? 124 : 10) : edge-filterWidth-px(44), row, edge-px(44),row+px(34)};
@@ -545,6 +561,10 @@ void Window::layout() {
             p.width = span;
             const int available = span-px(36);
             const auto& t=p.current();
+            if (t.grid>=5) {
+                const int cell=t.grid==7?available:std::min(available,px(t.grid==5?208:288));
+                ListView_SetIconSpacing(p.list,cell,p.gridSide+px(15));
+            }
             const int date = (t.columns&1) && available>=px(370)?px(165):0;
             const int type = (t.columns&2) && available>=px(610)?px(112):0;
             const int bytes=(t.columns&4)?px(94):0;
@@ -737,8 +757,9 @@ void Window::paint(HDC dc) {
             RECT box{x,px(59),x+tabWidth-px(3),px(94)};
             const auto& t = p.tabs[j];
             const auto name = t.path.has_filename() ? t.path.filename().wstring() : t.path.wstring();
-            button(dc,{x+px(2),px(62),box.right-px(28),px(92)},SwitchTab,i,j,t.searching()?L"\uE721":L"\uE8B7",name);
-            button(dc,{box.right-px(28),px(65),box.right-px(4),px(89)},CloseTab,i,j,L"\uE711",L"");
+            const auto icon=t.pinned?L"\uE840":t.searching()?L"\uE721":L"\uE8B7";
+            button(dc,{x+px(2),px(62),box.right-px(t.pinned?2:28),px(92)},SwitchTab,i,j,icon,name);
+            if (!t.pinned) button(dc,{box.right-px(28),px(65),box.right-px(4),px(89)},CloseTab,i,j,L"\uE711",L"");
             x += tabWidth;
         }
         button(dc,{x,px(61),x+px(32),px(93)},NewTab,i,0,L"\uE710",L"");
@@ -750,6 +771,7 @@ void Window::paint(HDC dc) {
         };
         nav(Back,L"\uE72B",!p.current().previous.empty() || p.current().searching());
         if (p.width>=px(535)) nav(Forward,L"\uE72A",!p.current().next.empty());
+        nav(History,L"\uE70D",!addresses.empty() || !p.current().previous.empty() || !p.current().next.empty());
         nav(Up,L"\uE74A",true);
         if (p.width>=px(535)) nav(Refresh,L"\uE72C",true);
         const auto a=p.addressBox, f=p.filterBox;
@@ -883,6 +905,14 @@ void Window::paint(HDC dc) {
             label(dc,{right-metrics,y,right,y+px(33)},info,captionFont,muted,DT_RIGHT);
             right-=metrics+px(10);
         }
+        if (!transfer && ListView_GetSelectedCount(log)==1) {
+            const int row=ListView_GetNextItem(log,-1,LVNI_SELECTED);
+            if (history[row].retry) {
+                taskTitle=tr(history[row].retry->action==Cut?Text::Moving:Text::Copying)+history[row].retry->target.native();
+                button(dc,{right-px(158),y,right,y+px(34)},RetryTask,active,row,L"\uE72C",tr(Text::SkipRetryPick));
+                right-=px(162);
+            }
+        }
         if (right>content.left+px(16))
             label(dc,{content.left+px(16),y,right,y+px(34)},taskTitle,strong,ink);
         if (jobs.size()>1) button(dc,{width-px(173),y,width-px(35),y+px(36)},CancelPending,active,0,L"\uE71A",tr(Text::CancelQueue));
@@ -913,6 +943,7 @@ void Window::paint(HDC dc) {
         if (p.skipped) status+=tr(Text::Skip)+to_wstring(p.skipped)+tr(Text::Directories);
     }
     if (!p.summary.empty()) status += L"    " + p.summary;
+    if (networkRequest) status=tr(Text::Reading)+wstring(L"  ")+networkRequest->path.native()+L"    Esc";
     const int reserve=px(transfer?218:dual?80:16);
     label(dc,{sidebar.right+px(16),bottom,width-reserve,client.bottom},status,captionFont,muted);
     wstring right = dual ? (active ? tr(Text::RightPane) : tr(Text::LeftPane)) : L"";
@@ -924,6 +955,7 @@ void Window::paint(HDC dc) {
 
 
 void Window::focus(int side) {
+    if (active!=side) networkRequest.reset();
     active = side;
     SetFocus(pane().list);
     SetWindowTextW(hwnd,(tab().path.wstring()+L"  —  PaneScout").c_str());
@@ -931,27 +963,38 @@ void Window::focus(int side) {
     InvalidateRect(hwnd,nullptr,FALSE);
 }
 
-void Window::start(int side, bool rebuildIndex) {
+void Window::start(int side, bool rebuildIndex, std::shared_ptr<Scan> previousScan) {
     auto& p = panes[side];
     auto& t = p.current();
     KillTimer(hwnd,10+side);
     KillTimer(hwnd,40+side);
     KillTimer(hwnd,50+side);
     KillTimer(hwnd,56+side);
+    KillTimer(hwnd,58+side);
     p.nextExpiry=0;
     if (!t.viewLoaded) {
         const auto known=views.find(t.path);
         if (known!=views.end()) static_cast<FolderView&>(t)=known->second;
+        if (known==views.end() && !t.downloads) {
+            for (const auto& place:places) {
+                if (place.name!=Text::Pictures && place.name!=Text::Music && place.name!=Text::Videos) continue;
+                if (place.path.empty() || !under(t.path,place.path)) continue;
+                const auto saved=views.find(place.path);
+                if (saved!=views.end()) static_cast<FolderView&>(t)=saved->second;
+                if (saved==views.end()) {
+                    if (place.name!=Text::Music) t.columns|=32;
+                    if (place.name!=Text::Pictures) t.columns|=64;
+                }
+                break;
+            }
+        }
         t.viewLoaded=true;
         p.width=0;
     }
     vector<Path> roots;
     if (t.fast) {
         if (t.scope==0) roots.push_back(t.path);
-        if (t.scope==1) {
-            for (const auto& drive:drives)
-                if (GetDriveTypeW(drive.path.c_str())==DRIVE_FIXED) roots.push_back(drive.path);
-        }
+        if (t.scope==1) roots=fixedRoots();
         if (t.scope>1) roots.emplace_back(wstring(1,wchar_t(t.scope))+L":\\");
     }
     const bool reuse=t.fast && p.engine && p.engine->matches(roots);
@@ -1005,6 +1048,13 @@ void Window::start(int side, bool rebuildIndex) {
     }
     if (!t.fast) {
         p.scan = std::make_shared<Scan>();
+        if (previousScan && !t.recursive && sizeMode!=SizeMode::Off) {
+            std::lock_guard guard(previousScan->lock);
+            if (previousScan->pendingWatch && !previousScan->overflow && previousScan->changes.empty()) {
+                p.scan->pendingWatch=std::move(previousScan->pendingWatch);
+                p.scan->opened=previousScan->opened;
+            }
+        }
         p.scan->mediaFilter=t.sort>=7 || t.filters.contains(7) || t.filters.contains(8);
         if (sizeMode!=SizeMode::Off) p.scan->sizeCache=data/L"FolderSize";
         std::thread(readDirectory,hwnd,side,p.scan,t.path,hidden,t.sort,t.descending,t.recursive,t.query,t.downloads).detach();
@@ -1017,21 +1067,26 @@ void Window::start(int side, bool rebuildIndex) {
 }
 
 
-void Window::scheduleSizes(int side) {
+void Window::scheduleSizes(int side,bool viewChanged) {
     auto& p=panes[side];
-    if (tool!=Tool::Browse || !p.scan || p.loading || p.current().searching() ||
-        sizeMode==SizeMode::Off || sizeMode==SizeMode::Manual) return;
-    SetTimer(hwnd,50+side,500,nullptr);
+    if (tool!=Tool::Browse || !p.scan || p.loading || p.current().searching() || sizeMode==SizeMode::Off) return;
+    if (viewChanged && p.scan->localSizes) SetTimer(hwnd,58+side,80,nullptr);
+    if (sizeMode!=SizeMode::Manual) SetTimer(hwnd,50+side,500,nullptr);
 }
 
-void Window::measureSizes(int side,bool manual) {
+void Window::measureSizes(int side,SizeWork work) {
     auto& p=panes[side];
+    const bool manual=work==SizeWork::Manual;
+    const bool checking=work==SizeWork::CheckCache;
     if (tool!=Tool::Browse || !p.scan || p.current().searching() ||
         sizeMode==SizeMode::Off || IsIconic(hwnd)) return;
-    if (!manual && (p.loading || sizeMode==SizeMode::Manual || transfer || p.current().grid)) return;
+    if (!manual && (p.loading || transfer || p.current().grid)) return;
+    if (checking && !p.scan->localSizes) return;
+    if (work==SizeWork::Automatic && sizeMode==SizeMode::Manual) return;
     if (p.sizing && !p.sizing->ready && !p.sizing->cancelled) {
+        if (checking) return;
         if (!manual) {
-            scheduleSizes(side);
+            scheduleSizes(side,false);
             return;
         }
         p.sizing->cancelled=true;
@@ -1041,16 +1096,17 @@ void Window::measureSizes(int side,bool manual) {
     job->root=p.current().path;
     job->hidden=hidden;
     int hovered=-1;
+    const auto reference=p.scan->sizeTime();
+    const auto opened=p.scan->localSizes?p.scan->opened:0;
+    if (checking && !folderSizes.hasTree) return;
     const auto add=[&](int row) {
         const auto& entry=*p.visible[row];
-        constexpr DWORD skip=FILE_ATTRIBUTE_REPARSE_POINT|FILE_ATTRIBUTE_OFFLINE|
-                             FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS|FILE_ATTRIBUTE_RECALL_ON_OPEN;
-        if (!entry.directory() || entry.attributes&skip) return;
+        if (!entry.canMeasure()) return;
         const bool hot=hoverList==p.list && row==hoverRow;
-        if (!manual && sizeMode==SizeMode::Hover && !hot) return;
+        if (work==SizeWork::Automatic && sizeMode==SizeMode::Hover && !hot) return;
         const auto path=entry.path();
         const auto total=folderSizes.get(path,hidden);
-        if (!manual && total.measured>1 && GetTickCount64()-total.measured<60000) return;
+        if (!manual && total.currentAt(total.partial?GetTickCount64():reference,opened)) return;
         if (hot) hovered=int(job->rows.size());
         job->rows.push_back({path});
     };
@@ -1068,24 +1124,19 @@ void Window::measureSizes(int side,bool manual) {
     p.sizing=job;
     p.manualSize=manual;
     p.verifySizes=false;
-    folderSizes.submit({job,sizeMode,sizeHdd,sizeNetwork,manual,hovered});
-    SetTimer(hwnd,52+side,220,nullptr);
+    folderSizes.submit({job,sizeMode,sizeHdd,sizeNetwork,work,hovered,opened});
+    SetTimer(hwnd,52+side,checking?32:220,nullptr);
 }
 
 wstring Window::sizeText(Pane& p,const Entry& entry) {
     if (!entry.directory()) return formatSize(entry.size);
     if (sizeMode==SizeMode::Off) return {};
-    const auto path=entry.path();
-    if (p.sizing && !p.sizing->ready && !p.sizing->cancelled) {
-        const auto index=p.sizing->checked.load();
-        if (index && p.sizing->rows[index-1].path==path) return {};
-    }
-    const auto total=folderSizes.get(path,hidden);
-    const auto now=p.scan->network?GetTickCount64():p.scan->opened;
-    if (!total.completeAt(now)) return {};
+    const auto total=folderSizes.get(entry.path(),hidden);
+    if (!total.visibleIn(*p.scan,entry)) return {};
     if (p.scan->network) {
         const auto expiry=total.measured+60000;
-        if (!p.nextExpiry || expiry<p.nextExpiry) {
+        const auto now=GetTickCount64();
+        if (expiry>now && (!p.nextExpiry || expiry<p.nextExpiry)) {
             p.nextExpiry=expiry;
             SetTimer(hwnd,56+(&p-panes),UINT(expiry-now),nullptr);
         }
@@ -1120,13 +1171,15 @@ void Window::queryIndex(int side,bool rebuild) {
 void Window::refresh(int side) {
     auto& p=panes[side];
     if (!p.loading || ListView_GetSelectedCount(p.list)) p.remember();
-    const bool keep=p.sizing && p.manualSize && p.sizing->root==p.current().path && p.sizing->hidden==hidden;
+    const bool keep=p.sizing && (p.manualSize || p.scan->watchingSizes) &&
+                    p.sizing->root==p.current().path && p.sizing->hidden==hidden;
     auto measuring=keep?std::move(p.sizing):nullptr;
-    start(side);
+    start(side,false,p.scan);
     if (measuring) p.sizing=std::move(measuring);
 }
 
 void Tab::setPath(Path destination) {
+    suspended.reset();
     static const auto downloadsPath=knownFolder(FOLDERID_Downloads);
     path=std::move(destination);
     filters.clear();
@@ -1143,6 +1196,8 @@ void Tab::setPath(Path destination) {
 }
 
 void Window::navigate(Path path, bool historyStep, Path select) {
+    if (PathIsUNCW(path.c_str()) && !path.has_relative_path()) return openLocation(std::move(path));
+    networkRequest.reset();
     auto& t=tab();
     if (!historyStep && (path!=t.path || (t.searching() && !select.empty()))) {
         pane().checkpoint();
@@ -1166,6 +1221,7 @@ void Window::navigate(Path path, bool historyStep, Path select) {
 }
 
 void Window::openTab(Path path) {
+    if (PathIsUNCW(path.c_str()) && !path.has_relative_path()) return openLocation(std::move(path));
     if (tool!=Tool::Browse) showTool(Tool::Browse);
     auto& p=pane();
     p.tabs.emplace_back(std::move(path));
@@ -1173,6 +1229,7 @@ void Window::openTab(Path path) {
 }
 
 void Window::selectTab(int index) {
+    networkRequest.reset();
     pane().remember();
     pane().stop();
     if (pane().index!=index) {
@@ -1212,6 +1269,11 @@ LRESULT Window::notify(NMHDR* header) {
         return 0;
     }
     if (header->code==NM_CUSTOMDRAW) return styleRows(*reinterpret_cast<NMLVCUSTOMDRAW*>(header));
+    if (header->hwndFrom==log && header->code==LVN_ITEMCHANGED) {
+        const RECT title{content.left,content.bottom,content.right,content.bottom+px(36)};
+        InvalidateRect(hwnd,&title,FALSE);
+        return 0;
+    }
     if (header->hwndFrom==log && header->code==NM_DBLCLK) {
         const int row=reinterpret_cast<NMITEMACTIVATE*>(header)->iItem;
         if (row<0) return 0;
@@ -1253,6 +1315,8 @@ LRESULT Window::notify(NMHDR* header) {
         return 0;
     }
     case NM_SETFOCUS:
+        sidebarFocus=false;
+        revealTree.clear();
         active=side;
         SetWindowTextW(hwnd,(tab().path.wstring()+L"  —  PaneScout").c_str());
         schedulePreview();
@@ -1349,6 +1413,7 @@ LRESULT Window::message(UINT msg, WPARAM w, LPARAM l) {
     case RenameDone:
         start(int(w));
         return 0;
+    case NetworkReady: networkReady(); return 0;
     case CrumbsReady: {
         std::unique_ptr<CrumbResult> result(reinterpret_cast<CrumbResult*>(l));
         showCrumbs(*result);
@@ -1370,18 +1435,44 @@ LRESULT Window::message(UINT msg, WPARAM w, LPARAM l) {
     case IconsReady:
         applyIcons();
         return 0;
+    case TagRenamed: {
+        PIDLIST_ABSOLUTE* items{};
+        LONG event{};
+        const auto change=SHChangeNotification_Lock(reinterpret_cast<HANDLE>(w),DWORD(l),&items,&event);
+        if (!change) return 0;
+        wchar_t from[MAX_PATH]{},to[MAX_PATH]{};
+        const bool renamed=!tags.empty() && !liveWindows.empty() && liveWindows.front()==this &&
+            (event&(SHCNE_RENAMEITEM|SHCNE_RENAMEFOLDER)) &&
+            SHGetPathFromIDListW(items[0],from) && SHGetPathFromIDListW(items[1],to);
+        SHChangeNotification_Unlock(change);
+        if (!renamed) return 0;
+        const auto first=tags.lower_bound(from);
+        if (first!=tags.end() && PathIsPrefixW(from,first->first.c_str())) {
+            tagRenames[from]=to;
+            scheduleTags();
+        }
+        return 0;
+    }
+    case TagsReviewed:
+        finishTags();
+        return 0;
     case AssociationsChanged:
         resetIcons();
         return 0;
     case WM_QUERYENDSESSION:
+        saveWindows(true);
         flushViews();
         return TRUE;
     case WM_DESTROY:
+        saveWindows(false);
+        std::erase(liveWindows,this);
+        if (!liveWindows.empty() && pendingVolumes) SetTimer(liveWindows.front()->hwnd,81,160,nullptr);
         closeShell();
         flushViews();
         stopMedia();
         RevokeDragDrop(hwnd);
         if (associationWatch) SHChangeNotifyDeregister(associationWatch);
+        if (renameWatch) SHChangeNotifyDeregister(renameWatch);
         RemoveClipboardFormatListener(hwnd);
         break;
     case WM_NCHITTEST: {
@@ -1497,9 +1588,13 @@ LRESULT Window::message(UINT msg, WPARAM w, LPARAM l) {
         return 0;
     case WM_ACTIVATE:
         if (LOWORD(w)==WA_INACTIVE) flushViews();
-        if (LOWORD(w)!=WA_INACTIVE && !popupMenu) loadSettings(true);
+        if (LOWORD(w)!=WA_INACTIVE && !popupMenu) {
+            loadSettings(true);
+            scheduleTags();
+        }
         break;
     case WM_SETFOCUS:
+        if (sidebarFocus) return 0;
         if (tool!=Tool::Computer && tool!=Tool::Shell) SetFocus(tool==Tool::Browse?pane().list:results);
         return 0;
     case WM_CTLCOLORSTATIC:
@@ -1526,8 +1621,13 @@ LRESULT Window::message(UINT msg, WPARAM w, LPARAM l) {
         return reinterpret_cast<LRESULT>(GetStockObject(DC_BRUSH));
     }
     case WM_XBUTTONUP:
+        if (tool==Tool::Browse) {
+            command(GET_XBUTTON_WPARAM(w)==XBUTTON1?Back:Forward);
+            return TRUE;
+        }
         if (tool==Tool::Shell && GET_XBUTTON_WPARAM(w)==XBUTTON1) shellCommand(ShellBack);
-        if (tool==Tool::Browse) command(GET_XBUTTON_WPARAM(w)==XBUTTON1?Back:Forward);
+        if (tool==Tool::Shell && shellPage!=RecyclePage && GET_XBUTTON_WPARAM(w)==XBUTTON2)
+            browser->BrowseToIDList(nullptr,SBSP_NAVIGATEFORWARD);
         return TRUE;
     case WM_MBUTTONUP:
         for (const auto& hit:hits) {
@@ -1547,6 +1647,12 @@ LRESULT Window::message(UINT msg, WPARAM w, LPARAM l) {
         }
         return 0;
     case WM_LBUTTONDOWN:
+        if (sidebarFocus || cardCursor>=0) {
+            sidebarFocus=false;
+            cardCursor=-1;
+            revealTree.clear();
+            InvalidateRect(hwnd,nullptr,FALSE);
+        }
         ++crumbGeneration;
         if (previewMotion.duration && tool==Tool::Browse) {
             for (int i=0;i<=int(dual);++i) {
@@ -1683,6 +1789,7 @@ LRESULT Window::message(UINT msg, WPARAM w, LPARAM l) {
         ScreenToClient(hwnd,&cursor);
         const bool inTree=PtInRect(&sidebar,cursor);
         if (!inTree && tool!=Tool::Computer) break;
+        if (!inTree) cardCursor=-1;
         auto& offset=inTree?scroll:computerScroll;
         offset=std::clamp(offset-GET_WHEEL_DELTA_WPARAM(w)*px(54)/120,0,inTree?maxScroll:computerMaxScroll);
         previousHover=hover=-1;
@@ -1696,11 +1803,14 @@ LRESULT Window::message(UINT msg, WPARAM w, LPARAM l) {
         const int side=id%10;
         auto& p=panes[side];
         if (HIWORD(w)==EN_SETFOCUS) {
+            sidebarFocus=false;
+            revealTree.clear();
             if (previewMotion.duration) ShowWindow(reinterpret_cast<HWND>(l),SW_SHOWNA);
             play(focusMotion,185);
             active=side;
             schedulePreview();
         }
+        if (HIWORD(w)==EN_CHANGE && id>=220) p.current().suspended.reset();
         if (HIWORD(w)==EN_CHANGE && id>=220 && p.current().fast) {
             auto& current=p.current();
             current.expression=controlText(p.filter);
@@ -1744,7 +1854,11 @@ LRESULT Window::message(UINT msg, WPARAM w, LPARAM l) {
                     ListView_EditLabel(p.list,row);
                 }
             }
-            if (!p.loading) scheduleSizes(int(w));
+            if (!p.loading) {
+                scheduleSizes(int(w),false);
+                KillTimer(hwnd,58+w);
+                if (p.scan->localSizes) measureSizes(int(w),SizeWork::CheckCache);
+            }
             if (!p.visible.empty() || !p.loading) {
                 KillTimer(hwnd,40+w);
                 if (p.entering && (!dual || int(w)==active)) enterList(p.list,p.returning);
@@ -1764,7 +1878,24 @@ LRESULT Window::message(UINT msg, WPARAM w, LPARAM l) {
         }
         return 0;
     case WM_RBUTTONUP:
-        for (const auto& hit:hits) {
+        for (const auto hit:hits) {
+            if ((hit.command==SwitchTab || hit.command==CloseTab) && PtInRect(&hit.rect,pt)) {
+                focus(hit.side);
+                menuTab=hit.index;
+                const bool pinned=pane().tabs[menuTab].pinned;
+                Popup popup;
+                popup.add(1,tr(pinned?Text::UnpinTab:Text::PinTab),L"\uE840");
+                if (!pinned) popup.add(2,tr(Text::Close),L"\uE711",L"Ctrl+W");
+                POINT screen=pt;
+                ClientToScreen(hwnd,&screen);
+                openMenu(std::move(popup),screen,TabActions);
+                return 0;
+            }
+            if ((hit.command==Back || hit.command==Forward) && PtInRect(&hit.rect,pt)) {
+                focus(hit.side);
+                command(History);
+                return 0;
+            }
             if (hit.command!=DriveOpen || !PtInRect(&hit.rect,pt)) continue;
             POINT screen=pt;
             ClientToScreen(hwnd,&screen);
@@ -1773,9 +1904,29 @@ LRESULT Window::message(UINT msg, WPARAM w, LPARAM l) {
         }
         break;
     case WM_DEVICECHANGE:
-        if (w==DBT_DEVICEARRIVAL || w==DBT_DEVICEREMOVECOMPLETE) refreshDrives();
+        if (liveWindows.empty() || liveWindows.front()!=this) return TRUE;
+        if (w==DBT_DEVICEARRIVAL || w==DBT_DEVICEREMOVECOMPLETE || w==DBT_DEVNODES_CHANGED) {
+            const auto info=reinterpret_cast<const DEV_BROADCAST_HDR*>(l);
+            if (info && info->dbch_devicetype==DBT_DEVTYP_VOLUME && info->dbch_size>=sizeof(DEV_BROADCAST_VOLUME)) {
+                const auto mask=reinterpret_cast<const DEV_BROADCAST_VOLUME*>(l)->dbcv_unitmask;
+                pendingVolumes|=mask;
+                if (w==DBT_DEVICEREMOVECOMPLETE) {
+                    removedVolumes|=mask;
+                    for (int i=0;i<26;++i) {
+                        if (!(mask&(1u<<i))) continue;
+                        const Path root=wstring(1,wchar_t(L'A'+i))+L":\\";
+                        for (auto peer:liveWindows) peer->disconnectTasks(root);
+                    }
+                }
+            }
+            SetTimer(hwnd,81,160,nullptr);
+        }
         return TRUE;
     case DriveReady:
+        if (ejecting.empty()) resumeDrives();
+        scheduleTags();
+        if (tool==Tool::Tags && !tags.empty()) beginReport(tab().path);
+        if (!tags.empty()) for (auto& p:panes) InvalidateRect(p.list,nullptr,FALSE);
         InvalidateRect(hwnd,nullptr,FALSE);
         return 0;
     case BranchReady:
@@ -1789,12 +1940,36 @@ LRESULT Window::message(UINT msg, WPARAM w, LPARAM l) {
         }
         return 0;
     case DirectoryChanged:
-        if (panes[w].scan) SetTimer(hwnd,10+w,240,nullptr);
+        if (panes[w].scan) {
+            if (!tags.empty()) {
+                const auto& folder=panes[w].current().path;
+                const auto first=tags.lower_bound(folder/L"");
+                if (first!=tags.end() && PathIsPrefixW(folder.c_str(),first->first.c_str())) scheduleTags();
+            }
+            SetTimer(hwnd,10+w,240,nullptr);
+        }
         return 0;
     case AnimationFrame:
         tick();
         return 0;
     case WM_TIMER:
+        if (w==83) {
+            KillTimer(hwnd,w);
+            reviewTags();
+            return 0;
+        }
+        if (w==82) {
+            KillTimer(hwnd,w);
+            refreshDrives(true);
+            return 0;
+        }
+        if (w==81) {
+            KillTimer(hwnd,w);
+            const auto mask=pendingVolumes;
+            pendingVolumes=0;
+            refreshDrives(false,mask);
+            return 0;
+        }
         if (w==77 || w==78) {
             KillTimer(hwnd,w);
             auto& p=panes[w-77];
@@ -1883,12 +2058,17 @@ LRESULT Window::message(UINT msg, WPARAM w, LPARAM l) {
                 for (const auto& path:changes) folderSizes.invalidate(path);
             if (p.sizing && !p.manualSize && !p.sizing->checked.load()) p.sizing->cancelled=true;
             InvalidateRect(p.list,nullptr,FALSE);
-            scheduleSizes(side);
+            scheduleSizes(side,false);
+            return 0;
+        }
+        if (w==58 || w==59) {
+            KillTimer(hwnd,w);
+            measureSizes(int(w)-58,SizeWork::CheckCache);
             return 0;
         }
         if (w==50 || w==51) {
             KillTimer(hwnd,w);
-            measureSizes(int(w)-50,false);
+            measureSizes(int(w)-50,SizeWork::Automatic);
             return 0;
         }
         if (w==52 || w==53) {
@@ -1911,13 +2091,13 @@ LRESULT Window::message(UINT msg, WPARAM w, LPARAM l) {
                 verify->hidden=hidden;
                 for (const auto& row:p.sizing->rows) {
                     const auto total=folderSizes.get(row.path,hidden);
-                    if (total.measured==1 && total.folders) verify->rows.push_back({row.path});
+                    if (total.measured<=1) verify->rows.push_back({row.path});
                 }
                 p.verifySizes=false;
                 if (!verify->rows.empty()) {
                     p.sizing=verify;
                     p.manualSize=false;
-                    folderSizes.submit({verify,sizeMode,sizeHdd,sizeNetwork,true,-1,true});
+                    folderSizes.submit({verify,sizeMode,sizeHdd,sizeNetwork,SizeWork::VerifyManual,-1});
                     return 0;
                 }
             }
@@ -1926,7 +2106,7 @@ LRESULT Window::message(UINT msg, WPARAM w, LPARAM l) {
                 return 0;
             }
             if (finished) {
-                if (p.manualSize) scheduleSizes(int(w)-52);
+                if (p.manualSize) scheduleSizes(int(w)-52,false);
                 KillTimer(hwnd,w);
                 p.sizing.reset();
                 if (ListView_GetSelectedCount(p.list)) p.countSelection(true);
@@ -1936,8 +2116,7 @@ LRESULT Window::message(UINT msg, WPARAM w, LPARAM l) {
                         for (auto& entry:batch) {
                             if (!entry.directory()) continue;
                             const auto total=folderSizes.get(entry.path(),hidden);
-                            const auto now=p.scan->network?GetTickCount64():p.scan->opened;
-                            entry.size=total.completeAt(now)?total.bytes:ULLONG_MAX;
+                            entry.size=total.visibleIn(*p.scan,entry)?total.bytes:ULLONG_MAX;
                             folders.push_back(&entry);
                         }
                     }

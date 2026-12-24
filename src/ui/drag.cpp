@@ -44,6 +44,7 @@ Destination hitTarget(Window& window,POINT point) {
 
 DWORD dragEffect(const vector<Path>& sources,const Path& target,DWORD keys,DWORD allowed) {
     if (target.empty() || sources.empty()) return DROPEFFECT_NONE;
+    if (PathIsUNCW(target.c_str()) && !target.has_relative_path()) return DROPEFFECT_NONE;
     const bool ctrl=keys&MK_CONTROL,shift=keys&MK_SHIFT;
     if ((keys&MK_ALT) || (ctrl && shift)) return allowed&DROPEFFECT_LINK;
     bool sameVolume=true;

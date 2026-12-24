@@ -13,6 +13,8 @@ struct Watch {
     OVERLAPPED operation{};
     alignas(DWORD) BYTE buffer[65536];
     bool active=false, recursive=true;
+    DWORD filter=FILE_NOTIFY_CHANGE_FILE_NAME|FILE_NOTIFY_CHANGE_DIR_NAME|FILE_NOTIFY_CHANGE_SIZE|
+                 FILE_NOTIFY_CHANGE_LAST_WRITE|FILE_NOTIFY_CHANGE_ATTRIBUTES;
 
     ~Watch() {
         if (directory==INVALID_HANDLE_VALUE) return;
@@ -26,9 +28,8 @@ struct Watch {
     }
     void arm() {
         ResetEvent(operation.hEvent);
-        active=ReadDirectoryChangesW(directory,buffer,sizeof(buffer),recursive,
-            FILE_NOTIFY_CHANGE_FILE_NAME|FILE_NOTIFY_CHANGE_DIR_NAME|FILE_NOTIFY_CHANGE_SIZE|
-            FILE_NOTIFY_CHANGE_LAST_WRITE|FILE_NOTIFY_CHANGE_ATTRIBUTES,nullptr,&operation,nullptr);
+        active=ReadDirectoryChangesW(directory,buffer,sizeof(buffer),recursive,filter,
+                                     nullptr,&operation,nullptr);
     }
     void open(const Path& path,bool subtree=true) {
         recursive=subtree;
@@ -38,11 +39,11 @@ struct Watch {
         operation.hEvent=CreateEventW(nullptr,TRUE,FALSE,nullptr);
         arm();
     }
-    bool collect(const Path& root,const Path& excluded,ChangedPaths& paths) {
+    bool collect(const Path& root,const Path& excluded,ChangedPaths& paths,bool rearm=true) {
         DWORD bytes;
         const bool ok=GetOverlappedResult(directory,&operation,&bytes,FALSE);
         active=false;
-        if (!ok) return false;
+        if (!ok) return !rearm && GetLastError()==ERROR_OPERATION_ABORTED;
         for (DWORD offset=0;offset<bytes;) {
             const auto change=reinterpret_cast<FILE_NOTIFY_INFORMATION*>(buffer+offset);
             const auto path=root/wstring(change->FileName,change->FileNameLength/sizeof(wchar_t));
@@ -50,7 +51,7 @@ struct Watch {
             if (!change->NextEntryOffset) break;
             offset+=change->NextEntryOffset;
         }
-        arm();
+        if (rearm) arm();
         return bytes!=0;
     }
 };

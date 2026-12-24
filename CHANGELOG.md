@@ -1,5 +1,33 @@
 # Changelog
 
+## v0.9.5
+
+**[Download / 下载 PaneScout.exe · Windows x64](https://github.com/wangh00/PaneScout/releases/download/v0.9.5/PaneScout.exe)** · [Website / 官网](https://panescout.whyyzs.de/)
+
+### English
+
+- **Reuse folder sizes across panes and windows.** On local NTFS drives with a readable change journal, PaneScout checks saved sizes when you return or restart. It reuses unchanged branches and updates parent totals when a subfolder changes.
+- **Keep completed work.** Scanning a parent saves its subfolder totals, even if you stop partway through. Unverified sizes stay blank. The new database is limited to 32 MiB and builds the folder tree on demand after upgrading.
+- **Reconnect USB drives.** Tabs can return to the same drive even if its letter changes, provided PaneScout can identify the volume. This PC also opens Phones & cameras and Network.
+- **Return from Network.** Fixed unresponsive file lists after leaving Network. Save servers and shares to Quick access, press Esc to cancel an address lookup or Alt+Up to go from a share to its server.
+- **Pick up where you left off.** Pin tabs to prevent accidental closure and optionally restore windows and tabs at startup. Alt+Down opens history and typed paths. Ctrl+Shift+E locates the current folder in the sidebar.
+- **Choose a view with Ctrl+Shift+1–9.** Switch among four icon sizes, list, details, tiles, content and compact details. Folder templates show dimensions for pictures and duration for music.
+- **Retry one failed transfer.** Check the destination in Tasks and choose Retry selected. PaneScout blocks conflicting operations on busy paths and tries to recover color tags after moves or renames in other apps.
+
+**Upgrading** — From v0.9.0 or later, open Settings → Software update. On earlier versions, close PaneScout and replace the EXE in its original folder. Keep any existing `Data` folder for the first launch.
+
+### 中文说明
+
+- **双栏和多窗口复用文件夹大小**。在可读取变更日志的本地 NTFS 盘上，重新进入目录或重启程序后会先核对缓存。子目录有变化时，复用未变分支，只更新受影响的部分并向上汇总。
+- **中断扫描也保留已算好的子目录**。统计父目录时会保存子目录大小，反过来也能复用。未核实的大小保持空白。新版数据库上限为 32 MiB，升级后首次访问会按需重建目录树。
+- **重新接入 U 盘后恢复原位置**。能唯一识别原磁盘时，即使盘符改变，标签页也能回到原目录。「此电脑」新增「手机和相机」与「网络」入口。
+- **修复从网络返回后文件列表点击无响应的问题**。可将服务器或共享目录添加到快速访问。按 Esc 取消地址解析，在共享根目录按 Alt+↑ 返回服务器。
+- **固定标签页，按需恢复窗口**。可在设置中开启启动时恢复上次的窗口和标签页。按 Alt+↓ 查看浏览历史和输入过的路径，按 Ctrl+Shift+E 在侧栏定位当前目录。
+- **按 Ctrl+Shift+1–9 切换视图**。支持四档图标、列表、详细信息、平铺、内容和紧凑详细信息。使用文件夹模板可以直接看到图片尺寸或音乐时长。
+- **单独重试失败的传输**。在「任务」里核对目标后点击「重试所选」。程序会阻止占用同一路径的冲突操作，也会尝试找回在其他应用中移动或改名后的颜色标签。
+
+**升级方式** — v0.9.0 及以上版本可打开「设置 → 软件更新」。更早版本请关闭程序，在原目录替换 EXE，首次启动时保留已有的 `Data` 文件夹。
+
 ## v0.9.4
 
 **[Download / 下载 PaneScout.exe · Windows x64](https://github.com/wangh00/PaneScout/releases/download/v0.9.4/PaneScout.exe)** · [Website / 官网](https://panescout.whyyzs.de/)

@@ -362,7 +362,8 @@ void FastSearch::run(bool rebuild) {
     std::error_code error;
     std::filesystem::create_directories(cache,error);
     vector<Catalog> catalogs;
-    vector<std::unique_ptr<Watch>> watches;
+    vector<std::unique_ptr<Watch>> watches(roots.size());
+    ULONGLONG retryAt=0;
     vector<ChangedPaths> changes(roots.size());
     vector<bool> overflow(roots.size()),dirty(roots.size());
     wstring stage;
@@ -516,12 +517,31 @@ void FastSearch::run(bool rebuild) {
         persist(i);
     };
 
-    for (size_t i=0;i<roots.size() && !stopping;++i) {
-        auto& watch=watches.emplace_back(std::make_unique<Watch>());
+    std::unique_ptr<Watch> parent;
+    const bool trackParent=roots.size()==1 && roots.front().has_relative_path() && !PathIsNetworkPathW(roots.front().c_str());
+    const auto reconnect=[&](size_t i,bool force,bool retry) {
+        if (trackParent) {
+            parent=std::make_unique<Watch>();
+            parent->filter=FILE_NOTIFY_CHANGE_DIR_NAME;
+            parent->open(roots[i].parent_path(),false);
+        }
+        auto watch=std::make_unique<Watch>();
         watch->open(roots[i]);
-        catalogs.push_back({roots[i]});
-        build(i,rebuild);
-        if (!watch->active && catalogs.back().issue.empty()) catalogs.back().issue=tr(Text::WatchError);
+        if (!watch->active) {
+            retryAt=GetTickCount64()+5000;
+            if (retry) return false;
+        }
+        watches[i]=std::move(watch);
+        changes[i].clear();
+        dirty[i]=overflow[i]=false;
+        catalogs[i]=Catalog{roots[i]};
+        build(i,force);
+        if (!watches[i]->active && catalogs[i].issue.empty()) catalogs[i].issue=tr(Text::WatchError);
+        return true;
+    };
+    for (size_t i=0;i<roots.size() && !stopping;++i) {
+        catalogs.emplace_back(roots[i]);
+        reconnect(i,rebuild,false);
         if (stopping) return;
         stage.clear();
         publish(true,&catalogs.back());
@@ -536,8 +556,7 @@ void FastSearch::run(bool rebuild) {
         if (rebuild) {
             cached=incremental=false;
             for (size_t i=0;i<roots.size() && !stopping;++i) {
-                catalogs[i]=Catalog{roots[i]};
-                build(i,true);
+                reconnect(i,true,false);
                 stage.clear();
                 if (!stopping) publish(true,&catalogs[i]);
             }
@@ -550,15 +569,26 @@ void FastSearch::run(bool rebuild) {
             events.push_back(watches[i]->operation.hEvent);
             drives.push_back(i);
         }
+        const auto parentEvent=events.size();
+        if (parent && parent->active) events.push_back(parent->operation.hEvent);
         const auto now=GetTickCount64();
-        const auto due=applyAt && saveAt ? std::min(applyAt,saveAt) : std::max(applyAt,saveAt);
+        ULONGLONG due=retryAt;
+        for (auto at:{applyAt,saveAt}) if (at && (!due || at<due)) due=at;
         const DWORD delay=due?DWORD(std::max(due,now)-now):INFINITE;
         const auto event=WaitForMultipleObjects(DWORD(events.size()),events.data(),FALSE,delay);
         if (stopping || event==WAIT_FAILED) return;
         if (event==WAIT_OBJECT_0) publish(true,nullptr,true);
-        if (event>WAIT_OBJECT_0 && event<events.size()) {
+        if (event==parentEvent && event<events.size()) {
+            ChangedPaths renamed;
+            if (!parent->collect(roots.front().parent_path(),{},renamed) ||
+                std::ranges::any_of(renamed,[&](const wstring& path){return !_wcsicmp(path.c_str(),roots.front().c_str());})) {
+                overflow.front()=true;
+                if (!applyAt) applyAt=GetTickCount64()+140;
+            }
+        }
+        if (event>WAIT_OBJECT_0 && event<parentEvent) {
             const auto i=drives[event-1];
-            if (!watches[i]->collect(roots[i],cache,changes[i]) || changes[i].size()>4096) overflow[i]=true;
+            if (!watches[i]->collect(roots[i],cache,changes[i]) || !watches[i]->active || changes[i].size()>4096) overflow[i]=true;
             if (!applyAt && (overflow[i] || !changes[i].empty())) applyAt=GetTickCount64()+140;
         }
         if (applyAt && GetTickCount64()>=applyAt) {
@@ -572,8 +602,7 @@ void FastSearch::run(bool rebuild) {
                     }
                 }
                 if (overflow[i]) {
-                    build(i,true);
-                    overflow[i]=false;
+                    reconnect(i,true,false);
                     stage.clear();
                 }
                 if (!changes[i].empty()) {
@@ -584,6 +613,14 @@ void FastSearch::run(bool rebuild) {
             if (stopping) return;
             publish(true);
             if (std::find(dirty.begin(),dirty.end(),true)!=dirty.end()) saveAt=GetTickCount64()+3000;
+        }
+        if (retryAt && GetTickCount64()>=retryAt) {
+            retryAt=0;
+            for (size_t i=0;i<roots.size() && !stopping;++i) {
+                if (watches[i]->active || !reconnect(i,true,true)) continue;
+                stage.clear();
+                if (!stopping) publish(true,&catalogs[i]);
+            }
         }
         if (saveAt && GetTickCount64()>=saveAt) {
             for (size_t i=0;i<roots.size();++i) if (dirty[i]) persist(i);

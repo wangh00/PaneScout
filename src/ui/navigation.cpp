@@ -37,6 +37,10 @@ void Window::finishRename(int side,LPCWSTR name,int next) {
 void Window::crumbMenu(int side,int index) {
     auto& p=panes[side];
     const auto parent=p.crumbs[index].second;
+    if (PathIsUNCW(parent.c_str()) && !parent.has_relative_path()) {
+        focus(side);
+        return openLocation(parent);
+    }
     POINT point{p.arrows[index].left,p.arrows[index].bottom+px(6)};
     ClientToScreen(p.address,&point);
     focus(side);
@@ -109,6 +113,7 @@ void Window::finishDrag(POINT point) {
             SetWindowPos(hwnd,nullptr,screen.x-px(120),screen.y-px(75),0,0,SWP_NOSIZE|SWP_NOZORDER);
             return;
         }
+        if (p.tabs.size()==1 && p.tabs[index].pinned) return;
         if (index==p.index) p.remember();
         if (!launch(p.tabs[index].path,&p.tabs[index])) return;
         active=side;

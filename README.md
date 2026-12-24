@@ -32,11 +32,18 @@ Starting with v0.7.0, PaneScout follows the Windows display language. It support
 
 Open **Settings → Appearance** to adjust the sidebar and top bar independently. Choose a wallpaper to cover the window with one centered, cropped image and adjust the transparency of the content area. Keep the original image in place. PaneScout stores only its path.
 
+### Windows, paths and network locations
+
+- Right-click a tab to pin it against accidental middle-clicks and Ctrl+W. **Restore windows and tabs at startup** is off by default. If enabled, windows closed up to 10 seconds apart reopen together. PaneScout saves the session in `%USERPROFILE%\.panescout\windows.json`. An explicit startup path or `--new-process` skips restoration.
+- Press **Alt+Down** to see navigation history. **Typed paths** retains up to 16 folders or servers entered in the address bar. Clear them from that submenu.
+- In **This PC → Network → Network locations**, add `\\server` or `\\server\share` to Quick access. Press **Alt+Up** at a share root to browse its server. **Esc** cancels a pending address lookup.
+- Choose **View → Folder template** for general items, pictures, music or videos. Pictures show dimensions, music shows duration and videos show both. Subfolders of the Windows media folders inherit the corresponding media folder view unless they have a saved view of their own.
+
 ### Color tags
 
 Right-click one or more files or folders and choose a color from **Tags**. Repeat to add another color or toggle a selected color off. Click a color or **All tags** in the sidebar to open tagged items or reveal their locations. Removing a tag leaves the file intact.
 
-PaneScout stores tags by path in `%USERPROFILE%\.panescout\settings.json`. Moving or renaming a folder in PaneScout updates tags for its contents as well. If you move or rename items in another app, tag them again at their new paths.
+PaneScout stores tags by path in `%USERPROFILE%\.panescout\settings.json`. Moving or renaming a folder in PaneScout updates tags for its contents as well. For external moves and renames, PaneScout uses system notifications and file identities to locate tagged items when available.
 
 ![Files and folders from several locations grouped under the blue tag](docs/images/tags.png)
 
@@ -44,9 +51,13 @@ PaneScout stores tags by path in `%USERPROFILE%\.panescout\settings.json`. Movin
 
 Open **Settings → Folder sizes** to choose Smart, Automatic, On hover, Manual only or Off. Smart scans visible folders on SSDs after scrolling stops. On hard disks and unidentified fixed drives, hover over a folder to measure it. Network and removable drives default to manual calculation. Right-click a folder to calculate or refresh its size.
 
-Sizes sum logical file lengths and follow the hidden items setting. The Size column stays blank for unknown, pending, unverified or partial totals. Confirmed empty folders show `0 B`. Clear the `%USERPROFILE%\.panescout\FolderSize` cache in Settings. Disk usage and complete size information from a current-folder search index can also populate the cache.
+Sizes sum logical file lengths and follow the hidden items setting. The Size column stays blank until a complete result is available. Confirmed empty folders show `0 B`. Clear the `%USERPROFILE%\.panescout\FolderSize` cache in Settings. Disk usage and complete size information from a current-folder search index can also populate the cache.
 
-On local NTFS drives, PaneScout checks cached totals against the Windows change journal after a restart. A missing or incomplete history triggers a fresh calculation under the selected policy. Network totals expire after 60 seconds. With network calculation enabled in Smart or Automatic mode, visible folders refresh on demand.
+On local NTFS drives with a readable change journal, windows and panes in the same process share one directory tree. Measuring a parent saves completed subfolders, and measuring a child first lets a later parent scan reuse it. Completed branches survive cancellation. Changes update affected branches and roll up to their parents.
+
+The cache holds up to 30,000 independent roots. Their subtree details share a 32 MiB database budget. PaneScout rebuilds missing parent relationships on demand when upgrading from the older cache format.
+
+When you revisit a folder on a local fixed drive or restart PaneScout, a background check uses the NTFS change journal to confirm cached sizes for visible folders. Unchanged totals appear as soon as they are verified. Changed or unverifiable totals stay blank until updated under the selected policy. Automatic calculation starts about half a second after scrolling stops. In Manual only mode, right-click to refresh. Network totals expire after 60 seconds. With network calculation enabled in Smart or Automatic mode, visible folders refresh on demand.
 
 Downloads shows files and folders together, newest first. In Details, right-click and choose **View → Group by** to group by name, date modified, type or size. Choose **None** to hide the headings. Each folder remembers its view, sorting and columns.
 
@@ -87,7 +98,7 @@ Use **Ctrl+Shift+F** to combine fields. Choose the last 1, 7 or 30 days, or ente
 - **Check a backup.** Directory comparison pairs entries by relative path and compares equal-sized files byte by byte. Review missing or changed items before copying.
 - **Review files.** Press **Space** to preview images, text and PDFs or play supported audio and video. Press **F2** to rename one item in place or review a batch rename.
 - **Keep your place.** Open a folder from indexed search and press **Alt+Left** to return to the same query, selection and scroll position. Middle-click a folder to open it in a new tab instead.
-- **Control transfers.** Drag to a folder, tab or pinned location. Open **Tasks** to pause, resume or cancel a copy or move.
+- **Control transfers.** Drag to a folder, tab or pinned location. Open **Tasks** to pause, resume or cancel a copy or move. Select a failed row, check its destination and click **Retry selected** to run just that item again.
 - **Inspect disk usage.** One scan shows folder sizes, the 200 largest files, file types and items to review. Switch views without rescanning. Select the skipped count to see paths and reasons or retry unreadable folders. Totals cover measured logical sizes and count hard links once per path.
 - **Create archives.** Right-click one or more files or folders and choose **Compress to ZIP**. When PaneScout detects WinRAR, 7-Zip or Bandizip, its submenu offers the app’s compression options and quick archive commands. Quick compression adds a number if the filename is taken. On systems without `tar.exe`, Windows handles naming and progress through **Send to → Compressed (zipped) folder**.
 - **Extract archives.** Support for ZIP, 7z, RAR, TAR, TAR.GZ and TGZ depends on the Windows archive components and the archive itself.

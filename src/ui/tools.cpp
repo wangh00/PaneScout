@@ -62,6 +62,7 @@ void Window::hint(Command action) {
     case Fast: tip=tr(Text::FastTip); break;
     case Search: tip=tr(Text::SearchTip); break;
     case Pin: tip=tr(Text::PinTip); break;
+    case History: tip=wstring(tr(Text::AddressHistory))+L"  Alt+↓"; break;
     case PickRoot: tip=report->root.native(); break;
     case PickRight: tip=report->right.native(); break;
     default: tip.clear();
@@ -70,6 +71,7 @@ void Window::hint(Command action) {
 
 void Window::showTool(Tool next) {
     if (tool==next) return;
+    networkRequest.reset();
     Path right;
     if (next==Tool::Compare) {
         right=dual?panes[1].current().path:chooseFolder(hwnd,tr(Text::RightPrompt));
@@ -96,6 +98,9 @@ void Window::showTool(Tool next) {
         spaceGroup=-1;
         threshold=0;
     }
+    sidebarFocus=false;
+    cardCursor=-1;
+    revealTree.clear();
     tool=next;
     reportFilter=0;
     filterFrom=0;
@@ -107,7 +112,7 @@ void Window::showTool(Tool next) {
         if (tool==Tool::Shell) return layout();
         if (tool==Tool::Computer) {
             computerScroll=0;
-            refreshDrives();
+            if (ejecting.empty()) refreshDrives();
             layout();
             SetFocus(hwnd);
             return;
@@ -178,8 +183,10 @@ void Window::beginReport(Path root,Path right) {
     report->right=std::move(right);
     report->hidden=hidden;
     if (tool==Tool::Tags) {
-        for (const auto& [path,mask]:tags)
-            if (tagFilter==allTags || (mask&(1u<<tagFilter))) report->rows.push_back({path});
+        for (const auto& [path,records]:tags) {
+            const auto mask=tagMask(path);
+            if (mask && (tagFilter==allTags || (mask&(1u<<tagFilter)))) report->rows.push_back({path});
+        }
     }
     scanning=true;
     scanStarted=GetTickCount64();
@@ -205,7 +212,7 @@ void Window::displayRows() {
 }
 
 void Window::layoutTool() {
-    const auto name=tool==Tool::Shell && !archivePath.empty()?archivePath.filename().native():wstring(tr(titles[int(tool)]));
+    const auto name=tool==Tool::Shell?shellTitle():wstring(tr(titles[int(tool)]));
     const auto title=name+L"  —  PaneScout";
     if (controlText(hwnd)!=title) SetWindowTextW(hwnd,title.c_str());
     if (tool==Tool::Shell) {
@@ -256,14 +263,25 @@ void Window::drawTool(HDC dc) {
     const int width=right-left;
     glass(dc,{left,px(10),left+px(116),px(48)},Material::Glass);
     if (tool==Tool::Shell) {
-        button(dc,{left,px(10),left+px(116),px(48)},ShellBack,active,0,L"\uE72B",tr(Text::BackToFiles));
-        label(dc,{left+px(130),0,right-px(124),px(58)},archivePath.empty()?tr(Text::Bin):archivePath.filename().native(),titleFont,ink);
+        const auto back=shellPage==RecyclePage?ShellBack:ShowTool;
+        button(dc,{left,px(10),left+px(116),px(48)},back,active,int(shellReturn),L"\uE72B",tr(Text::BackToFiles));
+        const bool network=shellPage==NetworkPage;
+        label(dc,{left+px(130),0,right-px(network?310:124),px(58)},shellTitle(),titleFont,ink);
+        if (network) button(dc,{right-px(306),px(10),right-px(132),px(48)},NetworkPlaces,active,0,L"\uE840",tr(Text::NetworkPlaces));
         int x=left;
         const auto item=[&](Command cmd,Text text,LPCWSTR icon,int size) {
             button(dc,{x,px(62),x+px(size),px(102)},cmd,active,0,icon,tr(text));
             x+=px(size+4);
         };
         item(ShellRefresh,Text::Refresh,L"\uE72C",94);
+        if (shellPage!=RecyclePage) {
+            item(ZipCopy,Text::CopyTo,L"\uE8C8",120);
+            if (shellPage==NetworkPage) {
+                item(UsePane,Text::UsePane,L"\uE8B7",146);
+                item(MapDrive,Text::MapDrive,L"\uE8CE",std::min(192,MulDiv(right-x,96,dpi)));
+            }
+            return;
+        }
         if (!archivePath.empty()) {
             item(ZipCopy,Text::ExtractSelected,L"\uE8B7",192);
             return;
@@ -416,6 +434,118 @@ vector<Path> Window::toolSelection(bool right) const {
     return paths;
 }
 
+void Window::scheduleTags() {
+    if (tags.empty() || liveWindows.empty()) return;
+    SetTimer(liveWindows.front()->hwnd,83,450,nullptr);
+}
+
+static Path resolveTag(const Path& root,Bytes id) {
+    constexpr auto share=FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE;
+    const auto directory=CreateFileW(root.c_str(),FILE_READ_ATTRIBUTES,share,nullptr,OPEN_EXISTING,
+                                     FILE_FLAG_BACKUP_SEMANTICS,nullptr);
+    if (directory==INVALID_HANDLE_VALUE) return {};
+    FILE_ID_DESCRIPTOR descriptor{};
+    descriptor.dwSize=sizeof(descriptor);
+    descriptor.Type=FileIdType;
+    descriptor.FileId.QuadPart=id;
+    const auto file=OpenFileById(directory,&descriptor,FILE_READ_ATTRIBUTES,share,nullptr,
+                                 FILE_FLAG_BACKUP_SEMANTICS|FILE_FLAG_OPEN_REPARSE_POINT);
+    CloseHandle(directory);
+    if (file==INVALID_HANDLE_VALUE) return {};
+    wstring path(32768,L'\0');
+    const auto length=GetFinalPathNameByHandleW(file,path.data(),DWORD(path.size()),VOLUME_NAME_DOS);
+    CloseHandle(file);
+    if (!length || length>=path.size()) return {};
+    path.resize(length);
+    if (path.starts_with(L"\\\\?\\")) path.erase(0,4);
+    if (StrStrIW(path.c_str(),L"\\$Recycle.Bin\\")) return {};
+    return path;
+}
+
+void Window::reviewTags() {
+    if (tags.empty()) return;
+    if (tagReview || std::ranges::any_of(liveWindows,[](Window* w){return bool(w->transfer);})) {
+        scheduleTags();
+        return;
+    }
+    std::map<Path,DWORD,PathOrder> volumes;
+    for (const auto& drive:drives) {
+        if (!drive.volume->ready || !drive.volume->serial || drive.volume->kind==DRIVE_REMOTE) continue;
+        volumes.emplace(drive.path,drive.volume->serial);
+    }
+    tagReview=std::make_shared<TagReview>();
+    tagReview->before=tags;
+    std::thread([work=tagReview,volumes=std::move(volumes),hints=std::move(tagRenames),window=hwnd] {
+        SetThreadPriority(GetCurrentThread(),THREAD_MODE_BACKGROUND_BEGIN);
+        SetThreadErrorMode(SEM_FAILCRITICALERRORS,nullptr);
+        for (const auto& [path,records]:work->before) {
+            if (work.use_count()==1) return;
+            Path hinted;
+            if (!hints.empty()) {
+                for (auto parent=path;parent.has_relative_path();parent=parent.parent_path()) {
+                    const auto moved=hints.find(parent);
+                    if (moved==hints.end()) continue;
+                    hinted=moved->second;
+                    if (parent!=path) hinted/=path.lexically_relative(parent);
+                    break;
+                }
+            }
+            for (auto tag:records) {
+                auto drive=volumes.find(path.root_path());
+                if (tag.serial && (drive==volumes.end() || drive->second!=tag.serial))
+                    drive=std::ranges::find(volumes,tag.serial,&decltype(volumes)::value_type::second);
+                if (drive==volumes.end()) {
+                    work->after[!tag.serial && !hinted.empty()?hinted:path].push_back(tag);
+                    continue;
+                }
+                auto next=drive->first/path.relative_path();
+                if (!hinted.empty() && hinted.root_name()==next.root_name() && !StrStrIW(hinted.c_str(),L"\\$Recycle.Bin\\")) {
+                    DWORD serial{};
+                    Bytes id{};
+                    if (identity(hinted,serial,id) && drive->second==serial &&
+                        (!tag.id || id==tag.id || GetFileAttributesW(next.c_str())==INVALID_FILE_ATTRIBUTES)) {
+                        work->after[hinted].push_back({tag.mask,serial,id});
+                        continue;
+                    }
+                }
+                DWORD serial{};
+                Bytes id{};
+                const bool found=identity(next,serial,id);
+                if (found && serial==drive->second && (!tag.id || tag.id==id)) {
+                    tag={tag.mask,serial,id};
+                }
+                if (tag.id && (!found || id!=tag.id || serial!=tag.serial)) {
+                    const auto moved=resolveTag(drive->first,tag.id);
+                    tag.replaced=found;
+                    if (!moved.empty() && identity(moved,serial,id) && serial==tag.serial && id==tag.id) {
+                        next=moved;
+                        tag.replaced=false;
+                    }
+                }
+                work->after[next].push_back(tag);
+            }
+        }
+        work->ready=true;
+        PostMessageW(window,TagsReviewed,0,0);
+    }).detach();
+}
+
+void Window::finishTags() {
+    if (!tagReview || !tagReview->ready) return;
+    const auto work=std::move(tagReview);
+    if (work->before==work->after) return;
+    saveSettings(L"tags",{},[&] {
+        if (tags!=work->before) {
+            scheduleTags();
+            return false;
+        }
+        tags=std::move(work->after);
+        return true;
+    });
+    for (auto& p:panes) InvalidateRect(p.list,nullptr,FALSE);
+    if (tool==Tool::Tags) beginReport(tab().path);
+}
+
 void Window::updateTagPaths(const Changes& changes,bool reverse) {
     if (changes.empty() || tags.empty()) return;
     std::unordered_map<wstring,Path> moved;
@@ -426,7 +556,7 @@ void Window::updateTagPaths(const Changes& changes,bool reverse) {
     saveSettings(L"tags",{},[&] {
         TagMap updated;
         bool changed=false;
-        for (const auto& [path,mask]:tags) {
+        for (const auto& [path,records]:tags) {
             auto next=path;
             for (auto parent=path;parent.has_relative_path();parent=parent.parent_path()) {
                 const auto found=moved.find(lower(parent.native()));
@@ -436,7 +566,19 @@ void Window::updateTagPaths(const Changes& changes,bool reverse) {
                 if (!next.empty() && parent!=path) next/=path.lexically_relative(parent);
                 break;
             }
-            if (!next.empty()) updated[std::move(next)]|=mask;
+            const auto serial=tagVolume(path);
+            for (auto record:records) {
+                if (record.serial && record.serial!=serial) {
+                    updated[path].push_back(record);
+                    continue;
+                }
+                if (next.empty()) continue;
+                if (path.root_name()!=next.root_name()) {
+                    record.serial=tagVolume(next);
+                    record.id=0;
+                }
+                updated[next].push_back(record);
+            }
         }
         if (!changed) return false;
         tags=std::move(updated);
@@ -447,6 +589,7 @@ void Window::updateTagPaths(const Changes& changes,bool reverse) {
 
 void Window::toolCommand(Command action,int index) {
     if (action==ShowTag) {
+        scheduleTags();
         tagFilter=index;
         if (tool==Tool::Tags) return beginReport(tab().path);
         return showTool(Tool::Tags);
@@ -464,6 +607,7 @@ void Window::toolCommand(Command action,int index) {
         return beginReport(action==PickRoot?path:report->root,action==PickRight?path:report->right);
     }
     if (action==ScanAgain) {
+        if (tool==Tool::Tags) scheduleTags();
         spaceHistory.clear();
         return beginReport(report->root,report->right);
     }

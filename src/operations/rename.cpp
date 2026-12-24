@@ -239,6 +239,17 @@ bool applyNames(HWND parent,Changes& changes,bool reverse) {
         sources.push_back(from);
         targets.push_back(to);
     }
+    if (Window::conflicts({Rename,sources},nullptr) || Window::conflicts({Rename,targets},nullptr)) {
+        showError(parent,tr(Text::PathBusy));
+        return false;
+    }
+    Job rename{Rename,sources};
+    rename.sources.insert(rename.sources.end(),targets.begin(),targets.end());
+    const auto reservation=rename.reserve();
+    if (!reservation) {
+        showError(parent,tr(Text::PathBusy));
+        return false;
+    }
     bool staging=false;
     for (const auto& target:targets) {
         if (names.contains(lower(target.wstring()))) {

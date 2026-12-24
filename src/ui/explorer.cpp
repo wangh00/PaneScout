@@ -11,20 +11,29 @@ void Window::closeShell() {
     if (!browser) return;
     browser->Destroy();
     browser.Reset();
+    shellRoot.Reset();
     archivePath.clear();
 }
 
-void Window::openShell(const Path& zip) {
+wstring Window::shellTitle() const {
+    if (!archivePath.empty()) return shellPage==NetworkPage?archivePath.native():archivePath.filename().native();
+    if (shellPage==PortableDevices) return tr(Text::Portable);
+    return tr(shellPage==NetworkPage?Text::BrowseNetwork:Text::Bin);
+}
+
+void Window::openShell(const Path& zip,Command page,PCIDLIST_ABSOLUTE server) {
     if (tool==Tool::Shell) {
-        if (archivePath==zip) return;
+        if (archivePath==zip && shellPage==page) return;
         showTool(shellReturn);
     }
     ComPtr<IShellItem> folder;
-    HRESULT hr=zip.empty()?SHGetKnownFolderItem(FOLDERID_RecycleBinFolder,KF_FLAG_DEFAULT,nullptr,IID_PPV_ARGS(&folder)):
+    const auto& id=page==PortableDevices?FOLDERID_ComputerFolder:page==NetworkPage?FOLDERID_NetworkFolder:FOLDERID_RecycleBinFolder;
+    HRESULT hr=server?SHCreateItemFromIDList(server,IID_PPV_ARGS(&folder)):
+        zip.empty()?SHGetKnownFolderItem(id,KF_FLAG_DEFAULT,nullptr,IID_PPV_ARGS(&folder)):
         SHCreateItemFromParsingName(zip.c_str(),nullptr,IID_PPV_ARGS(&folder));
     SFGAOF flags{};
-    if (SUCCEEDED(hr)) hr=folder->GetAttributes(SFGAO_FOLDER,&flags);
-    if (SUCCEEDED(hr) && !(flags&SFGAO_FOLDER)) hr=HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
+    if (SUCCEEDED(hr) && !server) hr=folder->GetAttributes(SFGAO_FOLDER,&flags);
+    if (SUCCEEDED(hr) && !server && !(flags&SFGAO_FOLDER)) hr=HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
     if (SUCCEEDED(hr)) hr=CoCreateInstance(CLSID_ExplorerBrowser,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&browser));
     if (SUCCEEDED(hr)) {
         RECT area{sidebar.right,px(110),content.right,content.bottom};
@@ -35,25 +44,40 @@ void Window::openShell(const Path& zip) {
     if (SUCCEEDED(hr)) hr=browser->BrowseToObject(folder.Get(),SBSP_ABSOLUTE);
     if (FAILED(hr)) {
         closeShell();
-        if (zip.empty()) return showError(hwnd,errorText(hr));
+        if (zip.empty() || page==NetworkPage) return showError(hwnd,errorText(hr));
         ShellExecuteW(hwnd,L"open",zip.c_str(),nullptr,nullptr,SW_SHOWNORMAL);
         return;
     }
+    shellRoot=std::move(folder);
+    shellPage=page;
     archivePath=zip;
     shellReturn=tool==Tool::Computer?Tool::Computer:Tool::Browse;
     showTool(Tool::Shell);
 }
 
 void Window::shellCommand(Command action) {
-    if (action==ShellBack) {
+    if (action==UsePane) {
         ComPtr<IFolderView> current;
-        ComPtr<IShellItem> folder,root;
+        ComPtr<IShellItem> folder;
+        auto hr=browser->GetCurrentView(IID_PPV_ARGS(&current));
+        if (SUCCEEDED(hr)) hr=current->GetFolder(IID_PPV_ARGS(&folder));
+        PWSTR path{};
+        if (SUCCEEDED(hr)) hr=folder->GetDisplayName(SIGDN_FILESYSPATH,&path);
+        if (FAILED(hr)) return showError(hwnd,errorText(hr));
+        const Path location(path);
+        CoTaskMemFree(path);
+        return navigate(location);
+    }
+    if (action==ShellBack) {
+        if (shellPage==RecyclePage && archivePath.empty()) return showTool(shellReturn);
+        ComPtr<IFolderView> current;
+        ComPtr<IShellItem> folder;
         int order{};
-        if (!archivePath.empty() && SUCCEEDED(browser->GetCurrentView(IID_PPV_ARGS(&current))) &&
+        const auto direction=shellPage==RecyclePage?SBSP_PARENT:SBSP_NAVIGATEBACK;
+        if (SUCCEEDED(browser->GetCurrentView(IID_PPV_ARGS(&current))) &&
             SUCCEEDED(current->GetFolder(IID_PPV_ARGS(&folder))) &&
-            SUCCEEDED(SHCreateItemFromParsingName(archivePath.c_str(),nullptr,IID_PPV_ARGS(&root))) &&
-            SUCCEEDED(folder->Compare(root.Get(),SICHINT_CANONICAL,&order)) && order &&
-            SUCCEEDED(browser->BrowseToIDList(nullptr,SBSP_PARENT))) return;
+            SUCCEEDED(folder->Compare(shellRoot.Get(),SICHINT_CANONICAL,&order)) && order!=0 &&
+            browser->BrowseToIDList(nullptr,direction)==S_OK) return;
         return showTool(shellReturn);
     }
     ComPtr<IShellView> view;
@@ -79,7 +103,7 @@ void Window::shellCommand(Command action) {
         ComPtr<IShellItemArray> items;
         hr=selection->GetSelection(FALSE,&items);
         if (SUCCEEDED(hr)) {
-            const auto path=chooseFolder(hwnd,tr(Text::ExtractDestination),archivePath.parent_path());
+            const auto path=chooseFolder(hwnd,tr(shellPage==RecyclePage?Text::ExtractDestination:Text::CopyTo),shellPage==RecyclePage?archivePath.parent_path():tab().path);
             if (path.empty()) return;
             ComPtr<IShellItem> destination;
             hr=SHCreateItemFromParsingName(path.c_str(),nullptr,IID_PPV_ARGS(&destination));
@@ -107,14 +131,42 @@ void Window::terminal(Command action) {
     if (!ShellExecuteExW(&open)) showError(hwnd,errorText(GetLastError()));
 }
 
+void Window::networkPlaces() {
+    Popup menu;
+    menu.add(1,tr(Text::AddServer),L"\uE710");
+    crumbChoices.clear();
+    for (const auto& path:pins) {
+        if (!PathIsUNCW(path.c_str())) continue;
+        crumbChoices.push_back(path);
+        menu.add(UINT(crumbChoices.size()*2),path.native(),L"\uE968");
+    }
+    if (!crumbChoices.empty()) {
+        auto& remove=menu.group(tr(Text::RemoveServer),L"\uE711");
+        for (int i=0;i<int(crumbChoices.size());++i)
+            remove.add(3+2*i,crumbChoices[i].native(),L"\uE711");
+    }
+    POINT point;
+    GetCursorPos(&point);
+    openMenu(std::move(menu),point,NetworkPlaces);
+}
+
+void Window::rememberAddress(const Path& path) {
+    if (addresses.empty() || _wcsicmp(path.c_str(),addresses.front().c_str()))
+        saveSettings(L"addresses",path.native());
+}
+
 void Window::addressInput(wstring text) {
     SetWindowTextW(pane().address,tab().path.c_str());
     focus(active);
+    if (networkRequest && networkRequest->side==active && networkRequest->path==text) return;
+    networkRequest.reset();
     const auto commandName=lower(text);
     if (commandName==L"cmd" || commandName==L"cmd.exe") return terminal(TerminalCmd);
     if (commandName==L"powershell" || commandName==L"powershell.exe") return terminal(TerminalPS);
     if (commandName==L"wt" || commandName==L"wt.exe") return terminal(TerminalWT);
     if (!_wcsicmp(text.c_str(),L"shell:MyComputerFolder") || text==tr(Text::Computer)) return showTool(Tool::Computer);
+    if (!_wcsicmp(text.c_str(),L"shell:NetworkPlacesFolder") || text==tr(Text::BrowseNetwork) || text==L"\\\\")
+        return openShell({},NetworkPage);
     if (!_wcsicmp(text.c_str(),L"shell:RecycleBinFolder") || text==tr(Text::Bin)) return openShell();
     if (!_wcsnicmp(text.c_str(),L"shell:",6) || text.starts_with(L"::{")) {
         ComPtr<IShellItem> item;
@@ -130,13 +182,62 @@ void Window::addressInput(wstring text) {
             showError(hwnd,errorText(GetLastError()));
         return;
     }
-    openLocation(absolutePath(text,tab().path));
+    openLocation(absolutePath(text,tab().path),true);
 }
 
-void Window::openLocation(Path path) {
+void Window::openLocation(Path path,bool typed) {
+    const bool server=PathIsUNCW(path.c_str()) && !path.has_relative_path();
+    if (!server && PathIsUNCServerShareW(path.c_str())) {
+        if (typed) rememberAddress(path);
+        return navigate(path);
+    }
+    if (PathIsUNCW(path.c_str()) || PathIsNetworkPathW(path.c_str())) {
+        if (server) path=path.root_name();
+        if (networkRequest && networkRequest->path==path && networkRequest->side==active) return;
+        networkRequest=std::make_shared<NetworkRequest>();
+        networkRequest->path=std::move(path);
+        networkRequest->side=active;
+        networkRequest->typed=typed;
+        networkRequest->server=server;
+        std::thread([window=hwnd,request=networkRequest] {
+            if (request->server) {
+                request->status=CoInitializeEx(nullptr,COINIT_MULTITHREADED);
+                if (SUCCEEDED(request->status)) {
+                    request->status=SHParseDisplayName(request->path.c_str(),nullptr,&request->id,0,nullptr);
+                    CoUninitialize();
+                }
+            }
+            if (!request->server) {
+                request->attributes=GetFileAttributesW(request->path.c_str());
+                if (request->attributes==INVALID_FILE_ATTRIBUTES) request->status=HRESULT_FROM_WIN32(GetLastError());
+            }
+            request->ready=true;
+            PostMessageW(window,NetworkReady,0,0);
+        }).detach();
+        InvalidateRect(hwnd,nullptr,FALSE);
+        return;
+    }
     const auto attr=GetFileAttributesW(path.c_str());
     if (attr==INVALID_FILE_ATTRIBUTES) return showError(hwnd,errorText(GetLastError()));
-    if (attr&FILE_ATTRIBUTE_DIRECTORY) return navigate(path);
+    openResolved(path,attr,typed);
+}
+
+void Window::networkReady() {
+    if (!networkRequest || !networkRequest->ready) return;
+    const auto request=std::move(networkRequest);
+    InvalidateRect(hwnd,nullptr,FALSE);
+    if (closing || request->side!=active) return;
+    if (FAILED(request->status)) return showError(hwnd,errorText(request->status));
+    if (!request->server) return openResolved(request->path,request->attributes,request->typed);
+    if (request->typed) rememberAddress(request->path);
+    openShell(request->path,NetworkPage,request->id);
+}
+
+void Window::openResolved(const Path& path,DWORD attributes,bool typed) {
+    if (attributes&FILE_ATTRIBUTE_DIRECTORY) {
+        if (typed) rememberAddress(path);
+        return navigate(path);
+    }
     if (!_wcsicmp(path.extension().c_str(),L".lnk")) {
         ComPtr<IShellLinkW> link;
         ComPtr<IPersistFile> saved;
@@ -157,7 +258,9 @@ void Window::openLocation(Path path) {
 
 void Window::driveMenu(const Path& root,POINT screen) {
     driveTarget=root;
-    const auto type=GetDriveTypeW(root.c_str());
+    const auto& drive=*std::ranges::find(drives,root,&Drive::path);
+    const auto type=drive.kind();
+    const bool usb=drive.volume->ready && drive.volume->usb;
     Popup popup;
     popup.add(Open,tr(Text::Open),L"\uE8B7");
     popup.add(NewTab,tr(Text::DriveTab),L"\uE8F9");
@@ -168,7 +271,7 @@ void Window::driveMenu(const Path& root,POINT screen) {
     const bool pinned=std::ranges::find(pins,root)!=pins.end();
     popup.add(Pin,tr(pinned?Text::UnpinDrive:Text::PinDrive),L"\uE840");
     if (type==DRIVE_FIXED || type==DRIVE_REMOVABLE) popup.add(DriveRename,tr(Text::Rename),L"\uE8AC");
-    if (type==DRIVE_REMOVABLE || type==DRIVE_CDROM) popup.add(DriveEject,tr(Text::Eject),L"\uE898");
+    if (usb || type==DRIVE_REMOVABLE || type==DRIVE_CDROM) popup.add(DriveEject,tr(Text::Eject),L"\uE898");
     if (type==DRIVE_REMOTE) popup.add(DriveDisconnect,tr(Text::Disconnect),L"\uE8CD");
     popup.divider();
     popup.add(DriveShell,tr(Text::ShellMenu),L"\uE712");
@@ -178,6 +281,7 @@ void Window::driveMenu(const Path& root,POINT screen) {
 
 void Window::driveCommand(Command action) {
     const auto root=driveTarget;
+    if (root.empty()) return;
     if (action==Open) return navigate(root);
     if (action==NewTab) return openTab(root);
     if (action==NewWindow) {launch(root);return;}
@@ -204,7 +308,7 @@ void Window::driveCommand(Command action) {
         const auto label=prompt(hwnd,tr(Text::Rename),name);
         if (label.empty()) return;
         if (!SetVolumeLabelW(root.c_str(),label.c_str())) return showError(hwnd,errorText(GetLastError()));
-        refreshDrives();
+        refreshDrives(true);
         return;
     }
     if (action==DriveDisconnect) {
@@ -213,13 +317,52 @@ void Window::driveCommand(Command action) {
         refreshDrives();
         return;
     }
+    std::shared_ptr<void> reservation;
+    if (action==DriveEject) {
+        const auto& target=std::ranges::find(drives,root,&Drive::path)->volume;
+        vector<Path> volumes{root};
+        if (target->ready && target->disk!=MAXDWORD) {
+            for (const auto& drive:drives)
+                if (drive.path!=root && drive.volume->ready && drive.volume->disk==target->disk)
+                    volumes.push_back(drive.path);
+        }
+        for (auto peer:liveWindows)
+            for (const auto& job:peer->jobs)
+                for (const auto& volume:volumes)
+                    if (job.uses(volume)) return showError(hwnd,tr(Text::DriveBusy));
+        reservation=Job{DriveEject,volumes}.reserve();
+        if (!reservation) return showError(hwnd,tr(Text::DriveBusy));
+        ejecting=std::move(volumes);
+        for (auto peer:liveWindows) {
+            peer->resetTree();
+            for (const auto& volume:ejecting) {
+                const auto info=std::ranges::find(peer->drives,volume,&Drive::path);
+                peer->releaseDrive(volume,info->serial(),true);
+            }
+        }
+    }
     SHELLEXECUTEINFOW info{sizeof(info)};
     info.hwnd=hwnd;
     info.fMask=SEE_MASK_INVOKEIDLIST|SEE_MASK_FLAG_NO_UI;
     info.lpFile=root.c_str();
     info.lpVerb=action==DriveEject?L"eject":L"properties";
     info.nShow=SW_SHOWNORMAL;
-    if (!ShellExecuteExW(&info)) showError(hwnd,errorText(GetLastError()));
+    const DWORD error=ShellExecuteExW(&info)?ERROR_SUCCESS:GetLastError();
+    if (action==DriveEject) {
+        if (error) for (auto peer:liveWindows) peer->resumeDrives(true);
+        ejecting.clear();
+        SetTimer(hwnd,82,1400,nullptr);
+        for (auto peer:liveWindows) {
+            if (peer->tool!=Tool::Browse) continue;
+            for (int i=0;i<=int(peer->dual);++i) {
+                auto& p=peer->panes[i];
+                if (!p.current().fast || p.current().scope!=1 || p.engine->matches(peer->fixedRoots())) continue;
+                p.remember();
+                peer->start(i);
+            }
+        }
+    }
+    if (error) showError(hwnd,errorText(error));
 }
 
 static vector<Window::Template> readTemplates() {
@@ -303,6 +446,9 @@ void Window::createItem(Command action,int index) {
     auto& p=pane();
     Path path=p.current().path/name;
     for (int n=2;;++n) {
+        const Job creation{NewFile,{path}};
+        const auto reservation=creation.reserve();
+        if (!reservation || conflicts(creation,nullptr)) return showError(hwnd,tr(Text::PathBusy));
         if (folder && CreateDirectoryW(path.c_str(),nullptr)) break;
         if (!item.source.empty() && CopyFileW(item.source.c_str(),path.c_str(),TRUE)) break;
         if (!folder && item.source.empty()) {

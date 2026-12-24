@@ -76,12 +76,21 @@ bool Scan::send(HWND window, int side, Batch batch) {
     return true;
 }
 
-void Scan::changed(HWND window,int side,ChangedPaths paths,bool lost) {
+void Scan::changed(HWND window,int side,ChangedPaths paths,bool lost,const Path& root) {
     if (!lost && paths.empty()) return;
     std::lock_guard guard(lock);
     if (WaitForSingleObject(cancelled,0)==WAIT_OBJECT_0) return;
     const bool notified=overflow || !changes.empty();
     changes.merge(paths);
+    if (!lost && changes.size()>32 && !root.empty()) {
+        ChangedPaths branches;
+        const auto first=root.native().size()+(root.native().back()!=L'\\');
+        for (const auto& path:changes) {
+            branches.insert(path.substr(0,path.find(L'\\',first)));
+            if (branches.size()>32) break;
+        }
+        changes.swap(branches);
+    }
     overflow|=lost || changes.size()>32;
     if (overflow) changes.clear();
     if (!notified) PostMessageW(window,FolderChanged,side,0);
@@ -93,9 +102,29 @@ static Bytes ticks(FILETIME time) {
 
 void readDirectory(HWND window, int side, std::shared_ptr<Scan> scan, Path root,
                    unsigned hidden, int column, bool descending, bool recursive, Query query, bool downloads) {
-    Watch watch;
-    scan->network=PathIsNetworkPathW(root.c_str())!=FALSE;
-    if (!recursive) watch.open(root,!scan->network && !scan->sizeCache.empty());
+    std::shared_ptr<Watch> owner;
+    {
+        std::lock_guard guard(scan->lock);
+        owner=std::move(scan->pendingWatch);
+    }
+    scan->network=PathIsUNCW(root.c_str()) || PathIsNetworkPathW(root.c_str());
+    // NTFS can report last-write changes while a directory is being enumerated.
+    // Only the current listing needs timestamps, not the recursive size cache.
+    Watch timestamps;
+    if (!recursive && !scan->network && !scan->sizeCache.empty()) {
+        timestamps.filter=FILE_NOTIFY_CHANGE_LAST_WRITE;
+        timestamps.open(root,false);
+    }
+    if (owner) owner->arm();
+    if (!owner) {
+        owner=std::make_shared<Watch>();
+        if (timestamps.active) owner->filter&=~FILE_NOTIFY_CHANGE_LAST_WRITE;
+        if (!recursive) owner->open(root,!scan->network && !scan->sizeCache.empty());
+    }
+    auto& watch=*owner;
+    scan->watchingSizes=watch.active && watch.recursive;
+    scan->localSizes=!recursive && !scan->network && !scan->sizeCache.empty() &&
+                     GetDriveTypeW(root.root_path().c_str())==DRIVE_FIXED;
     std::unordered_set<wstring> extensions;
     for (auto& c : query.extensions)
         if (wcschr(L",;，；|", c)) c = L' ';
@@ -154,7 +183,7 @@ void readDirectory(HWND window, int side, std::shared_ptr<Scan> scan, Path root,
                         (Bytes(data.nFileSizeHigh) << 32) | data.nFileSizeLow, data.dwFileAttributes,data.ftCreationTime};
             if (column==3 && !recursive && entry.directory() && !scan->sizeCache.empty()) {
                 const auto total=folderSizes.get(entry.path(),hidden);
-                entry.size=total.completeAt(scan->opened)?total.bytes:ULLONG_MAX;
+                entry.size=total.visibleIn(*scan,entry)?total.bytes:ULLONG_MAX;
             }
             if (recursive) {
                 if (entry.directory() && !(entry.attributes & FILE_ATTRIBUTE_REPARSE_POINT))
@@ -188,18 +217,57 @@ void readDirectory(HWND window, int side, std::shared_ptr<Scan> scan, Path root,
     final.error = error;
     final.limited = limited;
     final.stopped = scan->stopSearch;
-    if (!scan->send(window,side,std::move(final)) || !watch.active) return;
-
-    const HANDLE events[]{scan->cancelled,watch.operation.hEvent};
-    while (WaitForMultipleObjects(2,events,FALSE,INFINITE)==WAIT_OBJECT_0+1) {
+    if (!scan->send(window,side,std::move(final)) || recursive) return;
+    if (scan->network && error!=ERROR_ACCESS_DENIED && (!watch.active || error)) {
+        WIN32_FILE_ATTRIBUTE_DATA previous{};
+        const bool accessible=!error && GetFileAttributesExW(root.c_str(),GetFileExInfoStandard,&previous);
+        DWORD delay=accessible?15000:3000;
+        while (WaitForSingleObject(scan->cancelled,delay)==WAIT_TIMEOUT) {
+            WIN32_FILE_ATTRIBUTE_DATA current{};
+            const bool online=GetFileAttributesExW(root.c_str(),GetFileExInfoStandard,&current)!=FALSE;
+            Watch probe;
+            if (error && !online) probe.open(root,false);
+            if (WaitForSingleObject(scan->cancelled,0)!=WAIT_TIMEOUT) return;
+            if (probe.active || online!=accessible || (online && CompareFileTime(&previous.ftLastWriteTime,&current.ftLastWriteTime))) {
+                scan->changed(window,side,{},true);
+                PostMessageW(window,DirectoryChanged,side,0);
+                return;
+            }
+            delay=std::min<DWORD>(30000,delay*2);
+        }
+        return;
+    }
+    if (!watch.active) return;
+    const HANDLE events[]{scan->cancelled,watch.operation.hEvent,timestamps.operation.hEvent};
+    for (;;) {
+        const auto event=WaitForMultipleObjects(timestamps.active?3:2,events,FALSE,INFINITE);
+        if (event!=WAIT_OBJECT_0+1 && event!=WAIT_OBJECT_0+2) return;
         ChangedPaths paths;
-        const bool overflow=!watch.collect(root,scan->sizeCache,paths);
-        if (!watch.active && scan->network && overflow) return;
-        const bool direct=overflow || std::any_of(paths.begin(),paths.end(),[&](const auto& path) {
+        const bool written=event==WAIT_OBJECT_0+2;
+        if (written) {
+            if (timestamps.collect(root,scan->sizeCache,paths) && paths.empty() && timestamps.active) continue;
+            std::erase_if(paths,[](const auto& path) {
+                const auto flags=GetFileAttributesW(path.c_str());
+                return flags!=INVALID_FILE_ATTRIBUTES && (flags&FILE_ATTRIBUTE_DIRECTORY);
+            });
+            // Drain any size changes that raced with the timestamp notification.
+            CancelIoEx(watch.directory,&watch.operation);
+            WaitForSingleObject(watch.operation.hEvent,INFINITE);
+        }
+        const bool collected=watch.collect(root,scan->sizeCache,paths,false);
+        const bool direct=written || std::any_of(paths.begin(),paths.end(),[&](const auto& path) {
             return Path(path).parent_path()==root;
         });
-        scan->changed(window,side,std::move(paths),overflow);
-        if (direct) {
+        if (collected && !direct) watch.arm();
+        const bool overflow=!collected || (!direct && !watch.active);
+        if (overflow && scan->network && WaitForSingleObject(scan->cancelled,2000)!=WAIT_TIMEOUT) return;
+        scan->changed(window,side,std::move(paths),overflow,root);
+        if (direct || overflow) {
+            if (!overflow && scan->watchingSizes) {
+                // Windows buffers changes on the handle. Issue the next read on the new thread.
+                std::lock_guard guard(scan->lock);
+                scan->pendingWatch=std::move(owner);
+            }
             PostMessageW(window,DirectoryChanged,side,0);
             return;
         }

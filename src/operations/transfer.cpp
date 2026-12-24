@@ -1,4 +1,5 @@
 #include "ui/window.h"
+#include "filesystem/watch.h"
 #include <wrl.h>
 #include <sherrors.h>
 #include <unordered_map>
@@ -293,7 +294,74 @@ static HRESULT copyFiles(const Job& job,Transfer& transfer) {
     return S_OK;
 }
 
+void Job::paths(const std::function<void(const Path&,bool)>& visit) const {
+    const bool writes=action==Cut || action==Recycle || action==PermanentDelete ||
+                      action==Restore || action==Rename || action==NewFile || action==DriveEject;
+    for (const auto& source:sources) {
+        visit(source,writes);
+        if (action==Copy || action==Cut) visit(target/source.filename(),true);
+        if (action==Shortcut) visit(target/(source.filename().native()+L".lnk"),true);
+    }
+    if (action==CompressZip || action==Extract) visit(target,true);
+}
+
+std::shared_ptr<void> Job::reserve() const {
+    enum Access { Read=1, Write=2, ChildWrite=4 };
+    std::unordered_map<size_t,unsigned> claims;
+    paths([&](const Path& path,bool write) {
+        auto name=lower(path.lexically_normal().native());
+        while (name.size()>3 && name.back()==L'\\') name.pop_back();
+        std::wstring_view part=name;
+        const auto key=[&]{return std::hash<std::wstring_view>{}(part)&0x1fffffffffffffffULL;};
+        claims[key()]|=write?Write:Read;
+        while (part.size()>3) {
+            const auto end=part.rfind(L'\\');
+            if (end==part.npos || end<2) break;
+            part=part.substr(0,end==2?3:end);
+            claims[key()]|=write?ChildWrite:0;
+        }
+    });
+    // The file remains empty. Closing its handle releases all byte-range locks, including on process exit.
+    const auto handle=CreateFileW((Window::data/L"Operations.lock").c_str(),GENERIC_READ|GENERIC_WRITE,
+        FILE_SHARE_READ|FILE_SHARE_WRITE,nullptr,OPEN_ALWAYS,FILE_ATTRIBUTE_NORMAL,nullptr);
+    if (handle==INVALID_HANDLE_VALUE) return {};
+    std::shared_ptr<void> file(handle,CloseHandle);
+    const auto gate=CreateMutexW(nullptr,FALSE,L"Local\\PaneScout.FileTasks");
+    if (!gate) return {};
+    const std::shared_ptr<void> close(gate,CloseHandle);
+    const auto wait=WaitForSingleObject(gate,1500);
+    if (wait!=WAIT_OBJECT_0 && wait!=WAIT_ABANDONED) return {};
+    const std::unique_ptr<void,decltype(&ReleaseMutex)> unlock(gate,ReleaseMutex);
+    const auto lock=[&](Bytes offset,bool exclusive,bool probe=false) {
+        OVERLAPPED at{};
+        at.Offset=DWORD(offset);
+        at.OffsetHigh=DWORD(offset>>32);
+        const DWORD flags=LOCKFILE_FAIL_IMMEDIATELY|(exclusive?LOCKFILE_EXCLUSIVE_LOCK:0);
+        if (!LockFileEx(handle,flags,0,1,0,&at)) return false;
+        return !probe || UnlockFileEx(handle,0,1,0,&at);
+    };
+    for (const auto& [key,bits]:claims) {
+        const auto base=key*3;
+        if (!lock(base,bits&Write)) return {};
+        if (bits&Write) continue;
+        // Readers can share a directory. Writes in separate children can run together.
+        if ((bits&Read) && !lock(base+2,true,true)) return {};
+        if ((bits&ChildWrite) && !lock(base+1,true,true)) return {};
+        if ((bits&Read) && !lock(base+1,false)) return {};
+        if ((bits&ChildWrite) && !lock(base+2,false)) return {};
+    }
+    return file;
+}
+
 void runTransfer(HWND hwnd,Job job,std::shared_ptr<Transfer> transfer) {
+    transfer->reservation=job.reserve();
+    if (!transfer->reservation || transfer->cancelled) {
+        std::lock_guard guard(transfer->lock);
+        const auto reason=transfer->cancelled?Text::Cancelled:Text::PathBusy;
+        for (const auto& source:job.sources) transfer->results.push_back({reason,source});
+        PostMessageW(hwnd,TransferReady,0,0);
+        return;
+    }
     if (job.action==CompressZip || job.action==Extract) {
         auto result=job.action==Extract?extractArchive(job):compressZip(job);
         Change created;
@@ -335,6 +403,7 @@ void runTransfer(HWND hwnd,Job job,std::shared_ptr<Transfer> transfer) {
     }
     if (job.action==Shortcut) {
         for (auto& row:transfer->results) {
+            if (transfer->cancelled) break;
             const auto hr=makeShortcut(row.source,job.target,row.actual);
             row.state=SUCCEEDED(hr)?Text::Completed:Text::Failed;
             if (FAILED(hr)) row.detail=errorText(hr);
@@ -422,14 +491,65 @@ void Window::replay(Command direction) {
         if (MessageBoxW(hwnd,(question+L"\n"+job.sources.front().native()).c_str(),title,
                         MB_YESNO|MB_DEFBUTTON2|MB_ICONQUESTION)!=IDYES) return;
     }
+    if (conflicts(job,this)) return showError(hwnd,tr(Text::PathBusy));
     job.expected=std::move(edit.changes);
     job.savedTags=std::move(edit.tags);
     source.pop_back();
     queue(std::move(job));
 }
 
+bool Job::uses(const Path& root) const {
+    return under(target,root) || std::ranges::any_of(sources,[&](const Path& path){return under(path,root);});
+}
+
+bool Window::conflicts(const Job& job,const Window* owner) {
+    struct Paths {
+        vector<wstring> reads,writes;
+        void add(const Job& task) {
+            const auto key=[](const Path& path) {
+                auto name=lower(path.lexically_normal().native());
+                if (name.back()!=L'\\') name+=L'\\';
+                return name;
+            };
+            task.paths([&](const Path& path,bool write) {
+                (write?writes:reads).push_back(key(path));
+            });
+        }
+        void sort() {
+            std::ranges::sort(reads);
+            std::ranges::sort(writes);
+        }
+    };
+    Paths pending;
+    for (const auto window:liveWindows) {
+        if (window==owner) continue;
+        for (const auto& other:window->jobs) {
+            if (other.disconnected) continue;
+            if (job.clipboardSequence && job.clipboardSequence==other.clipboardSequence) return true;
+            pending.add(other);
+        }
+    }
+    if (pending.reads.empty() && pending.writes.empty()) return false;
+    Paths requested;
+    requested.add(job);
+    pending.sort();
+    requested.sort();
+    const auto overlap=[](const vector<wstring>& a,const vector<wstring>& b) {
+        auto i=a.begin(),j=b.begin();
+        while (i!=a.end() && j!=b.end()) {
+            if (i->starts_with(*j) || j->starts_with(*i)) return true;
+            if (*i<*j) {++i;continue;}
+            ++j;
+        }
+        return false;
+    };
+    return overlap(pending.writes,requested.reads) || overlap(pending.writes,requested.writes) ||
+           overlap(pending.reads,requested.writes);
+}
+
 void Window::queue(Job job) {
     if (job.sources.empty()) return;
+    if (!job.playback && conflicts(job,this)) return showError(hwnd,tr(Text::PathBusy));
     if (jobs.empty()) folderSizes.transfer(true);
     jobs.push_back(std::move(job));
     if (!transfer) runNext();
@@ -449,11 +569,28 @@ void Window::transferProgress() {
     taskbar->SetProgressState(hwnd,transfer->paused?TBPF_PAUSED:state);
 }
 
+void Window::retryTask() {
+    if (transfer || ListView_GetSelectedCount(log)!=1) return;
+    auto& row=history[ListView_GetNextItem(log,-1,LVNI_SELECTED)];
+    if (!row.retry) return;
+    const auto& retry=*row.retry;
+    const auto sequence=GetClipboardSequenceNumber();
+    if (retry.action==Cut) syncCutPaths();
+    const bool cut=retry.action==Cut && std::binary_search(cutPaths.begin(),cutPaths.end(),row.source,PathOrder{});
+    queue({retry.action,{row.source},retry.target,cut?sequence:0});
+    if (transfer) row.retry.reset();
+}
+
 void Window::runNext() {
     transfer=std::make_shared<Transfer>();
     sampleTime=GetTickCount64();
     sampledBytes=rate=0;
     revealTransfer=!tasks;
+    if (jobs.front().disconnected) {
+        for (const auto& path:jobs.front().sources) transfer->results.push_back({Text::Cancelled,path});
+        PostMessageW(hwnd,TransferReady,0,0);
+        return;
+    }
     if (jobs.front().action==Copy || jobs.front().action==Cut) {
         if (!taskbar && SUCCEEDED(CoCreateInstance(CLSID_TaskbarList,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&taskbar))) &&
             FAILED(taskbar->HrInit())) taskbar.Reset();
@@ -490,7 +627,13 @@ void Window::finishJob() {
             if (result.createError==ERROR_ACCESS_DENIED || result.createError==ERROR_WRITE_PROTECT) {
                 guard.unlock();
                 job.target=chooseArchiveTarget(hwnd,job);
-                if (!job.target.empty()) return runNext();
+                if (!job.target.empty() && !job.disconnected) {
+                    if (!conflicts(job,this)) {
+                        transfer->reservation.reset();
+                        return runNext();
+                    }
+                    showError(hwnd,tr(Text::PathBusy));
+                }
                 result.state=job.action==Extract?Text::ExtractCanceled:Text::ZipCanceled;
                 result.detail.clear();
             }
@@ -514,11 +657,22 @@ void Window::finishJob() {
                 }
                 if (job.action==Recycle && !tags.empty()) inverse.tags=tags;
                 updateTagPaths(moved,false);
-                std::erase_if(inverse.tags,[&](const auto& pair){return tags.contains(pair.first);});
+                for (auto& [path,records]:inverse.tags) {
+                    const auto kept=tags.find(path);
+                    if (kept==tags.end()) continue;
+                    std::erase_if(records,[&](const FileTag& tag){return std::ranges::find(kept->second,tag)!=kept->second.end();});
+                }
+                std::erase_if(inverse.tags,[](const auto& pair){return pair.second.empty();});
             }
             if (job.action==Restore && !job.savedTags.empty() && size_t(completed)==job.sources.size()) {
                 saveSettings(L"tags",{},[&] {
-                    for (const auto& [path,mask]:job.savedTags) tags[path]|=mask;
+                    for (const auto& [path,records]:job.savedTags) {
+                        auto& restored=tags[path];
+                        for (auto record:records) {
+                            record.id=0;
+                            restored.push_back(record);
+                        }
+                    }
                     return true;
                 });
             }
@@ -538,12 +692,24 @@ void Window::finishJob() {
         if (job.clipboardSequence && completed && GetClipboardSequenceNumber()==job.clipboardSequence) {
             pendingClipboard=job.clipboardSequence;
             remainingCut.clear();
+            if (job.sources.size()==1 && cutPaths.size()>1) {
+                for (const auto& path:cutPaths)
+                    if (_wcsicmp(path.c_str(),job.sources.front().c_str())) remainingCut.push_back(path);
+            }
             for (const auto& row:transfer->results)
                 if (row.state!=Text::Completed) remainingCut.push_back(row.source);
             updateCutClipboard();
         }
         SendMessageW(log,WM_SETREDRAW,FALSE,0);
+        std::shared_ptr<Result::Retry> retry;
+        int failedRow=-1;
         for (auto& row:transfer->results) {
+            if ((job.action==Copy || job.action==Cut) && !job.playback && !job.disconnected &&
+                (row.state==Text::Failed || row.state==Text::PathBusy)) {
+                if (!retry) retry=std::make_shared<Result::Retry>(job.action,job.target);
+                row.retry=retry;
+                failedRow=int(history.size());
+            }
             if (row.state!=Text::Completed) tasks=true;
             LVITEMW item{LVIF_TEXT};
             item.iItem=int(history.size());
@@ -554,8 +720,12 @@ void Window::finishJob() {
             ListView_SetItemText(log,item.iItem,2,const_cast<LPWSTR>(row.actual.c_str()));
             history.push_back(std::move(row));
         }
+        if (failedRow>=0) {
+            ListView_SetItemState(log,-1,0,LVIS_SELECTED);
+            ListView_SetItemState(log,failedRow,LVIS_SELECTED|LVIS_FOCUSED,LVIS_SELECTED|LVIS_FOCUSED);
+        }
         SendMessageW(log,WM_SETREDRAW,TRUE,0);
-        ListView_EnsureVisible(log,int(history.size())-1,FALSE);
+        ListView_EnsureVisible(log,failedRow>=0?failedRow:int(history.size())-1,FALSE);
     }
     KillTimer(hwnd,68);
     transfer.reset();

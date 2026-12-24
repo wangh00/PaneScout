@@ -301,10 +301,10 @@ struct DialogPanel {
         }
         if (!query) {
             const int rows[]{ID_SYSTEM,ID_SIMPLIFIED,ID_TRADITIONAL,ID_ENGLISH,
-                             ID_HIDDEN,ID_PROTECTED,ID_EXTENSIONS,ID_COMPACT};
-            for (int i=0;i<8;++i) {
-                const int top=84+i*35+(i>=4?34:0);
-                button(rows[i],box(22,top,410,top+33));
+                             ID_HIDDEN,ID_PROTECTED,ID_EXTENSIONS,ID_COMPACT,ID_REOPEN};
+            for (int i=0;i<int(std::size(rows));++i) {
+                const int top=80+i*32+(i>=4?28:0);
+                button(rows[i],box(22,top,410,top+31));
             }
             button(ID_QUERY_CLOSE,box(377,15,410,48));
             button(ID_APPEARANCE,box(22,404,212,441));
@@ -494,6 +494,7 @@ struct DialogPanel {
         ShowWindow(GetDlgItem(dialog,IDOK),updatePage?SW_HIDE:SW_SHOWNA);
         updateControls();
         ShowWindow(GetDlgItem(dialog,ID_PROTECTED),main?SW_SHOWNA:SW_HIDE);
+        ShowWindow(GetDlgItem(dialog,ID_REOPEN),main?SW_SHOWNA:SW_HIDE);
         for (int id=ID_SIMPLIFIED;id<=ID_COMPACT;++id)
             ShowWindow(GetDlgItem(dialog,id),main?SW_SHOWNA:SW_HIDE);
         for (int id=ID_SMART;id<=ID_CLEAR_SIZE;++id)
@@ -529,6 +530,7 @@ struct DialogPanel {
         SetDlgItemTextW(dialog,ID_HIDDEN,tr(Text::ShowHidden));
         SetDlgItemTextW(dialog,ID_EXTENSIONS,tr(Text::ShowExtensions));
         SetDlgItemTextW(dialog,ID_COMPACT,tr(Text::Compact));
+        SetDlgItemTextW(dialog,ID_REOPEN,tr(Text::ReopenWindows));
         SetDlgItemTextW(dialog,IDOK,tr(Text::Done));
         SetDlgItemTextW(dialog,ID_QUERY_CLOSE,tr(Text::Close));
         RedrawWindow(dialog,nullptr,nullptr,RDW_INVALIDATE|RDW_ALLCHILDREN);
@@ -597,6 +599,10 @@ struct DialogPanel {
         if (id==ID_HIDDEN) owner.command(Hidden);
         if (id==ID_EXTENSIONS) owner.command(Extensions);
         if (id==ID_COMPACT) owner.command(Compact);
+        if (id==ID_REOPEN) {
+            owner.reopenWindows=!owner.reopenWindows;
+            owner.saveSettings(L"reopenWindows");
+        }
         updateSettings();
         if (id==ID_APPEARANCE) SetFocus(GetDlgItem(dialog,ID_WALLPAPER));
         if (id==ID_UPDATES) SetFocus(GetDlgItem(dialog,ID_UPDATE_CHECK));
@@ -671,7 +677,7 @@ struct DialogPanel {
             const bool checked=id==int(preference())+ID_SIMPLIFIED ||
                 (id==ID_UPDATE_AUTO && updates.automatic) || (id==ID_UPDATE_EXIT && updates.onExit) ||
                 (id==ID_HIDDEN && (owner.hidden&1)) || (id==ID_PROTECTED && (owner.hidden&2)) || (id==ID_EXTENSIONS && owner.extensions) ||
-                (id==ID_COMPACT && owner.compact) || id==ID_SMART+int(owner.sizeMode) ||
+                (id==ID_REOPEN && owner.reopenWindows) || (id==ID_COMPACT && owner.compact) || id==ID_SMART+int(owner.sizeMode) ||
                 (id==ID_SIZE_HDD && owner.sizeHdd) || (id==ID_SIZE_NETWORK && owner.sizeNetwork);
             if (id==ID_CLEAR_SIZE) {
                 const auto bytes=(draw.itemState&ODS_DISABLED)?0:folderSizes.diskBytes.load();
@@ -884,7 +890,7 @@ INT_PTR CALLBACK panelProc(HWND dialog,UINT msg,WPARAM w,LPARAM l) {
         if (sheet.updatePage) sheet.paintUpdate(dc);
         if (!sheet.query && !sheet.sizes && !sheet.appearance && !sheet.updatePage) {
             label(dc,sheet.box(29,53,410,83),tr(Text::Language),sheet.owner.captionFont,muted);
-            label(dc,sheet.box(29,224,410,256),tr(Text::View),sheet.owner.captionFont,muted);
+            label(dc,sheet.box(29,208,410,236),tr(Text::View),sheet.owner.captionFont,muted);
         }
         const int id=GetDlgCtrlID(GetFocus());
         if (id>=ID_NAME && id<=ID_DAYS)

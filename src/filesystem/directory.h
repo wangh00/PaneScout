@@ -59,6 +59,11 @@ struct Entry {
 
     Path path() const { return *folder / name; }
     bool directory() const { return attributes & FILE_ATTRIBUTE_DIRECTORY; }
+    bool canMeasure() const {
+        constexpr DWORD skip=FILE_ATTRIBUTE_REPARSE_POINT|FILE_ATTRIBUTE_OFFLINE|
+                             FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS|FILE_ATTRIBUTE_RECALL_ON_OPEN;
+        return directory() && !(attributes&skip);
+    }
     LPCWSTR extension() const { return PathFindExtensionW(name.c_str()); }
 };
 
@@ -91,8 +96,13 @@ struct Batch {
     bool finished = false, limited = false, stopped = false;
 };
 
+struct Watch;
+
 struct Scan {
     Path sizeCache;
+    std::shared_ptr<Watch> pendingWatch;
+    bool watchingSizes=false, localSizes=false;
+    ULONGLONG sizeTime() const { return watchingSizes?opened:GetTickCount64(); }
     ChangedPaths changes;
     bool overflow=false;
     ULONGLONG opened=GetTickCount64();
@@ -106,7 +116,7 @@ struct Scan {
 
     ~Scan() { CloseHandle(cancelled); }
     void cancel();
-    void changed(HWND window,int side,ChangedPaths paths,bool lost);
+    void changed(HWND window,int side,ChangedPaths paths,bool lost,const Path& root={});
     bool send(HWND window, int side, Batch batch);
 };
 

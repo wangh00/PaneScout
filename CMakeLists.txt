@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(PaneScout VERSION 0.9.4 LANGUAGES CXX RC)
+project(PaneScout VERSION 0.9.5 LANGUAGES CXX RC)
 include(resources/locales/catalog.cmake)
 set(speed_sources
     src/ui/window.cpp
@@ -9,6 +9,7 @@ set(speed_sources
     src/ui/views.cpp
     src/operations/analysis.cpp
     src/operations/folder_sizes.cpp
+    src/operations/size_tree.cpp
     src/filesystem/directory.cpp
     src/search/query.cpp
     src/search/index.cpp
@@ -61,5 +62,5 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
     target_link_options(PaneScout PRIVATE "$<$<CONFIG:Release>:/LTCG>")
 endif()
 set_property(TARGET PaneScout PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
-target_link_libraries(PaneScout PRIVATE propsys comctl32 shell32 shlwapi ole32 uuid uxtheme windowscodecs runtimeobject gdiplus dwmapi winhttp bcrypt crypt32)
+target_link_libraries(PaneScout PRIVATE winsqlite3 propsys comctl32 shell32 shlwapi ole32 uuid uxtheme windowscodecs runtimeobject gdiplus dwmapi winhttp bcrypt crypt32)
 install(TARGETS PaneScout RUNTIME DESTINATION .)

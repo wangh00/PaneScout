@@ -629,7 +629,7 @@ void Window::trackRow(HWND list,POINT point) {
     redraw(hoverList,hoverRow);
     hoverList=list;
     hoverRow=row;
-    if (list==panes[0].list || list==panes[1].list) scheduleSizes(list==panes[1].list);
+    if (list==panes[0].list || list==panes[1].list) scheduleSizes(list==panes[1].list,false);
     redraw(list,row);
 }
 
@@ -692,7 +692,7 @@ static LRESULT CALLBACK listProcedure(HWND list,UINT msg,WPARAM w,LPARAM l,UINT_
         }
         if (msg==WM_MOUSEWHEEL && (GET_KEYSTATE_WPARAM(w)&MK_CONTROL)) {
             window.focus(side);
-            const int mode=std::clamp(p.current().grid+(GET_WHEEL_DELTA_WPARAM(w)>0?1:-1),0,3);
+            const int mode=std::clamp(std::min(p.current().grid,4)+(GET_WHEEL_DELTA_WPARAM(w)>0?1:-1),0,4);
             if (mode!=p.current().grid) window.changeView(Command(Details+mode));
             return 0;
         }

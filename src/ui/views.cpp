@@ -239,7 +239,7 @@ int Pane::firstVisible() const {
 
 void Window::arrangeView(Pane& p) {
     const auto mode=p.current().grid;
-    constexpr int sizes[]{0,36,72,124};
+    constexpr int sizes[]{0,36,72,124,176,24,48,52};
     const int side=px(sizes[mode]);
     if (p.gridSide==side) return;
     clearListFrame();
@@ -258,7 +258,18 @@ void Window::changeView(Command action) {
     auto& t=tab();
     auto& p=pane();
     p.remember();
-    if (action>=Details && action<=LargeIcons) t.grid=action-Details;
+    if (action>=ViewGeneral && action<=ViewVideos) {
+        static_cast<FolderView&>(t)=FolderView{};
+        if (action==ViewPictures) t.columns|=32;
+        if (action==ViewMusic || action==ViewVideos) t.columns|=64;
+        if (action==ViewVideos) t.columns|=32;
+        t.filters.clear();
+        t.collapsed.clear();
+        saveView();
+        p.width=0;
+        return start(active);
+    }
+    if (action>=Details && action<=ContentMode) t.grid=action-Details;
     if (action==GroupDates || (action>=GroupNone && action<=GroupSize)) {
         t.grid=0;
         t.collapsed.clear();
@@ -359,10 +370,14 @@ LRESULT Window::drawGrid(Pane& p,NMLVCUSTOMDRAW& drawing) {
     RECT icon;
     ListView_GetItemRect(p.list,row,&icon,LVIR_ICON);
     const auto spacing=ListView_GetItemSpacing(p.list,FALSE);
-    const int cx=(icon.left+icon.right)/2;
+    const auto mode=p.current().grid;
+    const bool horizontal=mode>=5;
+    const int center=(icon.left+icon.right)/2;
     const int half=LOWORD(spacing)/2-px(4);
     const int top=icon.top;
-    RECT box{cx-half,top,cx+half,top+p.gridSide+px(45)};
+    const int cellHeight=p.gridSide+(horizontal?px(8):px(45));
+    RECT box{center-half,top,center+half,top+cellHeight};
+    const int cx=horizontal?box.left+p.gridSide/2+px(checkItems?24:6):center;
     if (!RectVisible(dc,&box)) return CDRF_SKIPDEFAULT;
     const bool selected=ListView_GetItemState(p.list,row,LVIS_SELECTED)!=0;
     if (selected || (hoverList==p.list && row==hoverRow)) {
@@ -424,11 +439,26 @@ LRESULT Window::drawGrid(Pane& p,NMLVCUSTOMDRAW& drawing) {
     const auto mask=tagMask(path);
     int dot=0;
     for (int i=0;i<allTags;++i) if (mask&(1u<<i)) tagDot(dc,box.right-px(8+dot++*8),top+px(9),px(9),i);
+    const auto name=extensions || entry.directory()?entry.name:Path(entry.name).stem().native();
+    if (horizontal) {
+        box.left=cx+p.gridSide/2+px(10);
+        box.right-=px(8+dot*8);
+        if (mode==5) {
+            label(dc,box,name,font,ink);
+            return CDRF_SKIPDEFAULT;
+        }
+        const int middle=(box.top+box.bottom)/2;
+        label(dc,{box.left,box.top,box.right,middle},name,font,ink);
+        auto info=typeName(path,entry.attributes);
+        if (!entry.directory()) info+=L"  ·  "+formatSize(entry.size);
+        if (mode==7) info+=L"  ·  "+formatTime(entry.modified);
+        label(dc,{box.left,middle,box.right,box.bottom},info,captionFont,muted);
+        return CDRF_SKIPDEFAULT;
+    }
     box.top=top+p.gridSide+px(5);
     SetBkMode(dc,TRANSPARENT);
     SelectObject(dc,font);
     SetTextColor(dc,ink);
-    const auto name=extensions || entry.directory()?entry.name:Path(entry.name).stem().native();
     DrawTextW(dc,name.c_str(),-1,&box,DT_WORDBREAK|DT_CENTER|DT_END_ELLIPSIS|DT_NOPREFIX|DT_EDITCONTROL);
     return CDRF_SKIPDEFAULT;
 }

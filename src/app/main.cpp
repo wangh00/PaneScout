@@ -309,7 +309,13 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     LoadIconMetric(instance,MAKEINTRESOURCEW(ID_APP_ICON),LIM_SMALL,&wc.hIconSm);
     wc.lpszClassName = windowClass;
     const auto mainClass=RegisterClassExW(&wc);
+    Window::independent=separate;
+    Window::restoreStartup=!separate && initial.empty() && !Window::resume;
     launch(initial);
+    while (!Window::startup.empty()) {
+        if (!launch({})) break;
+    }
+    Window::startup.clear();
     started=true;
     for (size_t i=0;i<launches.size();++i) PostMessageW(broker,openWindow,0,0);
     if (windows && pid && arg==L"--updated") {
@@ -318,6 +324,16 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     }
     MSG msg;
     while ((windows || !launches.empty()) && GetMessageW(&msg, nullptr, 0, 0) > 0) {
+        if (msg.message==WM_XBUTTONDOWN || msg.message==WM_XBUTTONUP) {
+            const auto root=GetAncestor(msg.hwnd,GA_ROOT);
+            if (root!=msg.hwnd && GetClassLongPtrW(root,GCW_ATOM)==mainClass) {
+                auto& window=*reinterpret_cast<Window*>(GetWindowLongPtrW(root,GWLP_USERDATA));
+                if (window.tool==Tool::Shell && window.shellPage!=RecyclePage) {
+                    if (msg.message==WM_XBUTTONUP) window.message(msg.message,msg.wParam,msg.lParam);
+                    continue;
+                }
+            }
+        }
         if (msg.message == WM_KEYDOWN || msg.message == WM_SYSKEYDOWN) {
             const auto root = GetAncestor(msg.hwnd, GA_ROOT);
             if (GetClassLongPtrW(root,GCW_ATOM)==mainClass) {
