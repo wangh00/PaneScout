@@ -82,19 +82,68 @@ static wstring readText(const Entry& entry) {
     file.read(raw.data(),limit);
     raw.resize(size_t(file.gcount()));
     if (raw.empty()) return tr(Text::EmptyFile);
+    const bool truncated=entry.size>limit;
+    const bool le=raw.starts_with("\xff\xfe");
+    const bool be=raw.starts_with("\xfe\xff");
+    const bool utf8=raw.starts_with("\xef\xbb\xbf");
+    if (raw.starts_with("PK\x03\x04") || raw.starts_with("\xd0\xcf\x11\xe0") ||
+        raw.starts_with("\x7f" "ELF") || raw.starts_with("Rar!\x1a\x07") ||
+        raw.starts_with("7z\xbc\xaf\x27\x1c")) return tr(Text::BinaryFile);
+    bool wide=le || be,swap=be;
+    if (!wide && raw.find('\0')!=std::string::npos) {
+        if (utf8 || raw.starts_with("MZ") || raw.size()%2) return tr(Text::BinaryFile);
+        const auto pairs=std::min(size_t(2048),raw.size()/2);
+        size_t even=0,odd=0;
+        for (size_t i=0;i<pairs*2;i+=2) {
+            even+=raw[i]==0;
+            odd+=raw[i+1]==0;
+        }
+        if (std::max(even,odd)*4<pairs || std::min(even,odd)*10>std::max(even,odd)) return tr(Text::BinaryFile);
+        wide=true;
+        swap=even>odd;
+    }
     wstring text;
-    if (raw.starts_with("\xff\xfe")) {
-        text.resize((raw.size()-2)/2);
-        memcpy(text.data(),raw.data()+2,text.size()*2);
+    if (wide) {
+        const size_t skip=le || be?2:0;
+        text.resize((raw.size()-skip)/2);
+        memcpy(text.data(),raw.data()+skip,text.size()*2);
+        if (swap) for (auto& c:text) c=wchar_t(_byteswap_ushort(c));
+        if (truncated && !text.empty() && IS_HIGH_SURROGATE(text.back())) text.pop_back();
     }
-    if (!raw.starts_with("\xff\xfe")) {
-        if (raw.find('\0')!=std::string::npos) return tr(Text::BinaryFile);
-        if (raw.starts_with("\xef\xbb\xbf")) raw.erase(0,3);
+    if (!wide) {
+        if (utf8) raw.erase(0,3);
+        if (raw.empty()) return tr(Text::EmptyFile);
         text.resize(raw.size());
-        const int n=static_cast<int>(raw.size());
-        const int utf=MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,raw.data(),n,text.data(),n);
-        text.resize(utf?utf:MultiByteToWideChar(CP_ACP,0,raw.data(),n,text.data(),n));
+        const auto decodeText=[&](UINT code,int length) {
+            return MultiByteToWideChar(code,MB_ERR_INVALID_CHARS,raw.data(),length,text.data(),int(text.size()));
+        };
+        const int length=int(raw.size());
+        int count=decodeText(CP_UTF8,length);
+        if (!count && truncated) {
+            int start=length-1;
+            while (start>length-4 && (raw[start]&0xc0)==0x80) --start;
+            const auto lead=BYTE(raw[start]);
+            const int expected=lead>=0xf0?4:lead>=0xe0?3:lead>=0xc2?2:1;
+            if (start+expected>length) count=decodeText(CP_UTF8,start);
+        }
+        const auto local=GetACP();
+        if (!count && !utf8 && (local==950 || local==932 || local==949))
+            count=decodeText(local,length);
+        if (!count && !utf8) {
+            count=decodeText(54936,length);
+            if (!count && truncated) count=decodeText(54936,length-1);
+        }
+        if (!count && !utf8) count=decodeText(local,length);
+        if (!count) return tr(Text::BinaryFile);
+        text.resize(count);
     }
+    if (text.empty()) return tr(Text::EmptyFile);
+    size_t controls=0;
+    for (const auto c:text) {
+        if (!c) return tr(Text::BinaryFile);
+        if ((c<32 && c!=L'\t' && c!=L'\r' && c!=L'\n' && c!=L'\f') || c==127) ++controls;
+    }
+    if (controls*50>text.size()) return tr(Text::BinaryFile);
     wstring lines;
     if (entry.size>limit) lines=tr(Text::PreviewLimit);
     for (auto c:text) {
@@ -181,11 +230,12 @@ void Window::checkMedia() {
     }
 }
 
-static void loadPreview(HWND hwnd,PreviewTarget target,const Entry& item,int width,int height,unsigned page) {
+static void loadPreview(HWND hwnd,PreviewTarget target,const Entry& item,int width,int height,unsigned page,bool showInfo,unsigned tags) {
     if (target.expired()) return;
     PreviewData result;
+    if (showInfo) result.text=fileDetails(item,tags);
     const auto ext=lower(item.extension());
-    if (item.attributes & (FILE_ATTRIBUTE_OFFLINE | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS | FILE_ATTRIBUTE_RECALL_ON_OPEN))
+    if (!showInfo && (item.attributes & (FILE_ATTRIBUTE_OFFLINE | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS | FILE_ATTRIBUTE_RECALL_ON_OPEN)))
         result.text=tr(Text::DownloadFirst);
     if (result.text.empty() && item.directory()) result.text=item.path().wstring();
     if (result.text.empty()) {
@@ -255,8 +305,9 @@ void Window::showPreview() {
         const auto width=previewRect.right-previewRect.left-px(28);
         const auto height=previewRect.bottom-px(181);
         std::lock_guard guard(previews->lock);
-        previews->next=[window=hwnd,target=PreviewTarget(detail),item,width,height,page=previewPage] {
-            loadPreview(window,target,item,width,height,page);
+        previews->next=[window=hwnd,target=PreviewTarget(detail),item,width,height,page=previewPage,
+                         info=infoPane,tags=infoPane?tagMask(item.path()):0] {
+            loadPreview(window,target,item,width,height,page,info,tags);
         };
         if (!previews->running) {
             previews->running=true;

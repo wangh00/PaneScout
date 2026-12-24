@@ -1,12 +1,13 @@
 #include "glass.h"
 #include <windowsx.h>
 #include <dbt.h>
+#include <cstring>
 #include <uxtheme.h>
 #include <objidl.h>
 #include <gdiplus.h>
 
 namespace {
-constexpr Text fileHeaders[]{Text::Name,Text::DateModified,Text::Type,Text::Size,Text::ParentFolder};
+constexpr Text fileHeaders[]{Text::Name,Text::DateModified,Text::Type,Text::Size,Text::ParentFolder,Text::Created,Text::Attributes,Text::Pixels,Text::Duration};
 constexpr Text taskHeaders[]{Text::Result,Text::Source,Text::Output};
 
 LRESULT CALLBACK addressProcedure(HWND edit,UINT msg,WPARAM w,LPARAM l,UINT_PTR id,DWORD_PTR data) {
@@ -118,6 +119,43 @@ vector<Path> Pane::selected() const {
     return result;
 }
 
+void Pane::countSelection(bool restart) {
+    const auto owner=GetParent(list);
+    const auto timer=75+GetDlgCtrlID(list)-200;
+    if (restart) {
+        selectionBytes=0;
+        lastCounted=-1;
+        counted=0;
+        incomplete=false;
+        KillTimer(owner,timer);
+        if (ListView_GetSelectedCount(list)) SetTimer(owner,timer,16,nullptr);
+        return;
+    }
+    const auto& window=*reinterpret_cast<Window*>(GetWindowLongPtrW(owner,GWLP_USERDATA));
+    const auto until=animationTime()+1.2;
+    const int count=ListView_GetSelectedCount(list);
+    while (counted<count) {
+        lastCounted=ListView_GetNextItem(list,lastCounted,LVNI_SELECTED);
+        if (lastCounted<0) break;
+        const auto& item=*visible[lastCounted];
+        ++counted;
+        if (!item.directory()) selectionBytes+=item.size;
+        if (item.directory()) {
+            const auto size=folderSizes.get(item.path(),window.hidden);
+            const auto now=scan->network?GetTickCount64():scan->opened;
+            const bool known=window.sizeMode!=SizeMode::Off && size.completeAt(now);
+            incomplete|=!known;
+            if (known) selectionBytes+=size.bytes;
+        }
+        if (counted%32==0 && animationTime()>=until) return;
+    }
+    KillTimer(owner,timer);
+    RECT status{};
+    GetClientRect(owner,&status);
+    status.top=status.bottom-window.px(32);
+    InvalidateRect(owner,&status,FALSE);
+}
+
 void Pane::checkpoint() {
     auto& t=current();
     if (scan) remember();
@@ -131,14 +169,13 @@ void Pane::remember() {
     tab.selection.clear();
     for (auto& path : selected()) tab.selection.insert(path.native());
     int top=firstVisible();
-    if (top<int(visible.size()) && !visible[top]->folder) ++top;
+    while (top<int(visible.size()) && !visible[top]->folder) ++top;
     tab.top=top<int(visible.size())?visible[top]->path():Path{};
 }
 
 void Pane::stopIndex() {
     if (!engine) return;
-    engine->stopping=true;
-    SetEvent(engine->wake);
+    engine->detach(this);
     engine.reset();
 }
 
@@ -149,9 +186,12 @@ void Pane::stop(bool keepIndex) {
     if (scan) scan->cancel();
     rebuilding = true;
     ListView_SetItemCount(list, 0);
+    countSelection(true);
     visible.clear();
     order.clear();
+    media.clear();
     groupRows.clear();
+    headings.clear();
     restoringResults=false;
     scan.reset();
     rebuilding = false;
@@ -198,8 +238,10 @@ void Pane::rebuild(bool restore) {
     }
     if (top < 0 && first >= 0) ListView_EnsureVisible(list, first, FALSE);
     InvalidateRect(list, nullptr, TRUE);
+    if (!failed && !tab.filters.empty() && visible.empty()) SetWindowTextW(empty,tr(Text::NoMatch));
     ShowWindow(empty, visible.empty() ? SW_SHOWNA : SW_HIDE);
     rebuilding = false;
+    countSelection(true);
 }
 
 void Pane::consume() {
@@ -224,10 +266,11 @@ void Pane::consume() {
             }
             scan->storage.clear();
             scan->storage.push_back(std::move(batch.items));
+            media=std::move(batch.media);
             order=std::move(batch.order);
             loading=false;
             if (order.empty()) SetWindowTextW(empty,batch.hint.c_str());
-            if (!tab.selection.empty() || !tab.top.empty()) {
+            if (!tab.filters.empty() || !tab.selection.empty() || !tab.top.empty()) {
                 rebuild(true);
                 continue;
             }
@@ -245,7 +288,7 @@ void Pane::consume() {
             scan->storage.push_back(std::move(batch.items));
             for (auto& item : scan->storage.back()) {
                 order.push_back(&item);
-                if (tab.filter.empty() || StrStrIW(item.name.c_str(), tab.filter.c_str())) visible.push_back(&item);
+                if (tab.filters.empty() && (tab.filter.empty() || StrStrIW(item.name.c_str(), tab.filter.c_str()))) visible.push_back(&item);
             }
             ListView_SetItemCountEx(list, static_cast<int>(visible.size()), LVSICF_NOINVALIDATEALL | LVSICF_NOSCROLL);
             if (!visible.empty()) ShowWindow(empty, SW_HIDE);
@@ -258,6 +301,7 @@ void Pane::consume() {
             (tab.recursive || !tab.filter.empty() ? tr(Text::NoMatch) : tr(Text::EmptyFolder)));
         if (ListView_GetSelectedCount(list) || ListView_GetTopIndex(list) > 0) remember();
         order = std::move(batch.order);
+        media=std::move(batch.media);
         rebuild(true);
     }
 }
@@ -280,16 +324,17 @@ void Window::create(const Path& initial,const Tab* detached) {
         if (i==0 && detached) p.current()=*detached;
         p.list = child(WC_LISTVIEWW, LVS_REPORT | LVS_OWNERDATA | LVS_SHOWSELALWAYS | LVS_SHAREIMAGELISTS | LVS_EDITLABELS | LVS_AUTOARRANGE | WS_TABSTOP, 200+i);
         styleList(p.list);
+        ListView_SetExtendedListViewStyleEx(p.list,LVS_EX_HEADERDRAGDROP,LVS_EX_HEADERDRAGDROP);
         int j = 0;
         for (auto title:fileHeaders) column(p.list,j++,tr(title),0);
         p.address = child(WC_EDITW, ES_AUTOHSCROLL | WS_TABSTOP, 210+i);
-        SHAutoComplete(p.address,SHACF_FILESYS_DIRS|SHACF_AUTOSUGGEST_FORCE_ON|SHACF_AUTOAPPEND_FORCE_ON);
+        SHAutoComplete(p.address,SHACF_FILESYSTEM|SHACF_AUTOSUGGEST_FORCE_ON|SHACF_AUTOAPPEND_FORCE_ON);
         SetWindowSubclass(p.address,addressProcedure,i,reinterpret_cast<DWORD_PTR>(this));
         p.filter = child(WC_EDITW, ES_AUTOHSCROLL | WS_TABSTOP, 220+i);
         SendMessageW(p.filter, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(tr(Text::Filter)));
         p.empty = child(WC_STATICW, SS_CENTER, 230+i);
     }
-    previewText = child(WC_EDITW, ES_MULTILINE | ES_READONLY | WS_VSCROLL | ES_AUTOVSCROLL, 240);
+    previewText = child(WC_EDITW, ES_MULTILINE | ES_READONLY | WS_VSCROLL | ES_AUTOVSCROLL | WS_HSCROLL | ES_AUTOHSCROLL, 240);
     mediaHost=child(WC_STATICW,SS_BLACKRECT,244);
     log = child(WC_LISTVIEWW, LVS_REPORT | LVS_SHOWSELALWAYS, 241);
     styleList(log);
@@ -310,6 +355,7 @@ void Window::create(const Path& initial,const Tab* detached) {
     for (int i=0;i<int(std::size(taskHeaders));++i)
         column(log,i,tr(taskHeaders[i]),px(i?400:140));
     setFonts();
+    applyTheme(theme);
     registerDrops();
     SHChangeNotifyEntry watch{nullptr,TRUE};
     associationWatch=SHChangeNotifyRegister(hwnd,SHCNRF_ShellLevel|SHCNRF_NewDelivery,SHCNE_ASSOCCHANGED,AssociationsChanged,1,&watch);
@@ -412,7 +458,7 @@ Window::~Window() {
     if (frameWait) UnregisterWaitEx(frameWait,INVALID_HANDLE_VALUE);
     if (frameTimer) CloseHandle(frameTimer);
     clearListFrame();
-    if (report) report->cancelled=true;
+    releaseReport();
     for (auto& p : panes) {
         if (p.gridImages) ImageList_Destroy(p.gridImages);
         if (p.sizing) p.sizing->cancelled=true;
@@ -443,7 +489,7 @@ void Window::layout() {
         return;
     }
     ShowWindow(results,SW_HIDE);
-    const int left = dual && width < px(preview ? 1110 : 930) ? 0 : px(196);
+    const int left = fullscreen || (dual && width < px(preview ? 1110 : 930)) ? 0 : px(196);
     const int previewSize=std::clamp(px(previewWidth),px(210),std::max(px(210),width-left-px(dual?640:360)));
     const int right=width-int(previewSize*previewPart+.5f);
     sidebar = {0,0,left,height};
@@ -503,9 +549,18 @@ void Window::layout() {
             const int type = (t.columns&2) && available>=px(610)?px(112):0;
             const int bytes=(t.columns&4)?px(94):0;
             const int parent = p.current().searching() ? std::max(px(180), available/4) : 0;
-            p.columns = {std::max(px(132),available-date-type-bytes-parent),date,type,bytes,parent};
-            for (int j=0;j<5;++j)
-                if (ListView_GetColumnWidth(p.list,j)!=p.columns[j]) ListView_SetColumnWidth(p.list,j,p.columns[j]);
+            const auto previous=p.columns;
+            p.columns={0,date,type,bytes,parent,px(165),px(100),px(128),px(102)};
+            for (int j=5;j<9;++j) if (!(t.columns&(1<<(j-2)))) p.columns[j]=0;
+            int extra=0;
+            for (int j=1;j<9;++j) {
+                if (p.columns[j] && t.widths[j]) p.columns[j]=px(t.widths[j]);
+                extra+=p.columns[j];
+            }
+            p.columns[0]=t.widths[0]?px(t.widths[0]):std::max(px(132),available-extra);
+            for (int j=0;j<9;++j)
+                if ((previous[j] || p.columns[j]) && ListView_GetColumnWidth(p.list,j)!=p.columns[j])
+                    ListView_SetColumnWidth(p.list,j,p.columns[j]);
             SendMessageW(p.list,WM_SETREDRAW,TRUE,0);
         }
     }
@@ -575,7 +630,7 @@ void Window::paint(HDC dc) {
             Gdiplus::Graphics g(dc);
             const auto tint=[&](int part,int x,int w,int h) {
                 const int strength=wallpaper?transparency[part]*65/100:transparency[part];
-                Gdiplus::SolidBrush veil(Gdiplus::Color(BYTE(255-strength*255/100),255,255,255));
+                Gdiplus::SolidBrush veil(Gdiplus::Color(BYTE(255-strength*255/100),GetRValue(white),GetGValue(white),GetBValue(white)));
                 g.FillRectangle(&veil,x,0,w,h);
             };
             tint(0,0,sidebar.right,client.bottom);
@@ -605,8 +660,13 @@ void Window::paint(HDC dc) {
             }
             if (bounds.left<end)
                 std::copy(backdropPixels.data()+start+bounds.left,backdropPixels.data()+start+end,row+bounds.left);
-            if (span<bounds.right)
-                std::fill(row+std::max(span,int(bounds.left)),row+bounds.right,home?RGBQUAD{246,245,244,255}:RGBQUAD{255,255,255,255});
+            if (span>=bounds.right) continue;
+            const int first=std::max(span,int(bounds.left));
+            if (!night && !home) {
+                std::memset(row+first,255,(bounds.right-first)*sizeof(RGBQUAD));
+                continue;
+            }
+            std::fill(row+first,row+bounds.right,night?RGBQUAD{32,29,28,255}:RGBQUAD{246,245,244,255});
         }
     }
     IntersectClipRect(dc,bounds.left,bounds.top,bounds.right,bounds.bottom);
@@ -617,7 +677,7 @@ void Window::paint(HDC dc) {
         const bool tiny=span<px(525);
         const int step=px(tiny?29:tight?34:36);
         const int createWidth=px(tiny?32:tight?38:80);
-        button(dc,{x,px(9),x+createWidth,px(47)},NewFolder,active,0,L"\uE710",tight?L"":tr(Text::New));
+        button(dc,{x,px(9),x+createWidth,px(47)},NewMenu,active,0,L"\uE710",tight?L"":tr(Text::New));
         x+=createWidth+px(8);
         glass(dc,{x,px(9),x+6*step,px(47)},Material::Glass);
         const auto edit=[&](Command cmd,LPCWSTR icon,bool enabled) {
@@ -739,7 +799,13 @@ void Window::paint(HDC dc) {
         RECT bar{r.left,r.top,r.left+px(4),r.bottom};
         fill(dc,{bar.left,std::max(bar.top,LONG(sheet+px(8))),bar.right,bar.bottom},line);
         hits.push_back({bar,PreviewSplitter,active,0,true});
-        label(dc,{r.left+px(18),r.top,r.right-px(40),px(100)},tr(Text::QuickPreview),strong,ink);
+        const int center=(r.left+r.right-px(28))/2;
+        const RECT first{r.left+px(10),r.top+px(6),center,px(94)};
+        const RECT second{center,r.top+px(6),r.right-px(40),px(94)};
+        glass(dc,infoPane?second:first,Material::Active);
+        label(dc,first,tr(Text::Preview),captionFont,infoPane?muted:ink,DT_CENTER);
+        label(dc,second,tr(Text::InfoPane),captionFont,infoPane?ink:muted,DT_CENTER);
+        hits.push_back({infoPane?first:second,InfoPane,active,0,true});
         button(dc,{r.right-px(40),r.top+px(7),r.right-px(8),px(93)},Preview,active,0,L"\uE711",L"");
         label(dc,{r.left+px(18),px(100),r.right-px(14),px(133)},previewName,font,ink);
         label(dc,{r.left+px(18),px(133),r.right-px(12),px(157)},previewInfo,captionFont,muted);
@@ -828,15 +894,15 @@ void Window::paint(HDC dc) {
     auto& p=pane();
     const auto entries=p.visible.size()-p.groupRows.size();
     wstring status=to_wstring(entries)+tr(entries==1?Text::Item:Text::Items);
+    if (!p.current().filters.empty()) status+=wstring(L"    ")+tr(Text::Filtered);
     if (p.loading) status += p.current().searching() ? tr(Text::Searching) : tr(Text::ReadingStatus);
     if (has) {
         const auto count=ListView_GetSelectedCount(p.list);
         status += tr(Text::SelectedStatus) + to_wstring(count) + tr(count==1?Text::Item:Text::Items);
-        if (count<=1000) {
-            Bytes total=0;
-            for (int i=ListView_GetNextItem(p.list,-1,LVNI_SELECTED); i>=0; i=ListView_GetNextItem(p.list,i,LVNI_SELECTED))
-                if (!p.visible[i]->directory()) total+=p.visible[i]->size;
-            if (total) status+=L"    "+formatSize(total);
+        if (p.counted==int(count) && (!p.incomplete || p.selectionBytes)) {
+            status+=L"    ";
+            if (p.incomplete) status+=tr(Text::KnownBytes);
+            status+=formatSize(p.selectionBytes);
         }
     }
     if (p.current().recursive && !p.failed) {
@@ -888,7 +954,7 @@ void Window::start(int side, bool rebuildIndex) {
         }
         if (t.scope>1) roots.emplace_back(wstring(1,wchar_t(t.scope))+L":\\");
     }
-    const bool reuse=t.fast && p.engine && !rebuildIndex && roots==p.engine->roots;
+    const bool reuse=t.fast && p.engine && p.engine->matches(roots);
     const bool keepForBack=p.engine && !t.searching() && !t.previous.empty() && t.previous.back().fast;
     KillTimer(hwnd,70+side);
     // 只保留一层目录的索引，短时间内后退时无需重新装载或遍历。
@@ -919,29 +985,27 @@ void Window::start(int side, bool rebuildIndex) {
         p.width = 0;
         layout();
     }
-    for (int i=0; i<5; ++i) {
+    std::array<int,9> positions{};
+    ListView_GetColumnOrderArray(p.list,9,positions.data());
+    if (positions!=t.positions) ListView_SetColumnOrderArray(p.list,9,t.positions.data());
+    InvalidateRect(ListView_GetHeader(p.list),nullptr,FALSE);
+    for (int i=0; i<9; ++i) {
         HDITEMW item{HDI_FORMAT};
         const auto header = ListView_GetHeader(p.list);
         Header_GetItem(header,i,&item);
         const auto previous=item.fmt;
+        item.fmt |= HDF_SPLITBUTTON;
         item.fmt &= ~(HDF_SORTUP | HDF_SORTDOWN);
         if (i==t.sort) item.fmt |= t.descending ? HDF_SORTDOWN : HDF_SORTUP;
         if (item.fmt!=previous) Header_SetItem(header,i,&item);
     }
-    if (t.fast && !reuse) {
-        p.engine=std::make_shared<FastSearch>();
-        auto& engine=*p.engine;
-        engine.window=hwnd;
-        engine.side=side;
-        engine.cache=data/L"Index";
-        engine.roots=std::move(roots);
-    }
     if (t.fast) {
-        queryIndex(side);
-        if (!reuse) std::thread(&FastSearch::run,p.engine,rebuildIndex).detach();
+        if (!reuse) p.engine=FastSearch::acquire(data/L"Index",std::move(roots));
+        queryIndex(side,rebuildIndex);
     }
     if (!t.fast) {
         p.scan = std::make_shared<Scan>();
+        p.scan->mediaFilter=t.sort>=7 || t.filters.contains(7) || t.filters.contains(8);
         if (sizeMode!=SizeMode::Off) p.scan->sizeCache=data/L"FolderSize";
         std::thread(readDirectory,hwnd,side,p.scan,t.path,hidden,t.sort,t.descending,t.recursive,t.query,t.downloads).detach();
     }
@@ -1043,12 +1107,14 @@ void Window::resetSizes(bool clear) {
     }
 }
 
-void Window::queryIndex(int side) {
+void Window::queryIndex(int side,bool rebuild) {
     auto& p=panes[side];
     auto& t=p.current();
     p.scan=std::make_shared<Scan>();
+    p.scan->mediaFilter=t.sort>=7 || t.filters.contains(7) || t.filters.contains(8);
+    p.scan->createdFilter=t.sort==5 || t.filters.contains(5);
     if (sizeMode!=SizeMode::Off && t.scope==0) p.scan->sizeCache=data/L"FolderSize";
-    p.engine->submit({p.scan,t.expression,t.sort,t.descending,hidden});
+    p.engine->submit(&p,hwnd,side,{p.scan,t.expression,t.sort,t.descending,hidden},rebuild);
 }
 
 void Window::refresh(int side) {
@@ -1063,6 +1129,8 @@ void Window::refresh(int side) {
 void Tab::setPath(Path destination) {
     static const auto downloadsPath=knownFolder(FOLDERID_Downloads);
     path=std::move(destination);
+    filters.clear();
+    collapsed.clear();
     const bool isDownloads=!downloadsPath.empty() && !_wcsicmp(path.c_str(),downloadsPath.c_str());
     downloads=isDownloads;
     viewLoaded=false;
@@ -1070,7 +1138,7 @@ void Tab::setPath(Path destination) {
     if (downloads) {
         sort=1;
         descending=true;
-        groupDates=true;
+        group=2;
     }
 }
 
@@ -1174,6 +1242,12 @@ LRESULT Window::notify(NMHDR* header) {
         case 2: value=typeName(entry.path(),entry.attributes); break;
         case 3: value=sizeText(p,entry); break;
         case 4: value=entry.folder->wstring(); break;
+        case 6: value=attributeText(entry.attributes); break;
+        case 5:
+        case 7:
+        case 8:
+            if (p.columns[item.iSubItem]) value=metadataCell(p,entry,item.iSubItem);
+            break;
         }
         lstrcpynW(item.pszText,value.c_str(),item.cchTextMax);
         return 0;
@@ -1207,6 +1281,7 @@ LRESULT Window::notify(NMHDR* header) {
     case LVN_ENDLABELEDITW:
         finishRename(side,reinterpret_cast<NMLVDISPINFOW*>(header)->item.pszText);
         return FALSE;
+    case LVN_BEGINRDRAG:
     case LVN_BEGINDRAG:
         dragSelection(side);
         return 0;
@@ -1216,10 +1291,20 @@ LRESULT Window::notify(NMHDR* header) {
     case LVN_ODSTATECHANGED:
     case LVN_ITEMCHANGED:
         p.restoringResults=false;
-        for (const int row:p.groupRows) {
-            if (ListView_GetItemState(p.list,row,LVIS_SELECTED))
-                ListView_SetItemState(p.list,row,0,LVIS_SELECTED);
+        if (!p.groupRows.empty()) {
+            p.rebuilding=true;
+            const auto* changed=reinterpret_cast<NMLISTVIEW*>(header);
+            if (header->code==LVN_ITEMCHANGED && changed->iItem>=0) {
+                if ((changed->uNewState&LVIS_SELECTED) && !p.visible[changed->iItem]->folder)
+                    ListView_SetItemState(p.list,changed->iItem,0,LVIS_SELECTED);
+            }
+            if (header->code==LVN_ODSTATECHANGED || changed->iItem<0) {
+                for (const int row:p.groupRows)
+                    if (ListView_GetItemState(p.list,row,LVIS_SELECTED)) ListView_SetItemState(p.list,row,0,LVIS_SELECTED);
+            }
+            p.rebuilding=false;
         }
+        p.countSelection(true);
         if (active==side) schedulePreview();
         break;
     case NM_RCLICK: {
@@ -1270,6 +1355,15 @@ LRESULT Window::message(UINT msg, WPARAM w, LPARAM l) {
         if (--shellWorkers==0 && closing) DestroyWindow(hwnd);
         return 0;
     }
+    case TemplatesReady: {
+        std::unique_ptr<TemplateList> list(reinterpret_cast<TemplateList*>(l));
+        showTemplates(*list);
+        if (--shellWorkers==0 && closing) DestroyWindow(hwnd);
+        return 0;
+    }
+    case MetadataReady:
+        SetTimer(hwnd,74,40,nullptr);
+        return 0;
     case GridReady:
         if (!gridUpdate) gridUpdate=SetTimer(hwnd,69,32,nullptr);
         return 0;
@@ -1283,6 +1377,7 @@ LRESULT Window::message(UINT msg, WPARAM w, LPARAM l) {
         flushViews();
         return TRUE;
     case WM_DESTROY:
+        closeShell();
         flushViews();
         stopMedia();
         RevokeDragDrop(hwnd);
@@ -1294,7 +1389,7 @@ LRESULT Window::message(UINT msg, WPARAM w, LPARAM l) {
         ScreenToClient(hwnd,&cursor);
         RECT rect;
         GetClientRect(hwnd,&rect);
-        if (!IsZoomed(hwnd)) {
+        if (!fullscreen && !IsZoomed(hwnd)) {
             const int border=px(6);
             const int corner=px(14);
             if (cursor.y<corner || cursor.y>=rect.bottom-corner) {
@@ -1310,7 +1405,7 @@ LRESULT Window::message(UINT msg, WPARAM w, LPARAM l) {
         if (frame) return frame;
         if (cursor.y>=px(tool==Tool::Browse?96:56)) return HTCLIENT;
         for (const auto& hit:hits) if (PtInRect(&hit.rect,cursor)) return HTCLIENT;
-        return HTCAPTION;
+        return fullscreen?HTCLIENT:HTCAPTION;
     }
     case WM_NCMOUSEMOVE: {
         const int next=w==HTMINBUTTON || w==HTMAXBUTTON || w==HTCLOSE?int(w):0;
@@ -1355,7 +1450,7 @@ LRESULT Window::message(UINT msg, WPARAM w, LPARAM l) {
         }
         const auto canvas=paintBuffer?buffer:dc;
         paint(canvas);
-        if (!IsZoomed(hwnd)) glass(canvas,r,Material::Frame);
+        if (!fullscreen && !IsZoomed(hwnd)) glass(canvas,r,Material::Frame);
         if (paintBuffer) EndBufferedPaint(paintBuffer,TRUE);
         surface=nullptr;
         EndPaint(hwnd,&ps);
@@ -1380,6 +1475,7 @@ LRESULT Window::message(UINT msg, WPARAM w, LPARAM l) {
         return 0;
     }
     case WM_SETTINGCHANGE: {
+        if (!theme) applyTheme(theme);
         if (preference()==Language::System && syncWindowsLanguage()) updateWindowsLanguage();
         BOOL animation=FALSE;
         SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION,0,&animation,0);
@@ -1392,16 +1488,19 @@ LRESULT Window::message(UINT msg, WPARAM w, LPARAM l) {
         if (w==SIZE_MINIMIZED)
             for (auto& p:panes) if (p.sizing && !p.manualSize) p.sizing->cancelled=true;
         if (w!=SIZE_MINIMIZED && log) {
-            clipFrame(hwnd,hwnd);
+            if (!fullscreen) clipFrame(hwnd,hwnd);
             layout();
         }
+        return 0;
+    case SettingsChanged:
+        if (!popupMenu && !moving && !closing) loadSettings(true);
         return 0;
     case WM_ACTIVATE:
         if (LOWORD(w)==WA_INACTIVE) flushViews();
         if (LOWORD(w)!=WA_INACTIVE && !popupMenu) loadSettings(true);
         break;
     case WM_SETFOCUS:
-        if (tool!=Tool::Computer) SetFocus(tool==Tool::Browse?pane().list:results);
+        if (tool!=Tool::Computer && tool!=Tool::Shell) SetFocus(tool==Tool::Browse?pane().list:results);
         return 0;
     case WM_CTLCOLORSTATIC:
     case WM_CTLCOLOREDIT: {
@@ -1423,9 +1522,11 @@ LRESULT Window::message(UINT msg, WPARAM w, LPARAM l) {
             return reinterpret_cast<LRESULT>(GetStockObject(NULL_BRUSH));
         }
         SetBkColor(reinterpret_cast<HDC>(w),white);
-        return reinterpret_cast<LRESULT>(GetStockObject(WHITE_BRUSH));
+        SetDCBrushColor(reinterpret_cast<HDC>(w),white);
+        return reinterpret_cast<LRESULT>(GetStockObject(DC_BRUSH));
     }
     case WM_XBUTTONUP:
+        if (tool==Tool::Shell && GET_XBUTTON_WPARAM(w)==XBUTTON1) shellCommand(ShellBack);
         if (tool==Tool::Browse) command(GET_XBUTTON_WPARAM(w)==XBUTTON1?Back:Forward);
         return TRUE;
     case WM_MBUTTONUP:
@@ -1563,6 +1664,7 @@ LRESULT Window::message(UINT msg, WPARAM w, LPARAM l) {
             const int button=framePressed;
             ReleaseCapture();
             if (frameButton(pt)!=button) return 0;
+            if (fullscreen && button==HTMAXBUTTON) {command(FullScreen);return 0;}
             const int action=button==HTCLOSE?SC_CLOSE:button==HTMINBUTTON?SC_MINIMIZE:
                 IsZoomed(hwnd)?SC_RESTORE:SC_MAXIMIZE;
             PostMessageW(hwnd,WM_SYSCOMMAND,action,0);
@@ -1632,6 +1734,16 @@ LRESULT Window::message(UINT msg, WPARAM w, LPARAM l) {
         if (panes[w].scan) {
             auto& p=panes[w];
             p.consume();
+            if (!p.loading && !p.renameNew.empty()) {
+                const auto path=std::move(p.renameNew);
+                p.renameNew.clear();
+                const int row=ListView_GetNextItem(p.list,-1,LVNI_SELECTED);
+                if (int(w)==active && row>=0 && p.visible[row]->path()==path) {
+                    p.entering=false;
+                    ListView_EnsureVisible(p.list,row,FALSE);
+                    ListView_EditLabel(p.list,row);
+                }
+            }
             if (!p.loading) scheduleSizes(int(w));
             if (!p.visible.empty() || !p.loading) {
                 KillTimer(hwnd,40+w);
@@ -1651,6 +1763,15 @@ LRESULT Window::message(UINT msg, WPARAM w, LPARAM l) {
             }
         }
         return 0;
+    case WM_RBUTTONUP:
+        for (const auto& hit:hits) {
+            if (hit.command!=DriveOpen || !PtInRect(&hit.rect,pt)) continue;
+            POINT screen=pt;
+            ClientToScreen(hwnd,&screen);
+            driveMenu(drives[hit.index].path,screen);
+            return 0;
+        }
+        break;
     case WM_DEVICECHANGE:
         if (w==DBT_DEVICEARRIVAL || w==DBT_DEVICEREMOVECOMPLETE) refreshDrives();
         return TRUE;
@@ -1674,6 +1795,20 @@ LRESULT Window::message(UINT msg, WPARAM w, LPARAM l) {
         tick();
         return 0;
     case WM_TIMER:
+        if (w==77 || w==78) {
+            KillTimer(hwnd,w);
+            auto& p=panes[w-77];
+            ListView_GetColumnOrderArray(p.list,9,p.current().positions.data());
+            saveView(&p);
+            return 0;
+        }
+        if (w==75 || w==76) {panes[w-75].countSelection(false);return 0;}
+        if (w==74) {
+            KillTimer(hwnd,w);
+            for (auto& p:panes)
+                if (!p.gridSide && (p.current().columns&104)) InvalidateRect(p.list,nullptr,FALSE);
+            return 0;
+        }
         if (w==72) {pollShell();return 0;}
         if (w==73) {flushViews();return 0;}
         if (w==70 || w==71) {
@@ -1690,6 +1825,7 @@ LRESULT Window::message(UINT msg, WPARAM w, LPARAM l) {
             return 0;
         }
         if (w==68 && transfer) {
+            transferProgress();
             if (transfer->paused || transfer->cancelled) return 0;
             const auto now=GetTickCount64();
             const auto bytes=transfer->bytes.load();
@@ -1793,6 +1929,7 @@ LRESULT Window::message(UINT msg, WPARAM w, LPARAM l) {
                 if (p.manualSize) scheduleSizes(int(w)-52);
                 KillTimer(hwnd,w);
                 p.sizing.reset();
+                if (ListView_GetSelectedCount(p.list)) p.countSelection(true);
                 if (p.current().sort==3 && !p.current().searching() && !p.loading && p.scan) {
                     vector<const Entry*> folders;
                     for (auto& batch:p.scan->storage) {
@@ -1856,6 +1993,7 @@ LRESULT Window::message(UINT msg, WPARAM w, LPARAM l) {
         if (detail) {
             std::lock_guard guard(detail->lock);
             if (!detail->ready) return 0;
+            SendMessageW(previewText,WM_SETFONT,reinterpret_cast<WPARAM>(infoPane?font:mono),FALSE);
             SetWindowTextW(previewText,detail->text.c_str());
             ShowWindow(previewText,detail->pixels.empty() && !detail->media?SW_SHOWNA:SW_HIDE);
             InvalidateRect(hwnd,nullptr,FALSE);

@@ -1,4 +1,4 @@
-#include "window.h"
+#include "menu.h"
 #include "filesystem/watch.h"
 #include <wrl.h>
 
@@ -24,6 +24,10 @@ Destination hitTarget(Window& window,POINT point) {
     if (window.tool!=Tool::Browse) return {};
     for (int side=0;side<=int(window.dual);++side) {
         auto& pane=window.panes[side];
+        POINT crumb=point;
+        MapWindowPoints(window.hwnd,pane.address,&crumb,1);
+        for (const auto& [box,path]:pane.crumbs)
+            if (PtInRect(&box,crumb)) return {path};
         RECT area;
         GetClientRect(pane.list,&area);
         POINT local=point;
@@ -66,11 +70,14 @@ class FileDropTarget final : public Microsoft::WRL::RuntimeClass<
     Path hovering;
     ULONGLONG entered=0;
     POINT anchor{};
-    bool springOpened=false;
+    bool springOpened=false,rightDrag=false;
+    DWORD allowedEffects=0;
 public:
     explicit FileDropTarget(Window& owner):window(owner) {}
 
     IFACEMETHODIMP DragEnter(IDataObject* object,DWORD keys,POINTL point,DWORD* effect) override {
+        rightDrag=(keys&MK_RBUTTON)!=0;
+        allowedEffects=*effect;
         FORMATETC format{CF_HDROP,nullptr,DVASPECT_CONTENT,-1,TYMED_HGLOBAL};
         STGMEDIUM data{};
         if (SUCCEEDED(object->GetData(&format,&data))) {
@@ -86,10 +93,10 @@ public:
         if (springOpened && (abs(client.x-anchor.x)>4 || abs(client.y-anchor.y)>4)) springOpened=false;
         const auto target=hitTarget(window,client);
         if (springOpened) {
-            *effect=dragEffect(sources,hovering,keys,*effect);
+            *effect=dragEffect(sources,hovering,rightDrag?MK_CONTROL:keys,*effect);
             return S_OK;
         }
-        *effect=dragEffect(sources,target.path,keys,*effect);
+        *effect=dragEffect(sources,target.path,rightDrag?MK_CONTROL:keys,*effect);
         if (!*effect || !target.list) {
             window.trackRow(nullptr,{});
             hovering.clear();
@@ -124,6 +131,21 @@ public:
         ScreenToClient(window.hwnd,&client);
         const auto destination=springOpened && abs(client.x-anchor.x)<=4 && abs(client.y-anchor.y)<=4
             ?hovering:hitTarget(window,client).path;
+        if (rightDrag && !destination.empty() && !sources.empty()) {
+            Popup popup;
+            if (dragEffect(sources,destination,MK_CONTROL,allowedEffects))
+                popup.add(Copy,tr(Text::CopyHere),L"\uE8C8");
+            if (dragEffect(sources,destination,MK_SHIFT,allowedEffects))
+                popup.add(Cut,tr(Text::MoveHere),L"\uE8DE");
+            if (allowedEffects&DROPEFFECT_LINK) popup.add(Shortcut,tr(Text::CreateShortcut),L"\uE71B");
+            popup.divider();
+            popup.add(0,tr(Text::Cancel),L"\uE711");
+            window.dropSources=std::move(sources);
+            window.dropPath=destination;
+            *effect=DROPEFFECT_NONE;
+            window.openMenu(std::move(popup),{point.x,point.y},DropMenu);
+            return DragLeave();
+        }
         const auto action=dragEffect(sources,destination,keys,*effect);
         submitDrop(window,std::move(sources),destination,action);
         // PaneScout moves the files itself. The source must never delete them after an asynchronous drop.

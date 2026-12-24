@@ -17,6 +17,7 @@
 #include <thread>
 #include <vector>
 #include <unordered_set>
+#include <unordered_map>
 
 using std::wstring;
 using std::vector;
@@ -24,6 +25,7 @@ using std::to_wstring;
 using Path = std::filesystem::path;
 using Bytes = unsigned long long;
 using ChangedPaths = std::unordered_set<wstring>;
+inline std::atomic_bool cacheWriter=false;
 enum class SizeMode { Smart, Automatic, Hover, Manual, Off };
 constexpr UINT FolderChanged = WM_APP + 11;
 constexpr UINT DirectoryReady = WM_APP + 1;
@@ -40,12 +42,20 @@ wstring lower(wstring value);
 Path absolutePath(wstring text, const Path& base);
 Path knownFolder(REFKNOWNFOLDERID id);
 
+enum Visibility : unsigned { HiddenFiles=1, ProtectedFiles=2 };
+
+inline unsigned visibilityOf(DWORD attributes) {
+    if (!(attributes&FILE_ATTRIBUTE_HIDDEN)) return 0;
+    return attributes&FILE_ATTRIBUTE_SYSTEM?ProtectedFiles:HiddenFiles;
+}
+
 struct Entry {
     wstring name;
     std::shared_ptr<const Path> folder;
     FILETIME modified;
     Bytes size;
     DWORD attributes;
+    FILETIME created{};
 
     Path path() const { return *folder / name; }
     bool directory() const { return attributes & FILE_ATTRIBUTE_DIRECTORY; }
@@ -58,10 +68,21 @@ struct Query {
     unsigned days = 0;
 };
 
+struct MediaInfo {
+    ULONG width=0,height=0;
+    Bytes duration=0;
+    void read(const Path& path,DWORD flags);
+    wstring dimensionsText() const;
+    wstring durationText() const;
+};
+
+using MediaValues=std::unordered_map<const Entry*,MediaInfo>;
+
 struct Batch {
+    MediaValues media;
     wstring status, hint;
     vector<std::pair<Path,Bytes>> folderTotals;
-    bool includeHidden=false;
+    unsigned includeHidden=0;
     vector<Entry> items;
     vector<const Entry*> order;
     size_t scanned = 0;
@@ -75,7 +96,7 @@ struct Scan {
     ChangedPaths changes;
     bool overflow=false;
     ULONGLONG opened=GetTickCount64();
-    bool network=false;
+    bool network=false, mediaFilter=false, createdFilter=false;
     HANDLE cancelled = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     std::atomic_bool stopSearch = false;
     std::mutex lock;
@@ -89,6 +110,9 @@ struct Scan {
     bool send(HWND window, int side, Batch batch);
 };
 
-bool sortRows(vector<const Entry*>& rows, int column, bool descending, HANDLE cancelled, bool mixFolders=false);
+bool sortBatch(Batch& batch,const Scan& scan,int column,bool descending,bool mixFolders=false);
+bool sortRows(vector<const Entry*>& rows, int column, bool descending, HANDLE cancelled, bool mixFolders=false,
+              const MediaValues* media=nullptr);
+wstring attributeText(DWORD flags);
 void readDirectory(HWND window, int side, std::shared_ptr<Scan> scan, Path root,
-                   bool hidden, int column, bool descending, bool recursive, Query query, bool downloads);
+                   unsigned hidden, int column, bool descending, bool recursive, Query query, bool downloads);

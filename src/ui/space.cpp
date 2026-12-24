@@ -62,6 +62,12 @@ void usageBar(HDC dc,RECT rect,double part,COLORREF color) {
 void Window::updateSpace() {
     auto& job=*report;
     const bool finished=job.ready || job.cancelled;
+    if (!finished) {
+        for (auto peer:spaceWindows) {
+            if (peer==this) break;
+            if (peer->report==report) return;
+        }
+    }
     SpaceBatch batch;
     {
         std::lock_guard guard(job.batchLock);
@@ -95,8 +101,6 @@ void Window::updateSpace() {
         ++countedFolders;
     }
     if (finished) {
-        KillTimer(hwnd,30);
-        scanning=false;
         if (!job.cancelled && !job.issue.empty()) ++job.skipped;
         if (!job.cancelled && job.issue.empty()) {
             const auto now=GetTickCount64();
@@ -118,11 +122,42 @@ void Window::updateSpace() {
             }
         }
     }
-    if (finished || !batch.changes.empty() || !batch.added.empty()) displaySpace(false);
-    InvalidateRect(hwnd,nullptr,FALSE);
+    for (auto peer:spaceWindows) {
+        if (peer->report!=report) continue;
+        peer->countedFolders=countedFolders;
+        peer->totalFolders=totalFolders;
+        if (finished) {
+            peer->scanning=false;
+            KillTimer(peer->hwnd,30);
+        }
+        if (finished || !batch.changes.empty() || !batch.added.empty()) peer->displaySpace(false);
+        InvalidateRect(peer->hwnd,nullptr,FALSE);
+    }
+}
+
+void Window::separateSpaceResult() {
+    if (std::ranges::none_of(spaceWindows,[&](Window* peer){return peer!=this && peer->report==report;})) return;
+    // Only copy the displayed rows when stopping or retrying in one of several views.
+    auto copy=std::make_shared<Analysis>();
+    copy->tool=Tool::Space;
+    copy->root=report->root;
+    copy->hidden=report->hidden;
+    copy->rows=report->rows;
+    copy->stats=report->stats;
+    copy->details=report->details;
+    copy->total=report->total;
+    copy->skipped=report->skipped;
+    copy->links=report->links;
+    copy->capacity=report->capacity;
+    copy->free=report->free;
+    copy->measured=report->measured;
+    copy->ready=!scanning;
+    if (!scanning) std::replace(spaceHistory.begin(),spaceHistory.end(),report,copy);
+    report=std::move(copy);
 }
 
 void Window::applySpaceRetry(const Analysis& retry,const vector<size_t>& indices) {
+    separateSpaceResult();
     auto& job=*report;
     const auto& batch=retry.pending;
     auto& items=job.details.items;

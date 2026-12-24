@@ -5,7 +5,7 @@
 
 namespace {
 struct FileHeader {
-    uint32_t version=0x4d464d04;
+    uint32_t version=0x4d464d05;
     DWORD serial;
     Bytes journal;
     LONGLONG cursor;
@@ -55,7 +55,7 @@ bool save(const Path& file,const Catalog& index) {
     return false;
 }
 
-bool load(const Path& file,Catalog& index,bool volumeAccess) {
+bool load(const Path& file,Catalog& index,bool volumeAccess,bool& migrated) {
     std::ifstream input(file,std::ios::binary|std::ios::ate);
     if (!input) return false;
     auto left=std::streamoff(input.tellg());
@@ -67,12 +67,15 @@ bool load(const Path& file,Catalog& index,bool volumeAccess) {
         return bool(input.read(reinterpret_cast<char*>(data),bytes));
     };
     FileHeader header;
-    if (!read(&header,1) || header.version!=FileHeader{}.version || header.serial!=index.serial ||
+    if (!read(&header,1)) return false;
+    migrated=header.version==0x4d464d04;
+    if ((!migrated && header.version!=FileHeader{}.version) || header.serial!=index.serial ||
         (header.mft && !volumeAccess) || header.rootLength!=index.root.native().size() ||
         !header.folders || header.folders>left/sizeof(GroupHeader)) return false;
     wstring root(header.rootLength,0);
     if (!read(root.data(),root.size()) || _wcsicmp(root.c_str(),index.root.c_str())) return false;
     vector<FolderIndex> folders;
+    std::unordered_map<Path,unsigned> hiddenFolders;
     size_t count=0;
     for (uint32_t i=0;i<header.folders;++i) {
         GroupHeader group;
@@ -80,7 +83,7 @@ bool load(const Path& file,Catalog& index,bool volumeAccess) {
             group.items*sizeof(IndexedName)+group.characters*2ULL>Bytes(left)) return false;
         wstring directory(group.length,0);
         if (!read(directory.data(),group.length) || directory.find(L'\0')!=wstring::npos) return false;
-        FolderIndex folder{directory,group.id,bool(group.hidden)};
+        FolderIndex folder{directory,group.id,group.hidden};
         if (!under(folder.path,index.root) || folder.path.lexically_normal()!=folder.path) return false;
         folder.items.resize(group.items);
         folder.names.resize(group.characters);
@@ -90,11 +93,25 @@ bool load(const Path& file,Catalog& index,bool volumeAccess) {
             if (!item.length || item.length>255 || Bytes(item.offset)+item.length>group.characters) return false;
             const auto name=folder.name(item);
             if (name==L"." || name==L".." || name.find_first_of(L"\\/:",0,4)!=name.npos) return false;
+            if (migrated && (item.attributes&FILE_ATTRIBUTE_DIRECTORY) && (item.attributes&FILE_ATTRIBUTE_HIDDEN))
+                hiddenFolders.emplace(folder.path/name,visibilityOf(item.attributes));
         }
         count+=folder.items.size();
         folders.push_back(std::move(folder));
     }
     if (left!=0) return false;
+    if (migrated) {
+        // 旧索引只记下是否经过隐藏目录，使用已有目录项还原沿途各级的属性。
+        for (auto& folder:folders) {
+            if (!folder.hidden) continue;
+            unsigned flags=0;
+            for (auto path=folder.path;path!=index.root && path.has_relative_path();path=path.parent_path()) {
+                const auto it=hiddenFolders.find(path);
+                if (it!=hiddenFolders.end()) flags|=it->second;
+            }
+            if (flags) folder.hidden=flags;
+        }
+    }
     index.folders=std::move(folders);
     index.count=count;
     index.skipped=header.skipped;
@@ -136,7 +153,7 @@ bool walk(Catalog& index,vector<FolderIndex> pending,const Path& excluded,const 
                     for (const auto& item:existing.items) {
                         if (!(item.attributes&FILE_ATTRIBUTE_DIRECTORY) || item.attributes&FILE_ATTRIBUTE_REPARSE_POINT) continue;
                         pending.push_back({existing.path/existing.name(item),0,
-                                           existing.hidden || bool(item.attributes&FILE_ATTRIBUTE_HIDDEN)});
+                                           existing.hidden | visibilityOf(item.attributes)});
                     }
                     continue;
                 }
@@ -168,7 +185,7 @@ bool walk(Catalog& index,vector<FolderIndex> pending,const Path& excluded,const 
                 if ((data.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY) && !(data.dwFileAttributes&FILE_ATTRIBUTE_REPARSE_POINT)) {
                     const auto path=folder.path/data.cFileName;
                     if (under(path,excluded)) continue;
-                    pending.push_back({path,0,folder.hidden || bool(data.dwFileAttributes&FILE_ATTRIBUTE_HIDDEN)});
+                    pending.push_back({path,0,folder.hidden | visibilityOf(data.dwFileAttributes)});
                 }
                 addItem(folder,data);
                 if ((folder.items.size()&2047)==0 && !pulse(index.count+folder.items.size())) {
@@ -238,7 +255,7 @@ bool update(Catalog& index,const ChangedPaths& paths,const Path& excluded,const 
             FindClose(find);
             addItem(next,data);
             if ((data.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY) && !(data.dwFileAttributes&FILE_ATTRIBUTE_REPARSE_POINT))
-                pending.push_back({folder.path/data.cFileName,0,folder.hidden || bool(data.dwFileAttributes&FILE_ATTRIBUTE_HIDDEN)});
+                pending.push_back({folder.path/data.cFileName,0,folder.hidden | visibilityOf(data.dwFileAttributes)});
         }
         index.count=index.count-folder.items.size()+next.items.size();
         folder=std::move(next);
@@ -265,9 +282,48 @@ bool update(Catalog& index,const ChangedPaths& paths,const Path& excluded,const 
 }
 
 
-void FastSearch::submit(SearchRequest next) {
+bool FastSearch::matches(const vector<Path>& paths) const {
+    return std::equal(roots.begin(),roots.end(),paths.begin(),paths.end(),
+        [](const Path& a,const Path& b){return !_wcsicmp(a.c_str(),b.c_str());});
+}
+
+std::shared_ptr<FastSearch> FastSearch::acquire(const Path& cache,vector<Path> roots) {
+    // Only the UI thread attaches panes. Workers keep the index alive until the last pane leaves.
+    static vector<std::weak_ptr<FastSearch>> engines;
+    std::erase_if(engines,[](const auto& item){return item.expired();});
+    for (const auto& item:engines) {
+        auto engine=item.lock();
+        if (engine && !engine->stopping && engine->matches(roots)) return engine;
+    }
+    auto engine=std::make_shared<FastSearch>();
+    engine->cache=cache;
+    engine->roots=std::move(roots);
+    engines.emplace_back(engine);
+    return engine;
+}
+
+void FastSearch::submit(const Pane* pane,HWND window,int side,SearchRequest next,bool rebuild) {
     std::lock_guard guard(lock);
-    request=std::move(next);
+    const bool start=clients.empty();
+    auto client=std::find_if(clients.begin(),clients.end(),[&](const Client& c){
+        return c.pane==pane;
+    });
+    if (client==clients.end()) client=clients.emplace(clients.end(),Client{pane,window,side});
+    client->request=std::move(next);
+    client->pending=true;
+    if (start) {
+        std::thread(&FastSearch::run,shared_from_this(),rebuild).detach();
+        return;
+    }
+    rebuildRequested|=rebuild;
+    SetEvent(wake);
+}
+
+void FastSearch::detach(const Pane* pane) {
+    std::lock_guard guard(lock);
+    std::erase_if(clients,[&](const Client& c){return c.pane==pane;});
+    if (!clients.empty()) return;
+    stopping=true;
     SetEvent(wake);
 }
 
@@ -277,14 +333,14 @@ static void collectFolderTotals(const Catalog& index,const SearchRequest& reques
     std::unordered_map<std::wstring_view,Bytes> totals;
     size_t checked=0;
     for (const auto& folder:index.folders) {
-        if (folder.path==index.root || (folder.hidden && !request.hidden)) continue;
+        if (folder.path==index.root || (folder.hidden&~request.hidden)) continue;
         const std::wstring_view path=folder.path.native();
         const auto child=path.substr(0,path.find(L'\\',start));
         if (totals.size()>=4096 && !totals.contains(child)) continue;
         auto& bytes=totals[child];
         for (const auto& item:folder.items) {
-            if ((++checked&2047)==0 && WaitForSingleObject(request.scan->cancelled,0)==WAIT_OBJECT_0) return;
-            if (!request.hidden && (item.attributes&FILE_ATTRIBUTE_HIDDEN)) continue;
+            if ((++checked&2047)==0 && request.scan->stopSearch) return;
+            if (visibilityOf(item.attributes)&~request.hidden) continue;
             constexpr DWORD skip=FILE_ATTRIBUTE_REPARSE_POINT|FILE_ATTRIBUTE_OFFLINE|
                                  FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS|FILE_ATTRIBUTE_RECALL_ON_OPEN;
             if (item.size==ULLONG_MAX || (item.attributes&skip)) {
@@ -315,12 +371,10 @@ void FastSearch::run(bool rebuild) {
     bool cached=false, incremental=false;
     auto lastResults=GetTickCount64();
     auto lastPulse=GetTickCount64();
-    const auto publish=[&](bool results,const Catalog* completed=nullptr) {
-        SearchRequest current;
-        {
-            std::lock_guard guard(lock);
-            current=request;
-        }
+    vector<Client> targets;
+    const auto deliver=[&](const Client& client,bool results,const Catalog* completed,unsigned& collected) {
+        const auto& current=client.request;
+        if (current.scan->stopSearch) return;
         Batch batch;
         if (results) {
             lastResults=GetTickCount64();
@@ -346,15 +400,32 @@ void FastSearch::run(bool rebuild) {
         }
         if (!writable) batch.status+=tr(Text::MemoryOnly);
         if (results && !stage.empty() && !total && batch.items.empty()) batch.hint=tr(Text::IndexBuilding);
-        if (completed) collectFolderTotals(*completed,current,batch);
-        current.scan->send(window,side,std::move(batch));
+        if (completed && !current.scan->sizeCache.empty() && !(collected&(1u<<current.hidden))) {
+            collectFolderTotals(*completed,current,batch);
+            if (!current.scan->stopSearch) collected|=1u<<current.hidden;
+        }
+        current.scan->send(client.window,client.side,std::move(batch));
+    };
+    const auto publish=[&](bool results,const Catalog* completed=nullptr,bool pendingOnly=false) {
+        {
+            std::lock_guard guard(lock);
+            if (pendingOnly && rebuildRequested) return;
+            for (auto& client:clients) {
+                if (pendingOnly && !client.pending) continue;
+                targets.push_back(client);
+                if (results) client.pending=false;
+            }
+        }
+        unsigned collected=0;
+        for (const auto& client:targets) deliver(client,results,completed,collected);
+        targets.clear();
     };
     const auto pulse=[&](size_t count) {
         if (stopping) return false;
         const auto now=GetTickCount64();
         if (now-lastPulse<40) return true;
         partial=count;
-        if (WaitForSingleObject(wake,0)==WAIT_OBJECT_0) publish(true);
+        if (WaitForSingleObject(wake,0)==WAIT_OBJECT_0) publish(true,nullptr,true);
         if (now-lastPulse>=220) {
             publish(now-lastResults>=800 && !stage.empty());
             lastPulse=now;
@@ -363,7 +434,7 @@ void FastSearch::run(bool rebuild) {
     };
     const auto persist=[&](size_t i) {
         const auto& index=catalogs[i];
-        if (writable && !index.folders.empty() && !stopping)
+        if (cacheWriter && writable && !index.folders.empty() && !stopping)
             writable=save(cacheFile(cache,index.root),index);
         dirty[i]=false;
     };
@@ -395,7 +466,8 @@ void FastSearch::run(bool rebuild) {
                         nullptr,OPEN_EXISTING,FILE_FLAG_BACKUP_SEMANTICS,nullptr) : INVALID_HANDLE_VALUE;
         std::unique_ptr<void,decltype(close)> journal(directory==INVALID_HANDLE_VALUE?nullptr:directory,close);
         index.serial=serial;
-        if (!force && serial && load(cacheFile(cache,root),index,bool(owner))) {
+        bool migrated=false;
+        if (!force && serial && load(cacheFile(cache,root),index,bool(owner),migrated)) {
             cached=true;
             stage=tr(Text::Checking);
             partial=index.count;
@@ -404,7 +476,10 @@ void FastSearch::run(bool rebuild) {
                 std::unordered_set<Bytes> modified;
                 if (journalChanges(index.mft?volume:directory,index,modified,pulse)) {
                     incremental=true;
-                    if (modified.empty()) return;
+                    if (modified.empty()) {
+                        if (migrated) persist(i);
+                        return;
+                    }
                     if (!walk(index,{{root}},cache,pulse,&modified)) return;
                     persist(i);
                     return;
@@ -441,7 +516,6 @@ void FastSearch::run(bool rebuild) {
         persist(i);
     };
 
-    WaitForSingleObject(wake,0);
     for (size_t i=0;i<roots.size() && !stopping;++i) {
         auto& watch=watches.emplace_back(std::make_unique<Watch>());
         watch->open(roots[i]);
@@ -454,6 +528,21 @@ void FastSearch::run(bool rebuild) {
     }
     ULONGLONG applyAt=0,saveAt=0;
     while (!stopping) {
+        {
+            std::lock_guard guard(lock);
+            rebuild=rebuildRequested;
+            rebuildRequested=false;
+        }
+        if (rebuild) {
+            cached=incremental=false;
+            for (size_t i=0;i<roots.size() && !stopping;++i) {
+                catalogs[i]=Catalog{roots[i]};
+                build(i,true);
+                stage.clear();
+                if (!stopping) publish(true,&catalogs[i]);
+            }
+            continue;
+        }
         vector<HANDLE> events{wake};
         vector<size_t> drives;
         for (size_t i=0;i<watches.size();++i) {
@@ -466,7 +555,7 @@ void FastSearch::run(bool rebuild) {
         const DWORD delay=due?DWORD(std::max(due,now)-now):INFINITE;
         const auto event=WaitForMultipleObjects(DWORD(events.size()),events.data(),FALSE,delay);
         if (stopping || event==WAIT_FAILED) return;
-        if (event==WAIT_OBJECT_0) publish(true);
+        if (event==WAIT_OBJECT_0) publish(true,nullptr,true);
         if (event>WAIT_OBJECT_0 && event<events.size()) {
             const auto i=drives[event-1];
             if (!watches[i]->collect(roots[i],cache,changes[i]) || changes[i].size()>4096) overflow[i]=true;
@@ -477,8 +566,10 @@ void FastSearch::run(bool rebuild) {
             for (size_t i=0;i<roots.size();++i) {
                 if (roots.size()==1) {
                     std::lock_guard guard(lock);
-                    if (!request.scan->sizeCache.empty())
-                        request.scan->changed(window,side,changes[i],overflow[i]);
+                    for (const auto& client:clients) {
+                        const auto& scan=client.request.scan;
+                        if (!scan->sizeCache.empty()) scan->changed(client.window,client.side,changes[i],overflow[i]);
+                    }
                 }
                 if (overflow[i]) {
                     build(i,true);

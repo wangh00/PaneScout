@@ -61,6 +61,7 @@ Path knownFolder(REFKNOWNFOLDERID id) {
 void Scan::cancel() {
     {
         std::lock_guard guard(lock);
+        stopSearch=true;
         SetEvent(cancelled);
     }
     space.notify_one();
@@ -91,7 +92,7 @@ static Bytes ticks(FILETIME time) {
 }
 
 void readDirectory(HWND window, int side, std::shared_ptr<Scan> scan, Path root,
-                   bool hidden, int column, bool descending, bool recursive, Query query, bool downloads) {
+                   unsigned hidden, int column, bool descending, bool recursive, Query query, bool downloads) {
     Watch watch;
     scan->network=PathIsNetworkPathW(root.c_str())!=FALSE;
     if (!recursive) watch.open(root,!scan->network && !scan->sizeCache.empty());
@@ -146,11 +147,11 @@ void readDirectory(HWND window, int side, std::shared_ptr<Scan> scan, Path root,
             if (WaitForSingleObject(scan->cancelled, 0) == WAIT_OBJECT_0) return;
             if (scan->stopSearch) break;
             if (!wcscmp(data.cFileName, L".") || !wcscmp(data.cFileName, L"..")) continue;
-            if (!hidden && (data.dwFileAttributes & FILE_ATTRIBUTE_HIDDEN)) continue;
+            if (visibilityOf(data.dwFileAttributes)&~hidden) continue;
             ++scanned;
             if (recursive && scanned % 2048 == 0 && !flush()) return;
             Entry entry{data.cFileName, folder, data.ftLastWriteTime,
-                        (Bytes(data.nFileSizeHigh) << 32) | data.nFileSizeLow, data.dwFileAttributes};
+                        (Bytes(data.nFileSizeHigh) << 32) | data.nFileSizeLow, data.dwFileAttributes,data.ftCreationTime};
             if (column==3 && !recursive && entry.directory() && !scan->sizeCache.empty()) {
                 const auto total=folderSizes.get(entry.path(),hidden);
                 entry.size=total.completeAt(scan->opened)?total.bytes:ULLONG_MAX;
@@ -178,9 +179,9 @@ void readDirectory(HWND window, int side, std::shared_ptr<Scan> scan, Path root,
     }
     const DWORD error = batch.error;
     if (!batch.items.empty() && !flush()) return;
-    if (!sortRows(rows, column, descending, scan->cancelled, downloads && !recursive && column==1)) return;
     Batch final;
     final.order = std::move(rows);
+    if (!sortBatch(final,*scan,column,descending,downloads && !recursive && column==1)) return;
     final.finished = true;
     final.scanned = scanned;
     final.skipped = skipped;
@@ -205,8 +206,23 @@ void readDirectory(HWND window, int side, std::shared_ptr<Scan> scan, Path root,
     }
 }
 
-bool sortRows(vector<const Entry*>& rows, int column, bool descending, HANDLE cancelled, bool mixFolders) {
-    const auto compare = [column, descending, mixFolders](const Entry* a, const Entry* b) {
+bool sortBatch(Batch& batch,const Scan& scan,int column,bool descending,bool mixFolders) {
+    if (column>=7 || scan.mediaFilter) {
+        const auto hr=CoInitializeEx(nullptr,COINIT_MULTITHREADED);
+        for (const auto item:batch.order) {
+            if (scan.stopSearch) break;
+            if (item->directory()) continue;
+            MediaInfo info;
+            info.read(item->path(),item->attributes);
+            if (info.width || info.duration) batch.media.emplace(item,info);
+        }
+        if (SUCCEEDED(hr)) CoUninitialize();
+    }
+    return sortRows(batch.order,column,descending,scan.cancelled,mixFolders,&batch.media);
+}
+
+bool sortRows(vector<const Entry*>& rows,int column,bool descending,HANDLE cancelled,bool mixFolders,const MediaValues* media) {
+    const auto compare = [column, descending, mixFolders,media](const Entry* a, const Entry* b) {
         if (!mixFolders && a->directory() != b->directory()) return a->directory();
         int result = 0;
         if (column == 1) result = CompareFileTime(&a->modified, &b->modified);
@@ -215,6 +231,20 @@ bool sortRows(vector<const Entry*>& rows, int column, bool descending, HANDLE ca
             return b->size==ULLONG_MAX;
         if (column == 3) result = (a->size > b->size) - (a->size < b->size);
         if (column == 4) result = StrCmpLogicalW(a->folder->c_str(), b->folder->c_str());
+        if (column==5) result=CompareFileTime(&a->created,&b->created);
+        if (column==6 && a->attributes!=b->attributes)
+            result=attributeText(a->attributes).compare(attributeText(b->attributes));
+        if (column>=7) {
+            const auto value=[&](const Entry* entry)->Bytes {
+                const auto found=media->find(entry);
+                if (found==media->end()) return 0;
+                const auto& info=found->second;
+                return column==7?(Bytes(info.width)<<32)|info.height:info.duration;
+            };
+            const auto left=value(a),right=value(b);
+            if ((left==0)!=(right==0)) return left!=0;
+            result=(left>right)-(left<right);
+        }
         if (!result) result = StrCmpLogicalW(a->name.c_str(), b->name.c_str());
         return descending ? result > 0 : result < 0;
     };

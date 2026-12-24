@@ -139,7 +139,7 @@ void Window::toggleBranch(int index) {
                     return;
                 }
                 const auto attr=data.dwFileAttributes;
-                if (!(attr&FILE_ATTRIBUTE_DIRECTORY) || (!showHidden && (attr&FILE_ATTRIBUTE_HIDDEN))) continue;
+                if (!(attr&FILE_ATTRIBUTE_DIRECTORY) || (visibilityOf(attr)&~showHidden)) continue;
                 if (wcscmp(data.cFileName,L".")==0 || wcscmp(data.cFileName,L"..")==0) continue;
                 branch->children.push_back({path/data.cFileName,depth,-1,-1,bool(attr&FILE_ATTRIBUTE_REPARSE_POINT)});
             } while (FindNextFileW(handle,&data));
@@ -192,7 +192,7 @@ void Window::drawSidebar(HDC dc) {
     const int foldTop=computer+(foldIndex+2)*step;
     const int tagsTop=computer+(1+count)*step+gap+height-hiddenHeight;
     const int tools=tagsTop+(tagsExpanded?(allTags+1)*step:0)+gap+height;
-    const int workspaces=tools+2*step+gap+height;
+    const int workspaces=tools+3*step+gap+height;
     maxScroll=std::max(0,workspaces+(1+int(spaces.size()))*step+gap-int(view.bottom));
     scroll=std::min(scroll,maxScroll);
     const int begin=std::max(0,(scroll-computer-step)/step);
@@ -213,6 +213,7 @@ void Window::drawSidebar(HDC dc) {
     if (tool==Tool::Tags && tagsExpanded) selected=tagsTop+tagFilter*step;
     if (tool==Tool::Compare) selected=tools;
     if (tool==Tool::Space) selected=tools+step;
+    if (tool==Tool::Shell && archivePath.empty()) selected=tools+2*step;
     if (tool==Tool::Browse) {
         const auto current=[&](const Path& path) {return !_wcsicmp(path.c_str(),tab().path.c_str());};
         if (current(places[0].path)) selected=quick;
@@ -262,7 +263,7 @@ void Window::drawSidebar(HDC dc) {
         g.TranslateTransform((box.left+box.right)*.5f,(box.top+box.bottom)*.5f);
         g.RotateTransform(90.f*amount);
         g.ScaleTransform(dpi/96.f,dpi/96.f);
-        Gdiplus::Pen pen(Gdiplus::Color(hot || top==selected?0xff151515:0xff737373),1.55f);
+        Gdiplus::Pen pen(Gdiplus::Color(night?0xffd2d6dc:hot || top==selected?0xff151515:0xff737373),1.55f);
         pen.SetLineJoin(Gdiplus::LineJoinRound);
         const Gdiplus::Point shape[]{{-2,-4},{2,0},{-2,4}};
         g.DrawLines(&pen,shape,3);
@@ -312,6 +313,7 @@ void Window::drawSidebar(HDC dc) {
     group(tools,tr(Text::Tools));
     row(tools,ShowTool,int(Tool::Compare),L"\uE8AB",tr(Text::Compare),gap);
     row(tools+step,ShowTool,int(Tool::Space),L"\uEB05",tr(Text::Space),gap);
+    row(tools+2*step,RecyclePage,0,L"\uE74D",tr(Text::Bin),gap);
     group(workspaces,tr(Text::Workspaces));
     for (int i=0;i<int(spaces.size());++i)
         row(workspaces+step*i,LoadSpace,i,L"\uE8B7",spaces[i].name,gap);
@@ -348,6 +350,7 @@ void Window::drawComputer(HDC dc) {
     IntersectClipRect(dc,view.left,top,view.right,bottom);
     const int heading=top+px(16)-computerScroll;
     label(dc,{left,heading,right,heading+px(32)},tr(Text::Devices),strong,ink);
+    button(dc,{right-px(206),heading,right,heading+px(32)},MapDrive,active,0,L"\uE8CE",tr(Text::MapDrive));
     const int grid=heading+px(40);
     for (int i=0;i<int(drives.size());++i) {
         const int y=grid+(i/columns)*step;
@@ -384,8 +387,8 @@ void Window::drawComputer(HDC dc) {
             graphics.SetSmoothingMode(SmoothingModeAntiAlias);
             const float thickness=float(px(8)), radius=thickness/2;
             const float lineY=float(y+px(50));
-            Pen track(Color(0xffe6e6e6),thickness);
-            Pen bar(low?Color(0xff000000):Color(0xff282828),thickness);
+            Pen track(Color(night?0xff414348:0xffe6e6e6),thickness);
+            Pen bar(night?Color(0xffe3e4e6):low?Color(0xff000000):Color(0xff282828),thickness);
             for (auto pen:{&track,&bar}) pen->SetLineCap(LineCapRound,LineCapRound,DashCapRound);
             graphics.DrawLine(&track,start+radius,lineY,end-radius,lineY);
             if (used>0) graphics.DrawLine(&bar,start+radius,lineY,

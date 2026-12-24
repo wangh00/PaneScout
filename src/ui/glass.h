@@ -1,9 +1,11 @@
 #pragma once
 #include "window.h"
 
-constexpr COLORREF white=RGB(255,255,255), ink=RGB(24,24,24), muted=RGB(98,98,98);
-constexpr COLORREF line=RGB(228,228,228), panel=RGB(247,247,247), pale=RGB(238,238,238);
-constexpr COLORREF accent=RGB(10,10,10);
+inline COLORREF white=RGB(255,255,255),ink=RGB(24,24,24),muted=RGB(98,98,98);
+inline COLORREF line=RGB(228,228,228),panel=RGB(247,247,247),pale=RGB(238,238,238);
+inline COLORREF accent=RGB(10,10,10);
+inline bool night=false;
+void applyTheme(int mode);
 void tagDot(HDC dc,int x,int y,int diameter,int color);
 HICON monochromeIcon(HICON source);
 enum class Material { Glass, Active, Primary, Hover, Input, Focus, Selection, Panel, Card, MenuHighlight, Frame };

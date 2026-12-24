@@ -213,6 +213,10 @@ void backdrop(HDC dc,RECT area,int left,int top) {
     visible.Union(Rect(0,top,left,std::max(0,int(area.bottom)-top)));
     g.SetClip(&visible);
     g.DrawImage(&source,Rect(0,0,area.right,area.bottom),1,1,w-2,h-2,UnitPixel);
+    if (night) {
+        SolidBrush tint(Color(0xd3101217));
+        g.FillRectangle(&tint,0,0,int(area.right),int(area.bottom));
+    }
 }
 
 void Window::frostBackdrop(HDC dc,RECT area) {
@@ -222,7 +226,7 @@ void Window::frostBackdrop(HDC dc,RECT area) {
     Bitmap blurred(cols,lines,PixelFormat32bppRGB);
     {
         Graphics g(&blurred);
-        g.Clear(Color(0xffe2e6eb));
+        g.Clear(Color(night?0xff24272d:0xffe2e6eb));
         RECT client,source;
         GetClientRect(hwnd,&client);
         MapWindowPoints(hwnd,nullptr,reinterpret_cast<POINT*>(&client),2);
@@ -282,7 +286,7 @@ void Window::glass(HDC dc,RECT rect,Material style,float opacity) {
             return;
         }
         if (menuHighlight) {
-            LinearGradientBrush tint(PointF(x,y),PointF(x,y+h),Color(0xf6525559),Color(0xf3212326));
+            LinearGradientBrush tint(PointF(x,y),PointF(x,y+h),Color(night?0xf6fafafa:0xf6525559),Color(night?0xf3dcdee1:0xf3212326));
             Pen glint(Color(0xaaffffff),1.f);
             g.FillPath(&tint,&path);
             g.DrawPath(&glint,&path);
@@ -290,26 +294,26 @@ void Window::glass(HDC dc,RECT rect,Material style,float opacity) {
         }
         if (panelLayer) {
             const BYTE alpha=wallpaper?BYTE(255-transparency[2]*115/100):255;
-            SolidBrush paper(Color(alpha,tool==Tool::Computer?244:255,tool==Tool::Computer?245:255,tool==Tool::Computer?246:255));
+            SolidBrush paper(night?Color(alpha,28,29,32):Color(alpha,tool==Tool::Computer?244:255,tool==Tool::Computer?245:255,tool==Tool::Computer?246:255));
             Pen shade(Color(0x18000000),2.f);
-            Pen highlight(Color(0xdbffffff),1.f);
+            Pen highlight(Color(night?0x26ffffff:0xdbffffff),1.f);
             g.DrawPath(&shade,&path);
             g.FillPath(&paper,&path);
             g.DrawPath(&highlight,&path);
             return;
         }
         if (focus) {
-            Pen ring(Color(BYTE(165*opacity),31,31,31),2.f);
+            Pen ring(Color(BYTE(165*opacity),GetRValue(ink),GetGValue(ink),GetBValue(ink)),2.f);
             g.DrawPath(&ring,&path);
             return;
         }
         if (hoverLayer) {
-            SolidBrush wash(Color(BYTE(26*opacity),0,0,0));
+            SolidBrush wash(Color(BYTE(26*opacity),GetRValue(ink),GetGValue(ink),GetBValue(ink)));
             g.FillPath(&wash,&path);
             return;
         }
-        SolidBrush body(Color(dark?0xff191919:selected?0xffd6d6d6:0xfaffffff));
-        Pen rim(Color(0x25000000));
+        SolidBrush body(night?Color(dark?0xfff1f1f1:selected?0xff52545a:0xfa1c1d20):Color(dark?0xff191919:selected?0xffd6d6d6:0xfaffffff));
+        Pen rim(Color(night?0x45ffffff:0x25000000));
         g.FillPath(&body,&path);
         g.DrawPath(&rim,&path);
         return;
@@ -336,13 +340,28 @@ void Window::glass(HDC dc,RECT rect,Material style,float opacity) {
     const float thickness=radius*.62f;
     const float reach=float(px(115));
     const float tint=dark?.82f:lens?.50f:card?.24f:selected?.52f:.18f;
-    const float target=dark?9.f:selected?175.f:255.f;
+    const float target=night?(dark?255.f:selected?119.f:75.f):(dark?9.f:selected?175.f:255.f);
+    const float gloss=night?.32f:1.f;
     for (int y=region.top;y<region.bottom;++y) {
         auto* output=surface+y*stride;
         const float dy=y+.5f-cy;
         const float vy=dy-std::clamp(dy,-flat,flat);
+        const float rowLight=(y-pointer.y)*float(y-pointer.y);
+        const bool flatRow=radius-std::abs(vy)>=std::max(1.85f,thickness);
+        const auto centerY=std::clamp(int(y+.5f-vy/std::max(.5f,std::abs(vy))*(.09f*radius)),
+                                      int(region.top),int(region.bottom)-1);
         for (int x=region.left;x<region.right;++x) {
             const float dx=x+.5f-cx;
+            if (flatRow && std::abs(dx)<=half) {
+                const auto sample=samples[(centerY-region.top)*span+x-region.left];
+                const float light=std::max(0.f,1-((x-pointer.x)*float(x-pointer.x)+rowLight)/(reach*reach));
+                const float exposure=1+(card?0.f:.065f*light);
+                const auto body=[&](BYTE source) {
+                    return BYTE(std::min(255.f,(source+(target-source)*tint)*exposure));
+                };
+                output[x]={body(sample.rgbBlue),body(sample.rgbGreen),body(sample.rgbRed),255};
+                continue;
+            }
             const float vx=dx-std::clamp(dx,-half,half);
             const float distance=vx==0.f?std::abs(vy):std::sqrt(vx*vx+vy*vy);
             const float depth=radius-distance;
@@ -362,21 +381,12 @@ void Window::glass(HDC dc,RECT rect,Material style,float opacity) {
             const int sy=std::clamp(int(y+.5f-ny*shift),int(region.top),int(region.bottom)-1);
             const auto sample=samples[(sy-region.top)*span+sx-region.left];
             const float light=std::max(0.f,1-((x-pointer.x)*float(x-pointer.x)+(y-pointer.y)*float(y-pointer.y))/(reach*reach));
-            // 远离边缘时折射高光为零，像素完全覆盖背景。
-            if (depth>=thickness && depth>=1.85f) {
-                const float exposure=1+(card?0.f:.065f*light);
-                const auto body=[&](BYTE source) {
-                    return BYTE(std::min(255.f,(source+(target-source)*tint)*exposure));
-                };
-                output[x]={body(sample.rgbBlue),body(sample.rgbGreen),body(sample.rgbRed),255};
-                continue;
-            }
             const float edge=std::clamp((1.85f-depth)*.82f,0.f,1.f);
             const float diagonal=nx*.5f+ny*.86f;
             const float bevel=bend*bend;
             const float rim=edge*(.36f+.64f*diagonal*diagonal+.35f*light);
             const float shine=std::max(0.f,-ny)*bevel*(.42f+.28f*light);
-            const float reflection=std::min(1.f,rim+shine+.22f*bevel*light);
+            const float reflection=gloss*std::min(1.f,rim+shine+.22f*bevel*light);
             const float cover=std::min(1.f,depth+.5f);
             const float exposure=1+(card?0.f:.065f*light)-.135f*bevel*std::max(0.f,ny);
             const auto channel=[&](BYTE background,BYTE source) {
@@ -414,12 +424,12 @@ void Window::drawFrame(HDC dc,int width) {
             SolidBrush tint(Color(close?0xff191919:framePressed?0x33000000:0x18000000));
             g.FillEllipse(&tint,x-px(16),y-px(16),px(32),px(32));
         }
-        Pen pen(Color(close?0xffffffff:0xff202020),float(dpi)/96.f*1.35f);
+        Pen pen(Color(close || night?0xffffffff:0xff202020),float(dpi)/96.f*1.35f);
         pen.SetLineCap(LineCapRound,LineCapRound,DashCapRound);
         const int r=px(5);
         if (!i) g.DrawLine(&pen,x-r,y,x+r,y);
-        if (i==1 && !IsZoomed(hwnd)) g.DrawRectangle(&pen,x-r,y-r,r*2,r*2);
-        if (i==1 && IsZoomed(hwnd)) {
+        if (i==1 && !fullscreen && !IsZoomed(hwnd)) g.DrawRectangle(&pen,x-r,y-r,r*2,r*2);
+        if (i==1 && (fullscreen || IsZoomed(hwnd))) {
             g.DrawRectangle(&pen,x-r,y-r+px(3),px(8),px(8));
             const Point corner[]{{x-r+px(3),y-r+px(1)},{x-r+px(3),y-r},{x+r+1,y-r},{x+r+1,y+px(3)},{x+r,y+px(3)}};
             g.DrawLines(&pen,corner,ARRAYSIZE(corner));
@@ -537,28 +547,28 @@ void Window::button(HDC dc,RECT r,Command cmd,int side,int index,const wstring& 
         }
     }
     if (r.right<=bounds.left || r.left>=bounds.right || r.bottom<=bounds.top || r.top>=bounds.bottom) return;
-    const bool primary=cmd==NewFolder;
+    const bool primary=cmd==NewMenu;
     const float pulse=pressMotion.duration && EqualRect(&r,&pressBox)?
         std::sin(3.141593f*pressMotion.value):0.f;
     const int inset=int(px(2)*pulse+.5f);
     InflateRect(&r,-inset,-inset);
     const bool toolAction=cmd==OpenTagged || cmd==EditTags || cmd==RemoveTag || cmd==SpaceDrill || cmd==PickRoot || cmd==PickRight || cmd==RefreshDrives || cmd==ScanAgain || cmd==CancelScan ||
-        cmd==SpaceUp || cmd==SpaceSkipped || cmd==LocateItem || cmd==LocateRight;
+        (cmd>=BinRestore && cmd<=ShellRefresh) || cmd==SpaceUp || cmd==SpaceSkipped || cmd==LocateItem || cmd==LocateRight;
     const bool utility=cmd==ShowTool && index>0;
-    const bool sideItem=cmd==ShowTag || cmd==DriveOpen || cmd==TreeOpen || cmd==Place || cmd==LoadSpace || cmd==SaveSpace || utility;
+    const bool sideItem=cmd==RecyclePage || cmd==ShowTag || cmd==DriveOpen || cmd==TreeOpen || cmd==Place || cmd==LoadSpace || cmd==SaveSpace || utility;
     if (primary && enabled) glass(dc,r,Material::Primary);
     if (toolAction || (primary && !enabled))
         glass(dc,r,r.top<px(56)?Material::Glass:Material::Input);
     if (selected && !sideItem && cmd!=FilterReport) glass(dc,r,Material::Active);
     if (enabled) glass(dc,r,Material::Hover,std::max(pulse,selected?0.f:hoverAmount));
     const auto textColor=!enabled?RGB(135,135,135):primary?white:selected?accent:ink;
-    const auto iconColor=!enabled || primary?textColor:hot || selected?accent:RGB(62,62,62);
+    const auto iconColor=!enabled || primary?textColor:hot || selected?accent:night?ink:RGB(62,62,62);
     if (!icon.empty()) {
         RECT box=r;
         if (!name.empty()) box.right=r.left+px(36);
         const bool tiny=cmd==CloseTab || cmd==ClearFilter || cmd==Pin || cmd==NewTab;
         const bool folder=icon==L"\uE8B7";
-        const bool vectorIcon=(utility && index!=int(Tool::Computer)) || cmd==Dual || cmd==Preview ||
+        const bool vectorIcon=(utility && index!=int(Tool::Computer)) || cmd==Dual || (cmd==Preview && !name.empty()) ||
             (cmd==Place && index<int(places.size()));
         if (folder) {
             int cellWidth,cellHeight;
@@ -686,13 +696,42 @@ static LRESULT CALLBACK listProcedure(HWND list,UINT msg,WPARAM w,LPARAM l,UINT_
             if (mode!=p.current().grid) window.changeView(Command(Details+mode));
             return 0;
         }
-        if (p.gridSide && (msg==WM_MOUSEWHEEL || msg==WM_VSCROLL)) {
+        if ((p.gridSide || (p.current().columns&104)) && (msg==WM_MOUSEWHEEL || msg==WM_VSCROLL)) {
             p.scrolling=true;
             SetTimer(window.hwnd,64+side,125,nullptr);
         }
         if (msg==WM_MBUTTONUP || msg==WM_LBUTTONDOWN || msg==WM_LBUTTONDBLCLK || msg==WM_RBUTTONDOWN) {
             const int row=p.itemAt({GET_X_LPARAM(l),GET_Y_LPARAM(l)});
-            if (row>=0 && !p.visible[row]->folder) return 0;
+            if (row>=0 && !p.visible[row]->folder) {
+                if (msg!=WM_LBUTTONDOWN) return 0;
+                window.focus(side);
+                p.remember();
+                const auto& name=p.visible[row]->name;
+                auto& collapsed=p.current().collapsed;
+                if (!collapsed.erase(name)) collapsed.insert(name);
+                p.rebuild(true);
+                window.scheduleSizes(side);
+                window.schedulePreview();
+                InvalidateRect(window.hwnd,nullptr,FALSE);
+                return 0;
+            }
+            if (window.checkItems && row>=0 && (msg==WM_LBUTTONDOWN || msg==WM_LBUTTONDBLCLK)) {
+                RECT icon;
+                ListView_GetItemRect(list,row,&icon,LVIR_ICON);
+                if (p.gridSide) {
+                    icon.left=(icon.left+icon.right)/2-LOWORD(ListView_GetItemSpacing(list,FALSE))/2+window.px(4);
+                    icon.right=icon.left+window.px(21);
+                    icon.bottom=icon.top+window.px(21);
+                }
+                if (PtInRect(&icon,POINT{GET_X_LPARAM(l),GET_Y_LPARAM(l)})) {
+                    if (msg==WM_LBUTTONDBLCLK) return 0;
+                    window.focus(side);
+                    const auto selected=ListView_GetItemState(list,row,LVIS_SELECTED);
+                    ListView_SetItemState(list,row,LVIS_FOCUSED|(selected^LVIS_SELECTED),LVIS_SELECTED|LVIS_FOCUSED);
+                    ListView_SetSelectionMark(list,row);
+                    return 0;
+                }
+            }
             if (msg==WM_MBUTTONUP && row>=0 && p.visible[row]->directory()) {
                 const auto path=p.visible[row]->path();
                 window.focus(side);
@@ -704,8 +743,9 @@ static LRESULT CALLBACK listProcedure(HWND list,UINT msg,WPARAM w,LPARAM l,UINT_
             const int step=w==VK_UP?-1:1;
             const int next=w==VK_HOME?0:ListView_GetNextItem(list,-1,LVNI_FOCUSED)+step;
             if (next>=0 && next<int(p.visible.size()) && !p.visible[next]->folder) {
-                const int dest=next+step;
-                if (dest<0) return 0;
+                int dest=next+step;
+                while (dest>=0 && dest<int(p.visible.size()) && !p.visible[dest]->folder) dest+=step;
+                if (dest<0 || dest>=int(p.visible.size())) return 0;
                 if (GetKeyState(VK_SHIFT)>=0) ListView_SetItemState(list,-1,0,LVIS_SELECTED);
                 ListView_SetItemState(list,dest,LVIS_SELECTED|LVIS_FOCUSED,LVIS_SELECTED|LVIS_FOCUSED);
                 ListView_EnsureVisible(list,dest,FALSE);
@@ -746,6 +786,26 @@ static LRESULT CALLBACK listProcedure(HWND list,UINT msg,WPARAM w,LPARAM l,UINT_
     }
     if (msg!=WM_NOTIFY) return DefSubclassProc(list,msg,w,l);
     const auto header=reinterpret_cast<NMHDR*>(l);
+    const bool files=list==window.panes[0].list || list==window.panes[1].list;
+    if (files && header->code==HDN_ENDDRAG) SetTimer(window.hwnd,77+(list==window.panes[1].list),10,nullptr);
+    if (files && header->code==HDN_DROPDOWN) {
+        const auto column=reinterpret_cast<NMHEADERW*>(l)->iItem;
+        RECT box;
+        Header_GetItemRect(header->hwndFrom,column,&box);
+        POINT point{box.right-window.px(24),box.bottom};
+        ClientToScreen(header->hwndFrom,&point);
+        window.filterMenu(list==window.panes[1].list,column,point);
+        return 0;
+    }
+    if (header->code==HDN_ENDTRACKW && (list==window.panes[0].list || list==window.panes[1].list)) {
+        auto& p=window.panes[list==window.panes[1].list];
+        const auto& track=*reinterpret_cast<NMHEADERW*>(l);
+        const auto width=track.pitem->cxy;
+        if (width>=window.px(32)) {
+            p.current().widths[track.iItem]=MulDiv(width,96,window.dpi);
+            window.saveView(&p);
+        }
+    }
     if (header->code!=NM_CUSTOMDRAW || header->hwndFrom!=ListView_GetHeader(list))
         return DefSubclassProc(list,msg,w,l);
     auto& draw=*reinterpret_cast<NMCUSTOMDRAW*>(l);
@@ -765,9 +825,19 @@ static LRESULT CALLBACK listProcedure(HWND list,UINT msg,WPARAM w,LPARAM l,UINT_
     r.left+=pad;
     r.right-=pad;
     SetBkMode(draw.hdc,TRANSPARENT);
-    label(draw.hdc,r,title,window.captionFont,muted);
-    if (item.fmt&(HDF_SORTUP|HDF_SORTDOWN))
+    if (files) {
+        const auto& pane=window.panes[list==window.panes[1].list];
+        const bool filtered=pane.tabs[pane.index].filters.contains(int(draw.dwItemSpec));
+        if (filtered || draw.uItemState&CDIS_HOT) {
+            label(draw.hdc,r,filtered?L"\uE71C":L"\uE70D",window.symbolSmall,ink,DT_RIGHT);
+            r.right-=window.px(18);
+        }
+    }
+    if (item.fmt&(HDF_SORTUP|HDF_SORTDOWN)) {
         label(draw.hdc,r,item.fmt&HDF_SORTUP?L"\uE70E":L"\uE70D",window.symbolSmall,muted,DT_RIGHT);
+        r.right-=window.px(16);
+    }
+    label(draw.hdc,r,title,window.captionFont,muted);
     return CDRF_SKIPDEFAULT;
 }
 
@@ -899,6 +969,16 @@ void Window::enterList(HWND list,bool returning) {
     InvalidateRect(list,nullptr,FALSE);
 }
 
+void Window::drawCheck(HDC dc,RECT icon,bool selected) {
+    const int size=px(18);
+    const int x=(icon.left+icon.right-size)/2,y=(icon.top+icon.bottom-size)/2;
+    RECT box{x,y,x+size,y+size};
+    fill(dc,box,selected?ink:white);
+    SetDCBrushColor(dc,muted);
+    FrameRect(dc,&box,HBRUSH(GetStockObject(DC_BRUSH)));
+    if (selected) label(dc,box,L"\uE73E",symbolSmall,white,DT_CENTER);
+}
+
 LRESULT Window::styleRows(NMLVCUSTOMDRAW& drawing) {
     const auto& paint=drawing.nmcd;
     const auto list=paint.hdr.hwndFrom;
@@ -908,21 +988,26 @@ LRESULT Window::styleRows(NMLVCUSTOMDRAW& drawing) {
         if (paint.dwDrawStage==CDDS_ITEMPREPAINT && paint.dwItemSpec<p.visible.size() &&
             !p.visible[paint.dwItemSpec]->folder) {
             auto box=paint.rc;
-            fill(paint.hdc,box,RGB(242,243,245));
+            fill(paint.hdc,box,night?pale:RGB(242,243,245));
             box.left+=px(12);
             SetBkMode(paint.hdc,TRANSPARENT);
-            label(paint.hdc,box,p.visible[paint.dwItemSpec]->name,strong,ink);
+            const auto& name=p.visible[paint.dwItemSpec]->name;
+            label(paint.hdc,box,p.current().collapsed.contains(name)?L"\uE76C":L"\uE70D",symbolSmall,muted);
+            box.left+=px(21);
+            label(paint.hdc,box,name,strong,ink);
             return CDRF_SKIPDEFAULT;
         }
     }
     const bool paper=wallpaper && backdropLayout.right && transparency[2];
     const bool mark=!tags.empty() && (list==panes[0].list || list==panes[1].list ||
                     (list==results && (tool==Tool::Tags || (tool==Tool::Space && fileRanking()))));
+    const bool checks=checkItems && (list==panes[0].list || list==panes[1].list);
     const bool tracking=paint.hdr.hwndFrom==hoverList && hoverRow>=0;
-    constexpr COLORREF hoverShade=RGB(229,233,238),selectedHover=RGB(197,202,208);
+    const COLORREF hoverShade=night?RGB(46,49,55):RGB(229,233,238);
+    const COLORREF selectedHover=night?RGB(80,84,93):RGB(197,202,208);
     if (paint.dwDrawStage==CDDS_PREPAINT) {
         if (paper) paintPaper(list,paint.hdc,paint.rc);
-        return CDRF_NOTIFYITEMDRAW|((tracking || mark || paper)?CDRF_NOTIFYPOSTPAINT:0);
+        return CDRF_NOTIFYITEMDRAW|((tracking || mark || paper || checks)?CDRF_NOTIFYPOSTPAINT:0);
     }
     RECT row;
     if (tracking && paint.dwDrawStage==CDDS_POSTPAINT && ListView_GetItemRect(hoverList,hoverRow,&row,LVIR_BOUNDS)) {
@@ -934,7 +1019,7 @@ LRESULT Window::styleRows(NMLVCUSTOMDRAW& drawing) {
         if (hoverList!=log) {
             RECT icon;
             ListView_GetItemRect(hoverList,hoverRow,&icon,LVIR_ICON);
-            fill(paint.hdc,{0,row.top,icon.right,row.bottom},shade);
+            fill(paint.hdc,{icon.left,row.top,icon.right,row.bottom},shade);
             LVITEMW item{LVIF_IMAGE};
             item.iItem=hoverRow;
             ListView_GetItem(hoverList,&item);
@@ -942,7 +1027,7 @@ LRESULT Window::styleRows(NMLVCUSTOMDRAW& drawing) {
         }
         fill(paint.hdc,{0,row.top+px(5),px(3),row.bottom-px(5)},RGB(65,70,78));
     }
-    if ((mark || paper) && list!=log && paint.dwDrawStage==CDDS_POSTPAINT) {
+    if ((mark || paper || checks) && list!=log && paint.dwDrawStage==CDDS_POSTPAINT) {
         const int first=ListView_GetTopIndex(list);
         const int end=std::min(ListView_GetItemCount(list),first+ListView_GetCountPerPage(list)+2);
         const auto& entries=panes[list==panes[1].list].visible;
@@ -951,11 +1036,15 @@ LRESULT Window::styleRows(NMLVCUSTOMDRAW& drawing) {
             if (!ListView_GetItemRect(list,i,&icon,LVIR_ICON) || !RectVisible(paint.hdc,&icon)) continue;
             if (list!=results && !entries[i]->folder) continue;
             if (paper && (!tracking || i!=hoverRow) && !ListView_GetItemState(list,i,LVIS_SELECTED)) {
-                paintPaper(list,paint.hdc,{0,icon.top,icon.right,icon.bottom});
+                paintPaper(list,paint.hdc,icon);
                 LVITEMW item{LVIF_IMAGE};
                 item.iItem=i;
                 ListView_GetItem(list,&item);
                 ImageList_Draw(images,item.iImage,paint.hdc,icon.left,icon.top,ILD_TRANSPARENT);
+            }
+            if (checks) {
+                const bool selected=ListView_GetItemState(list,i,LVIS_SELECTED)!=0;
+                if (selected || (tracking && i==hoverRow)) drawCheck(paint.hdc,icon,selected);
             }
             if (!mark) continue;
             const auto& path=list==results && tool==Tool::Space?spaceFiles[i]->path:
@@ -977,8 +1066,8 @@ LRESULT Window::styleRows(NMLVCUSTOMDRAW& drawing) {
         const int index=int(paint.dwItemSpec);
         const bool selected=ListView_GetItemState(list,index,LVIS_SELECTED)!=0;
         drawing.nmcd.uItemState&=~(CDIS_SELECTED|CDIS_HOT);
-        drawing.clrTextBk=paper?CLR_NONE:index%2?RGB(249,249,249):white;
-        if (selected) drawing.clrTextBk=RGB(211,214,218);
+        drawing.clrTextBk=paper?CLR_NONE:index%2?(night?panel:RGB(249,249,249)):white;
+        if (selected) drawing.clrTextBk=night?RGB(63,68,75):RGB(211,214,218);
         if (tracking && index==hoverRow) drawing.clrTextBk=selected?selectedHover:hoverShade;
         return CDRF_NOTIFYSUBITEMDRAW;
     }

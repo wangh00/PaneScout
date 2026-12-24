@@ -82,7 +82,7 @@ bool enumerateMft(HANDLE volume,Catalog& index,const Path& excluded,const Pulse&
             if (!(item.attributes&FILE_ATTRIBUTE_DIRECTORY) || (item.attributes&FILE_ATTRIBUTE_REPARSE_POINT)) continue;
             const auto path=folder.path/folder.name(item);
             if (!_wcsicmp(path.c_str(),excluded.c_str())) continue;
-            queue.push_back({path,id,folder.hidden || bool(item.attributes&FILE_ATTRIBUTE_HIDDEN)});
+            queue.push_back({path,id,folder.hidden | visibilityOf(item.attributes)});
         }
         folder.items.shrink_to_fit();
         folder.names.shrink_to_fit();

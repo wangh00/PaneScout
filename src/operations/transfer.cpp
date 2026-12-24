@@ -435,12 +435,31 @@ void Window::queue(Job job) {
     if (!transfer) runNext();
 }
 
+void Window::transferProgress() {
+    if (!taskbar) return;
+    if (!transfer || transfer->cancelled) {
+        taskbar->SetProgressState(hwnd,TBPF_NOPROGRESS);
+        return;
+    }
+    const Bytes total=transfer->total;
+    const Bytes scale=total?total:transfer->work.load();
+    const Bytes done=total?transfer->bytes.load():transfer->completedWork.load();
+    if (scale) taskbar->SetProgressValue(hwnd,std::min(done,scale),scale);
+    const auto state=scale?TBPF_NORMAL:TBPF_INDETERMINATE;
+    taskbar->SetProgressState(hwnd,transfer->paused?TBPF_PAUSED:state);
+}
+
 void Window::runNext() {
     transfer=std::make_shared<Transfer>();
     sampleTime=GetTickCount64();
     sampledBytes=rate=0;
     revealTransfer=!tasks;
-    if (jobs.front().action==Copy || jobs.front().action==Cut) SetTimer(hwnd,68,500,nullptr);
+    if (jobs.front().action==Copy || jobs.front().action==Cut) {
+        if (!taskbar && SUCCEEDED(CoCreateInstance(CLSID_TaskbarList,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&taskbar))) &&
+            FAILED(taskbar->HrInit())) taskbar.Reset();
+        transferProgress();
+        SetTimer(hwnd,68,500,nullptr);
+    }
     std::thread(runTransfer,hwnd,jobs.front(),transfer).detach();
     InvalidateRect(hwnd,nullptr,FALSE);
 }
@@ -498,8 +517,10 @@ void Window::finishJob() {
                 std::erase_if(inverse.tags,[&](const auto& pair){return tags.contains(pair.first);});
             }
             if (job.action==Restore && !job.savedTags.empty() && size_t(completed)==job.sources.size()) {
-                for (const auto& [path,mask]:job.savedTags) tags[path]|=mask;
-                saveSettings(L"tags");
+                saveSettings(L"tags",{},[&] {
+                    for (const auto& [path,mask]:job.savedTags) tags[path]|=mask;
+                    return true;
+                });
             }
             if (inverse.changes.size()!=size_t(completed) || (job.playback && size_t(completed)!=job.sources.size()))
                 inverse.changes.clear();
@@ -538,6 +559,7 @@ void Window::finishJob() {
     }
     KillTimer(hwnd,68);
     transfer.reset();
+    transferProgress();
     jobs.pop_front();
     if (jobs.empty()) folderSizes.transfer(false);
     if (!jobs.empty()) runNext();

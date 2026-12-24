@@ -3,7 +3,7 @@
 #include <unordered_map>
 
 namespace {
-constexpr Text titles[]{Text::App,Text::Compare,Text::Space,Text::Computer,Text::Tags};
+constexpr Text titles[]{Text::App,Text::Compare,Text::Space,Text::Computer,Text::Tags,Text::Bin};
 constexpr Text differences[]{Text::Equal,Text::LeftOnly,Text::RightOnly,Text::ContentDiff,Text::TypeDiff,Text::Unreadable};
 constexpr Text columns[][4]{
     {},
@@ -55,7 +55,7 @@ void Window::hint(Command action) {
     case Recycle: tip=tr(Text::RecycleTip); break;
     case Settings: tip=wstring(tr(Text::Settings))+L"  Ctrl+,"; break;
     case More: tip=tr(Text::More); break;
-    case NewFolder: tip=tr(Text::NewFolderTip); break;
+    case NewMenu: tip=tr(Text::New); break;
     case Preview: tip=tr(Text::Preview); break;
     case Dual: tip=tr(Text::Split); break;
     case Tasks: tip=tr(Text::FileTasks); break;
@@ -75,6 +75,7 @@ void Window::showTool(Tool next) {
         right=dual?panes[1].current().path:chooseFolder(hwnd,tr(Text::RightPrompt));
         if (right.empty()) return;
     }
+    if (tool==Tool::Shell) closeShell();
     if (tool==Tool::Browse) {
         for (int i=0;i<=int(dual);++i) {
             panes[i].remember();
@@ -91,7 +92,6 @@ void Window::showTool(Tool next) {
     hint(ShowTool);
     if (tool==Tool::Space) {
         ListView_SetItemCount(results,0);
-        spaceHistory.clear();
         spaceFiles.clear();
         spaceGroup=-1;
         threshold=0;
@@ -99,13 +99,12 @@ void Window::showTool(Tool next) {
     tool=next;
     reportFilter=0;
     filterFrom=0;
-    if (tool==Tool::Browse || tool==Tool::Computer) {
+    if (tool==Tool::Browse || tool==Tool::Computer || tool==Tool::Shell) {
         KillTimer(hwnd,30);
-        scanning=false;
-        if (report) report->cancelled=true;
         ListView_SetItemCount(results,0);
         rowIndex.clear();
-        report.reset();
+        releaseReport();
+        if (tool==Tool::Shell) return layout();
         if (tool==Tool::Computer) {
             computerScroll=0;
             refreshDrives();
@@ -127,21 +126,45 @@ void Window::showTool(Tool next) {
     SetFocus(results);
 }
 
+void Window::releaseReport(bool keepHistory) {
+    if (!report) return;
+    if (report->tool==Tool::Space) {
+        std::erase(spaceWindows,this);
+        if (spaceWindows.empty() && !keepHistory) spaceHistory.clear();
+    }
+    if (scanning && std::ranges::none_of(spaceWindows,[&](Window* peer){return peer->report==report;}))
+        report->cancelled=true;
+    scanning=false;
+    report.reset();
+}
+
 void Window::beginReport(Path root,Path right) {
-    if (report && scanning) report->cancelled=true;
     KillTimer(hwnd,30);
     ListView_SetItemCount(results,0);
+    releaseReport(tool==Tool::Space);
     rowIndex.clear();
     spaceFiles.clear();
     cachedSpace=false;
     countedFolders=totalFolders=0;
     if (tool==Tool::Space) {
+        spaceWindows.push_back(this);
+        for (const auto peer:spaceWindows) {
+            if (!peer->scanning || peer->report->hidden!=hidden || _wcsicmp(peer->report->root.c_str(),root.c_str())) continue;
+            report=peer->report;
+            scanning=true;
+            scanStarted=peer->scanStarted;
+            countedFolders=peer->countedFolders;
+            totalFolders=peer->totalFolders;
+            displaySpace(true);
+            SetTimer(hwnd,30,100,nullptr);
+            return;
+        }
         const auto now=GetTickCount64();
         std::erase_if(spaceHistory,[&](const auto& previous) {
-            return previous->hidden!=hidden || now-previous->measured>300000;
+            return now-previous->measured>300000;
         });
         for (const auto& previous:spaceHistory) {
-            if (previous->root!=root) continue;
+            if (previous->hidden!=hidden || _wcsicmp(previous->root.c_str(),root.c_str())) continue;
             report=previous;
             scanning=false;
             cachedSpace=true;
@@ -182,8 +205,15 @@ void Window::displayRows() {
 }
 
 void Window::layoutTool() {
-    const auto title=wstring(tr(titles[int(tool)]))+L"  —  PaneScout";
+    const auto name=tool==Tool::Shell && !archivePath.empty()?archivePath.filename().native():wstring(tr(titles[int(tool)]));
+    const auto title=name+L"  —  PaneScout";
     if (controlText(hwnd)!=title) SetWindowTextW(hwnd,title.c_str());
+    if (tool==Tool::Shell) {
+        ShowWindow(results,SW_HIDE);
+        RECT area{content.left+px(8),px(110),content.right-px(8),content.bottom};
+        browser->SetRect(nullptr,area);
+        return;
+    }
     if (tool==Tool::Computer) {
         ShowWindow(results,SW_HIDE);
         return;
@@ -225,6 +255,24 @@ void Window::drawTool(HDC dc) {
     const int left=content.left+px(16), right=content.right-px(16);
     const int width=right-left;
     glass(dc,{left,px(10),left+px(116),px(48)},Material::Glass);
+    if (tool==Tool::Shell) {
+        button(dc,{left,px(10),left+px(116),px(48)},ShellBack,active,0,L"\uE72B",tr(Text::BackToFiles));
+        label(dc,{left+px(130),0,right-px(124),px(58)},archivePath.empty()?tr(Text::Bin):archivePath.filename().native(),titleFont,ink);
+        int x=left;
+        const auto item=[&](Command cmd,Text text,LPCWSTR icon,int size) {
+            button(dc,{x,px(62),x+px(size),px(102)},cmd,active,0,icon,tr(text));
+            x+=px(size+4);
+        };
+        item(ShellRefresh,Text::Refresh,L"\uE72C",94);
+        if (!archivePath.empty()) {
+            item(ZipCopy,Text::ExtractSelected,L"\uE8B7",192);
+            return;
+        }
+        item(BinRestore,Text::RestoreItems,L"\uE777",94);
+        item(BinDelete,Text::DeleteForever,L"\uE74D",156);
+        item(BinEmpty,Text::EmptyBin,L"\uE894",156);
+        return;
+    }
     button(dc,{left,px(10),left+px(116),px(48)},ShowTool,active,0,L"\uE72B",tr(Text::BackToFiles));
     const int edge=content.right-px(142);
     const bool tagged=tool==Tool::Tags;
@@ -375,23 +423,25 @@ void Window::updateTagPaths(const Changes& changes,bool reverse) {
         const auto& from=reverse?change.after:change.before;
         moved.emplace(lower(from.native()),reverse?change.before:change.after);
     }
-    TagMap updated;
-    bool changed=false;
-    for (const auto& [path,mask]:tags) {
-        auto next=path;
-        for (auto parent=path;parent.has_relative_path();parent=parent.parent_path()) {
-            const auto found=moved.find(lower(parent.native()));
-            if (found==moved.end()) continue;
-            changed=true;
-            next=found->second;
-            if (!next.empty() && parent!=path) next/=path.lexically_relative(parent);
-            break;
+    saveSettings(L"tags",{},[&] {
+        TagMap updated;
+        bool changed=false;
+        for (const auto& [path,mask]:tags) {
+            auto next=path;
+            for (auto parent=path;parent.has_relative_path();parent=parent.parent_path()) {
+                const auto found=moved.find(lower(parent.native()));
+                if (found==moved.end()) continue;
+                changed=true;
+                next=found->second;
+                if (!next.empty() && parent!=path) next/=path.lexically_relative(parent);
+                break;
+            }
+            if (!next.empty()) updated[std::move(next)]|=mask;
         }
-        if (!next.empty()) updated[std::move(next)]|=mask;
-    }
-    if (!changed) return;
-    tags=std::move(updated);
-    saveSettings(L"tags");
+        if (!changed) return false;
+        tags=std::move(updated);
+        return true;
+    });
     if (tool==Tool::Tags) beginReport(tab().path);
 }
 
@@ -420,6 +470,7 @@ void Window::toolCommand(Command action,int index) {
     if (action==CancelScan) {
         if (!scanning) return;
         if (tool==Tool::Space && report->ready) return updateSpace();
+        if (tool==Tool::Space) separateSpaceResult();
         report->cancelled=true;
         if (tool==Tool::Space) updateSpace();
         return;

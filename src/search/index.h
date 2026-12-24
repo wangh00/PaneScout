@@ -7,21 +7,33 @@ struct SearchRequest {
     std::shared_ptr<Scan> scan;
     wstring text;
     int column;
-    bool descending, hidden;
+    bool descending;
+    unsigned hidden;
 };
 
-struct FastSearch {
-    HWND window;
-    int side;
+struct Pane;
+
+struct FastSearch : std::enable_shared_from_this<FastSearch> {
+    struct Client {
+        const Pane* pane;
+        HWND window;
+        int side;
+        SearchRequest request;
+        bool pending;
+    };
     Path cache;
     vector<Path> roots;
     HANDLE wake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     std::atomic_bool stopping = false;
     std::mutex lock;
-    SearchRequest request;
+    vector<Client> clients;
+    bool rebuildRequested=false;
 
     ~FastSearch() { CloseHandle(wake); }
-    void submit(SearchRequest next);
+    static std::shared_ptr<FastSearch> acquire(const Path& cache,vector<Path> roots);
+    bool matches(const vector<Path>& paths) const;
+    void submit(const Pane* pane,HWND window,int side,SearchRequest next,bool rebuild);
+    void detach(const Pane* pane);
     void run(bool rebuild);
 };
 
@@ -37,7 +49,7 @@ struct IndexedName {
 struct FolderIndex {
     Path path;
     Bytes id = 0;
-    bool hidden = false;
+    unsigned hidden = 0;
     uint32_t nameMask = 0;
     vector<IndexedName> items;
     vector<wchar_t> names;

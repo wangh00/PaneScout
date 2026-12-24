@@ -2,7 +2,7 @@
 #include "filesystem/directory.h"
 #include <functional>
 
-enum class Tool { Browse, Compare, Space, Computer, Tags };
+enum class Tool { Browse, Compare, Space, Computer, Tags, Shell };
 enum class Difference { Equal, Left, Right, Content, Type, Unreadable };
 
 enum class SizeState { Pending, Counting, Complete, Partial };
@@ -82,7 +82,7 @@ struct SpaceBatch {
 struct Analysis {
     Tool tool;
     Path root, right;
-    bool hidden=false;
+    unsigned hidden=0;
     std::atomic_bool cancelled=false, ready=false;
     std::atomic_size_t scanned=0, checked=0;
     vector<ToolRow> rows;

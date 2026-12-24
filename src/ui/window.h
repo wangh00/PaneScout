@@ -3,6 +3,7 @@
 #include "operations/folder_sizes.h"
 #include <unordered_set>
 #include <map>
+#include <wrl/client.h>
 
 constexpr Text tagNames[]{Text::TagRed,Text::TagOrange,Text::TagYellow,Text::TagGreen,
                           Text::TagBlue,Text::TagPurple,Text::TagGray,Text::AllTags};
@@ -24,19 +25,32 @@ enum Command {
     TreeToggle, TreeOpen, DriveOpen, RefreshDrives, OpenWith, ChooseApp, ShellMenu, ShellAction, FolderAction, ArchiveAction,
     CompressZip, Extract, ExtractTo, Settings, MeasureFolder, ShowTool, PickRoot, PickRight, ScanAgain, CancelScan, FilterReport,
     LocateItem, CopyTagged, MoveTagged, RenameTagged,
-    SpaceUp, SpaceDrill, SpaceThreshold, SpacePreview, SpaceSkipped, LocateRight, ShowTag, EditTags, RemoveTag, OpenTagged, ToggleTags
+    SpaceUp, SpaceDrill, SpaceThreshold, SpacePreview, SpaceSkipped, LocateRight, ShowTag, EditTags, RemoveTag, OpenTagged, ToggleTags,
+    RecyclePage, ShellBack, BinRestore, BinDelete, BinEmpty, ZipCopy, ShellRefresh,
+    DriveMenu, DriveEject, DriveDisconnect, DriveShell, DriveRename, DriveSpace, DriveSearch,
+    NewMenu, Templates, CheckItems, SelectNone, InvertSelection, DropMenu, InfoPane,
+    GroupNone, GroupName, GroupType, GroupSize, ShowCreated, ShowAttr, ShowPixels, ShowDuration,
+    ShowProtected, MapDrive, TerminalCmd, TerminalPS, TerminalWT, FullScreen, ColumnFilter
 };
 
 struct FolderView {
     int sort=0;
     bool descending=false;
     int grid=0;
-    bool groupDates=false;
+    int group=0;
+    std::array<int,9> widths{};
+    std::array<int,9> positions{0,1,2,3,4,5,6,7,8};
     int columns=7;
 };
 
 struct Location : FolderView {
     Path path;
+    std::unordered_set<wstring> collapsed;
+    struct Filter {
+        int option;
+        wstring value;
+    };
+    std::map<int,Filter> filters;
     wstring filter;
     bool recursive = false, fast = false;
     wstring expression;
@@ -65,7 +79,13 @@ struct Pane {
     vector<std::pair<RECT,Path>> crumbs;
     int hotCrumb=-1;
     vector<RECT> arrows;
-    std::array<Entry,8> headings{};
+    std::deque<Entry> headings;
+    Path renameNew;
+    Bytes selectionBytes=0;
+    int counted=0, lastCounted=-1;
+    bool incomplete=false;
+    void countSelection(bool restart);
+    bool matches(const Entry& entry,Bytes now) const;
     vector<int> groupRows;
     HIMAGELIST gridImages{};
     int gridSide=0;
@@ -85,6 +105,7 @@ struct Pane {
     ULONGLONG nextExpiry=0;
     std::shared_ptr<FastSearch> engine;
     vector<const Entry*> order, visible;
+    MediaValues media;
     bool loading = false, rebuilding = false, failed = false, entering = true;
     bool returning = false;
     wstring summary;
@@ -93,7 +114,7 @@ struct Pane {
     bool limited=false, stopped=false;
     RECT area{}, addressBox{}, filterBox{};
     int width = 0;
-    std::array<int, 5> columns{};
+    std::array<int,9> columns{};
     vector<Path> selected() const;
     void remember();
     void stopIndex();
@@ -116,12 +137,15 @@ struct PlaceItem {
     Path path;
 };
 
+constexpr UINT SettingsChanged=WM_APP+26;
+void notifySettings(HWND source);
 constexpr UINT DriveReady = WM_APP + 6;
 constexpr UINT BranchReady = WM_APP + 7;
 constexpr UINT AnimationFrame = WM_APP + 10;
 constexpr UINT IconsReady = WM_APP + 12;
 constexpr UINT AssociationsChanged = WM_APP + 13;
 
+constexpr UINT MetadataReady=WM_APP+18, TemplatesReady=WM_APP+19;
 constexpr UINT PrepareRename=WM_APP+14, RenameDone=WM_APP+15, CrumbsReady=WM_APP+16, GridReady=WM_APP+17;
 struct CrumbResult {
     unsigned generation;
@@ -179,6 +203,8 @@ struct PreviewQueue;
 struct Playback;
 struct FileIcons;
 struct GridCache;
+struct PropertyQueue;
+wstring fileDetails(const Entry& item,unsigned tags);
 
 struct Change {
     Path before, after;
@@ -254,14 +280,51 @@ struct Window {
     HIMAGELIST images{};
     std::shared_ptr<FileIcons> fileIcons;
     std::shared_ptr<GridCache> thumbnails;
+    std::shared_ptr<PropertyQueue> properties;
+    wstring metadataCell(Pane& p,const Entry& item,int column);
     UINT_PTR gridUpdate=0;
     void arrangeView(Pane& p);
     LRESULT drawGrid(Pane& p,NMLVCUSTOMDRAW& draw);
     void changeView(Command action);
+    void filterMenu(int side,int column,POINT point);
+    void setFilter(int option);
+    int filterColumn=0;
+    vector<wstring> choices;
+    WINDOWPLACEMENT placement{sizeof(WINDOWPLACEMENT)};
+    bool fullscreen=false;
+    void terminal(Command action);
+    Microsoft::WRL::ComPtr<ITaskbarList3> taskbar;
+    void transferProgress();
     ULONG associationWatch{};
     int dpi = 96, active = 0, split = 50, previewWidth = 300;
+    Microsoft::WRL::ComPtr<IExplorerBrowser> browser;
+    Path archivePath, driveTarget;
+    Tool shellReturn=Tool::Browse;
+    void openShell(const Path& zip={});
+    void closeShell();
+    void shellCommand(Command action);
+    void driveMenu(const Path& root,POINT screen);
+    void driveCommand(Command action);
+    void openLocation(Path path);
+    void addressInput(wstring text);
+    struct Template { wstring extension; Path source; vector<BYTE> bytes; wstring name; };
+    struct TemplateList {
+        unsigned generation;
+        POINT origin;
+        vector<Template> items;
+    };
+    vector<Template> templates;
+    void templateMenu(POINT point);
+    void showTemplates(TemplateList& list);
+    void createItem(Command action,int index);
+    inline static int theme=0;
+    bool checkItems=false, infoPane=false;
+    void drawCheck(HDC dc,RECT icon,bool selected);
+    Path dropPath;
+    vector<Path> dropSources;
     int hover = -1, drag = 0, scroll = 0, maxScroll = 0;
-    bool dual = false, preview = false, tasks = false, hidden = false;
+    bool dual = false, preview = false, tasks = false;
+    unsigned hidden=0;
     bool extensions = true, compact = false, syncing = false, editing = false;
     SizeMode sizeMode=SizeMode::Smart;
     bool sizeHdd=false, sizeNetwork=false;
@@ -276,7 +339,7 @@ struct Window {
     vector<Path> pins, crumbChoices;
     std::map<Path,FolderView,PathOrder> views;
     std::map<Path,FolderView,PathOrder> pendingViews;
-    void saveView();
+    void saveView(Pane* changed=nullptr);
     void flushViews();
     void openTab(Path path);
     void crumbMenu(int side,int index);
@@ -288,7 +351,7 @@ struct Window {
     bool moving=false;
     Change inlineName;
     void beginRename(int side,int row);
-    void finishRename(int side,LPCWSTR name);
+    void finishRename(int side,LPCWSTR name,int next=-1);
     void multiProperties(const vector<Path>& paths);
     vector<Workspace> spaces;
     vector<Hit> hits;
@@ -331,7 +394,10 @@ struct Window {
     vector<size_t> rowIndex;
     int reportFilter=0, reportY=0;
     bool scanning=false;
-    std::deque<std::shared_ptr<Analysis>> spaceHistory;
+    inline static std::deque<std::shared_ptr<Analysis>> spaceHistory;
+    inline static vector<Window*> spaceWindows;
+    void releaseReport(bool keepHistory=false);
+    void separateSpaceResult();
     RankedFiles spaceFiles;
     int spaceGroup=-1, threshold=0;
     bool cachedSpace=false;
@@ -412,7 +478,7 @@ struct Window {
                 const wstring& name, bool selected=false, bool enabled=true);
     void focus(int side);
     void start(int side, bool rebuildIndex = false);
-    void queryIndex(int side);
+    void queryIndex(int side,bool rebuild=false);
     void scheduleSizes(int side);
     void measureSizes(int side,bool manual);
     wstring sizeText(Pane& pane,const Entry& entry);
@@ -469,10 +535,10 @@ struct Window {
     void queue(Job job);
     void runNext();
     void finishJob();
-    void loadSettings(bool listsOnly=false);
+    void loadSettings(bool refreshSettings=false);
     void settings();
     void updateLanguage();
-    void saveSettings(std::wstring_view key,const wstring& name={});
+    void saveSettings(std::wstring_view key,const wstring& name={},const std::function<bool()>& editTags={});
     void workspace(Command action, int index);
     ~Window();
 };

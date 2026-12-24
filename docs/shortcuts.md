@@ -23,12 +23,17 @@ Use these shortcuts with the file list focused. Text fields keep their own editi
 | Ctrl+Shift+F | Search by conditions | 条件搜索 |
 | Ctrl+K / Ctrl+Shift+K | Indexed search in this folder / local fixed drives | 极速搜索当前目录 / 全部本地固定磁盘 |
 | F5 | Refresh or rebuild the active search index | 刷新或重建当前搜索索引 |
+| Ctrl+I | Invert selection | 反向选择 |
+| Alt+Shift+P | Toggle the details pane | 切换详细信息窗格 |
+| F11 | Toggle full screen | 进入或退出全屏 |
 | Ctrl+Wheel / Ctrl+滚轮 | Switch between details and three icon sizes | 切换详细信息和三档图标视图 |
 | Ctrl+Shift+1–6 | Large (1–2), medium (3), small (4), details (5–6) | 大图标（1–2）、中等图标（3）、小图标（4）、详细信息（5–6） |
 | Space / Alt+P | Toggle the preview pane | 开关预览 |
-| Ctrl+Shift+C / Ctrl+Shift+M | Copy / move to the other pane | 复制 / 移动到对侧 |
+| Ctrl+Shift+C | Copy full paths in a single pane or copy items across in dual-pane mode | 单栏复制完整路径，双栏复制文件到对侧 |
+| Ctrl+Shift+M | Move to the other pane | 双栏移动到对侧 |
 | Ctrl+Shift+N | Create a folder | 新建文件夹 |
 | F2 | Rename in place. Enter confirms and Esc cancels. Multiple items use batch rename | 单项原地改名，Enter 确认，Esc 取消。多选时批量改名 |
+| Tab / Shift+Tab | During rename, confirm and edit the next or previous item | 原地改名时确认并编辑下一项或上一项 |
 | Enter | Open selected files and open each selected folder in a tab | 打开选中的文件，多选的文件夹分别在标签页中打开 |
 | Ctrl+X / Ctrl+C / Ctrl+V | Cut / copy / paste | 剪切 / 复制 / 粘贴 |
 | Ctrl+Z / Ctrl+Y | Undo / redo supported operations | 撤销 / 重做可恢复的操作 |

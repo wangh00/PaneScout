@@ -199,11 +199,15 @@ struct Expression {
         for (const auto& term:terms) {
             const auto& word=term.word;
             bool found=false;
-            for (size_t i=0;i+word.size()<=name.size();++i) {
+            const auto firstLetter=word.front(),lastLetter=word.back();
+            const bool firstInitial=term.initials && firstLetter>=L'a' && firstLetter<=L'z';
+            const bool lastInitial=term.initials && lastLetter>=L'a' && lastLetter<=L'z';
+            for (size_t end=word.size();end<=name.size();++end) {
+                const auto last=name[end-1];
+                if (table.folded[last]!=lastLetter && !(lastInitial && table.initials[last]==lastLetter)) continue;
+                const size_t i=end-word.size();
                 const auto ch=name[i];
-                if (table.folded[ch]!=word.front() && !(term.initials && table.initials[ch]==word.front())) continue;
-                const auto last=name[i+word.size()-1];
-                if (table.folded[last]!=word.back() && !(term.initials && table.initials[last]==word.back())) continue;
+                if (table.folded[ch]!=firstLetter && !(firstInitial && table.initials[ch]==firstLetter)) continue;
                 size_t j=1;
                 for (;j+1<word.size();++j) {
                     const auto next=name[i+j];
@@ -244,37 +248,52 @@ Batch findNames(const vector<Catalog>& indexes,const SearchRequest& request,cons
             result.hint=query.error;
             return result;
         }
-        size_t count=0;
+        const bool readCreated=request.column==5 || request.scan->createdFilter;
+        const bool checkDate=query.since.dwHighDateTime || query.since.dwLowDateTime;
+        const auto excluded=~request.hidden;
+        const auto mask=query.mask;
         for (const auto& index:indexes) {
             if (!query.drive.empty() && lower(index.root.root_name().wstring())!=query.drive) continue;
             for (const auto& folder:index.folders) {
-                if ((folder.nameMask&query.mask)!=query.mask || (!request.hidden && folder.hidden)) continue;
+                if ((folder.nameMask&mask)!=mask || (folder.hidden&excluded)) continue;
                 std::shared_ptr<const Path> parent;
-                for (const auto& item:folder.items) {
-                    if ((count++&1023)==0 && (stopping || WaitForSingleObject(request.scan->cancelled,0)==WAIT_OBJECT_0)) return {};
-                    if ((item.mask&query.mask)!=query.mask) continue;
-                    if (!request.hidden && (item.attributes&FILE_ATTRIBUTE_HIDDEN)) continue;
-                    const bool directory=(item.attributes&FILE_ATTRIBUTE_DIRECTORY)!=0;
-                    if ((query.files && directory) || (query.folders && !directory)) continue;
-                    const auto name=folder.name(item);
-                    if (!query.matches(name,table)) continue;
-                    auto size=item.size;
-                    auto modified=item.modified;
-                    auto attributes=item.attributes;
-                    if (size==ULLONG_MAX) {
-                        WIN32_FILE_ATTRIBUTE_DATA data;
-                        if (!GetFileAttributesExW((folder.path/name).c_str(),GetFileExInfoStandard,&data)) continue;
-                        size=(Bytes(data.nFileSizeHigh)<<32)|data.nFileSizeLow;
-                        modified=data.ftLastWriteTime;
-                        attributes=data.dwFileAttributes;
+                constexpr size_t chunk=1024;
+                for (size_t start=0;start<folder.items.size();start+=chunk) {
+                    if (stopping || request.scan->stopSearch) return {};
+                    const auto end=folder.items.data()+std::min(start+chunk,folder.items.size());
+                    auto next=folder.items.data()+start;
+                    while (next!=end) {
+                        while (end-next>=4 && (next[0].mask&mask)!=mask && (next[1].mask&mask)!=mask &&
+                               (next[2].mask&mask)!=mask && (next[3].mask&mask)!=mask) next+=4;
+                        while (next!=end && (next->mask&mask)!=mask) ++next;
+                        if (next==end) break;
+                        const auto& item=*next++;
+                        if (visibilityOf(item.attributes)&excluded) continue;
+                        const bool directory=(item.attributes&FILE_ATTRIBUTE_DIRECTORY)!=0;
+                        if ((query.files && directory) || (query.folders && !directory)) continue;
+                        const auto name=folder.name(item);
+                        if (!query.matches(name,table)) continue;
+                        auto size=item.size;
+                        auto modified=item.modified;
+                        auto attributes=item.attributes;
+                        FILETIME created{};
+                        if (size==ULLONG_MAX || readCreated) {
+                            WIN32_FILE_ATTRIBUTE_DATA data;
+                            if (!GetFileAttributesExW((folder.path/name).c_str(),GetFileExInfoStandard,&data)) continue;
+                            created=data.ftCreationTime;
+                            size=(Bytes(data.nFileSizeHigh)<<32)|data.nFileSizeLow;
+                            modified=data.ftLastWriteTime;
+                            attributes=data.dwFileAttributes;
+                        }
+                        if (size<query.minimum || size>query.maximum || (checkDate && CompareFileTime(&modified,&query.since)<0)) continue;
+                        if (result.items.size()==10000) {
+                            result.limited=true;
+                            break;
+                        }
+                        if (!parent) parent=std::make_shared<const Path>(folder.path);
+                        result.items.push_back({wstring(name),parent,modified,size,attributes,created});
                     }
-                    if (size<query.minimum || size>query.maximum || CompareFileTime(&modified,&query.since)<0) continue;
-                    if (result.items.size()==10000) {
-                        result.limited=true;
-                        break;
-                    }
-                    if (!parent) parent=std::make_shared<const Path>(folder.path);
-                    result.items.push_back({wstring(name),parent,modified,size,attributes});
+                    if (result.limited) break;
                 }
                 if (result.limited) break;
             }
@@ -287,7 +306,7 @@ Batch findNames(const vector<Catalog>& indexes,const SearchRequest& request,cons
     }
     result.order.reserve(result.items.size());
     for (const auto& item:result.items) result.order.push_back(&item);
-    if (!sortRows(result.order,request.column,request.descending,request.scan->cancelled)) return {};
+    if (!sortBatch(result,*request.scan,request.column,request.descending)) return {};
     const std::chrono::duration<double,std::milli> elapsed=std::chrono::steady_clock::now()-started;
     wchar_t timing[48];
     swprintf_s(timing,L"%.2f ms",elapsed.count());

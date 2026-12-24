@@ -1,5 +1,31 @@
 # Changelog
 
+## v0.9.4
+
+**[Download / 下载 PaneScout.exe · Windows x64](https://github.com/wangh00/PaneScout/releases/download/v0.9.4/PaneScout.exe)** · [Website / 官网](https://panescout.whyyzs.de/)
+
+### English
+
+- **Open another window with Ctrl+N.** Running the same EXE again also opens a window in the existing process. Each window keeps its own tabs, history and search terms. Use `PaneScout.exe --new-process` for a separate process.
+- **Avoid repeat scans.** Windows in the same process share an index and file change notifications for the same search scope. Folder sizes reuse recent measurements. Start disk usage analysis twice on the same folder and both windows follow one scan. Stopping one view leaves the other running.
+- **Keep changes across windows.** Tags, pinned folders and settings sync across windows. Concurrent tag edits merge, and only one process writes shared caches and checks for updates. Close other windows before installing an update.
+- **Narrow down a long list.** Combine column filters and group by name, modification date, type or size. Show creation dates, attributes, dimensions and duration. Press Alt+Shift+P for details or F11 for full screen.
+- **Work with Windows folders and drives.** Browse the Recycle Bin and ZIP files inside PaneScout, extract selected entries, pin drives and manage network connections. Create files from Windows templates or open a terminal in the current folder.
+- **Select and rename faster.** Enable item checkboxes, invert a selection with Ctrl+I, or press Tab and Shift+Tab while renaming to edit adjacent items. In a regular folder, Ctrl+D sends the selection to the Recycle Bin without an extra PaneScout prompt. Shift+Delete still asks before permanent deletion.
+
+**Upgrading** — From v0.9.0 or later, open Settings → Software update. On earlier versions, close PaneScout and replace the EXE in its original folder. Keep any existing `Data` folder for the first launch.
+
+### 中文说明
+
+- **默认单进程、多窗口**。再次运行同一个 EXE 或按 Ctrl+N 即可新建窗口。各窗口独立保留标签页、浏览历史和搜索词。需要独立进程时运行 `PaneScout.exe --new-process`。
+- **减少重复扫描**。同一进程内，相同范围的极速搜索共用索引和文件变化监听，文件夹大小复用近期统计结果。两个窗口同时分析同一目录时共用一次扫描，在其中一个窗口停止，另一个仍可继续。
+- **同步多窗口改动**。标签、固定目录和设置随窗口同步，同时给文件添加的不同颜色会合并保存。多个进程同时运行时，由一个进程写入共享缓存并检查更新。安装更新前请先关闭其他窗口。
+- **组合筛选和分组**。点击列头下拉箭头叠加筛选条件，按名称、修改日期、类型或大小分组。可显示创建日期、属性、尺寸和时长。按 Alt+Shift+P 查看详细信息，F11 切换全屏。
+- **在程序内浏览回收站和 ZIP**。可从 ZIP 中只解压选中项，固定磁盘、映射或断开网络驱动器，还可以从 Windows 模板新建文件，或在当前目录打开终端。
+- **加快多选和连续改名**。支持项目复选框和 Ctrl+I 反向选择。原地改名时按 Tab 或 Shift+Tab 确认并编辑相邻项。在普通文件夹按 Ctrl+D 移入回收站时，PaneScout 不再额外询问。Shift+Delete 永久删除仍需确认。
+
+**升级方式** — v0.9.0 及以上版本可打开「设置 → 软件更新」。更早版本请关闭程序，在原目录替换 EXE，首次启动时保留已有的 `Data` 文件夹。
+
 ## v0.9.3
 
 **[Download / 下载 PaneScout.exe · Windows x64](https://github.com/wangh00/PaneScout/releases/download/v0.9.3/PaneScout.exe)** · [Website / 官网](https://panescout.whyyzs.de/)

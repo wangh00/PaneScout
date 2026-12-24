@@ -30,7 +30,7 @@ struct SizeScan {
 
 namespace {
 constexpr size_t maxEntries=4096, maxCacheBytes=2*1024*1024;
-constexpr DWORD version=0x33535a46;
+constexpr DWORD version=0x34535a46;
 constexpr Bytes incomplete=ULLONG_MAX;
 constexpr DWORD offline=FILE_ATTRIBUTE_OFFLINE|FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS|FILE_ATTRIBUTE_RECALL_ON_OPEN;
 
@@ -66,7 +66,7 @@ bool SizeScan::read(DirectorySize& item,vector<Bytes>* children) {
             next=entry.NextEntryOffset;
             offset+=next;
             const auto flags=entry.FileAttributes;
-            if (!job.hidden && (flags&FILE_ATTRIBUTE_HIDDEN)) continue;
+            if (visibilityOf(flags)&~job.hidden) continue;
             if (flags&FILE_ATTRIBUTE_DIRECTORY) {
                 const std::wstring_view name(entry.FileName,entry.FileNameLength/sizeof(wchar_t));
                 if (name==L"." || name==L"..") continue;
@@ -114,7 +114,7 @@ struct Candidate {
     vector<Refresh> updates;
     bool rebuild=false;
 
-    void note(Bytes parent,Bytes fileId,DWORD attributes,DWORD reason,bool hidden) {
+    void note(Bytes parent,Bytes fileId,DWORD attributes,DWORD reason,unsigned hidden) {
         const auto& entries=total.folders->entries;
         const auto p=findDirectory(entries,parent);
         if (!(attributes&FILE_ATTRIBUTE_DIRECTORY)) {
@@ -129,7 +129,7 @@ struct Candidate {
             return;
         }
         constexpr DWORD moved=USN_REASON_RENAME_OLD_NAME|USN_REASON_RENAME_NEW_NAME|USN_REASON_REPARSE_POINT_CHANGE;
-        if ((reason&moved) || (!hidden && (attributes&FILE_ATTRIBUTE_HIDDEN)) || (attributes&offline))
+        if ((reason&moved) || (visibilityOf(attributes)&~hidden) || (attributes&offline))
             rebuild=true;
     }
 
@@ -234,7 +234,7 @@ void FolderSizes::transfer(bool started) {
     wake.notify_one();
 }
 
-FolderTotal FolderSizes::get(const Path& path,bool hidden) {
+FolderTotal FolderSizes::get(const Path& path,unsigned hidden) {
     std::lock_guard guard(lock);
     const auto it=totals.find(path);
     if (it==totals.end() || it->second.hidden!=hidden) return {};
@@ -318,7 +318,7 @@ void FolderSizes::load() {
     if (diskBytes>maxCacheBytes+maxEntries*64) return;
     input.seekg(0);
     DWORD magic;
-    if (!input.read(reinterpret_cast<char*>(&magic),sizeof(magic)) || magic!=version) return;
+    if (!input.read(reinterpret_cast<char*>(&magic),sizeof(magic)) || (magic!=version && magic!=0x33535a46)) return;
     for (size_t i=0;i<maxEntries;++i) {
         DWORD length;
         FolderTotal total;
@@ -341,7 +341,7 @@ void FolderSizes::load() {
         if (!std::is_sorted(entries.begin(),entries.end(),[](const auto& a,const auto& b){return a.id<b.id;})) break;
         total.partial=std::any_of(entries.begin(),entries.end(),[](const auto& item){return item.direct==incomplete;});
         total.measured=1;
-        total.hidden=hidden!=0;
+        total.hidden=magic!=version && hidden?HiddenFiles|ProtectedFiles:hidden;
         total.folders=std::move(folders);
         std::lock_guard guard(lock);
         if (dirty) return;
@@ -363,7 +363,7 @@ void FolderSizes::save(const Totals& snapshot) {
     for (const auto& [path,total]:snapshot) {
         if (!total.folders) continue;
         const DWORD length=DWORD(path.native().size());
-        const BYTE hidden=total.hidden;
+        const BYTE hidden=BYTE(total.hidden);
         output.write(reinterpret_cast<const char*>(&length),sizeof(length));
         output.write(reinterpret_cast<const char*>(path.c_str()),length*sizeof(wchar_t));
         output.write(reinterpret_cast<const char*>(&total.bytes),sizeof(total.bytes));
@@ -438,6 +438,7 @@ void FolderSizes::run() {
     std::unique_lock guard(lock);
     while (true) {
         wake.wait(guard,[&]{return stopping || dirty || (!requests.empty() && !transfers);});
+        if (!cacheWriter) dirty=false;
         if (dirty && (requests.empty() || stopping || transfers)) {
             if (!stopping) wake.wait_for(guard,std::chrono::milliseconds(500),
                 [&]{return stopping || (!requests.empty() && !transfers);});
@@ -488,7 +489,8 @@ void FolderSizes::run() {
             if (job.cancelled) break;
             const auto& path=job.rows[i].path;
             const auto previous=get(path,job.hidden);
-            if (!request.manual && previous.measured>1 && GetTickCount64()-previous.measured<60000) continue;
+            if (previous.measured>1 && (previous.measured>request.queued ||
+                (!request.manual && GetTickCount64()-previous.measured<60000))) continue;
             job.checked=i+1;
             FolderTotal total;
             bool measured=false;

@@ -17,7 +17,8 @@ struct FolderIds {
 struct FolderTotal {
     Bytes bytes=0;
     ULONGLONG measured=0;
-    bool hidden=false, partial=false;
+    unsigned hidden=0;
+    bool partial=false;
     Bytes journal=0;
     LONGLONG cursor=0;
     std::shared_ptr<const FolderIds> folders;
@@ -37,6 +38,7 @@ struct SizeRequest {
     bool allowHdd, allowNetwork, manual;
     int hovered;
     bool verifyOnly=false;
+    ULONGLONG queued=GetTickCount64();
 };
 
 class FolderSizes {
@@ -61,7 +63,7 @@ class FolderSizes {
 public:
     void open(const Path& data);
     void submit(SizeRequest request);
-    FolderTotal get(const Path& path,bool hidden);
+    FolderTotal get(const Path& path,unsigned hidden);
     void remember(const Path& path,FolderTotal total);
     void invalidate(const Path& path);
     std::atomic<Bytes> diskBytes=0;

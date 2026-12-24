@@ -19,7 +19,151 @@ void showError(HWND owner, const wstring& message) {
 
 static constexpr wchar_t windowClass[] = L"PaneScout.Window";
 static int windows = 0;
-bool lastWindow() { return windows==1; }
+static HWND broker;
+static wstring brokerClass;
+static HANDLE writerMutex;
+static std::deque<Path> launches;
+static constexpr UINT openWindow=WM_APP+27;
+static bool started=false;
+
+bool lastWindow() {
+    if (windows!=1 || !launches.empty() || !cacheWriter) return false;
+    const auto first=FindWindowExW(HWND_MESSAGE,nullptr,brokerClass.c_str(),nullptr);
+    return first==broker && !FindWindowExW(HWND_MESSAGE,first,brokerClass.c_str(),nullptr);
+}
+
+static void claimWriter() {
+    if (cacheWriter) return;
+    const auto result=WaitForSingleObject(writerMutex,0);
+    if (result!=WAIT_OBJECT_0 && result!=WAIT_ABANDONED) return;
+    cacheWriter=true;
+    updates.start();
+    if (updates.panel) PostMessageW(updates.panel,Updates::changed,0,0);
+}
+
+void notifySettings(HWND source) {
+    HWND target=nullptr;
+    while ((target=FindWindowExW(HWND_MESSAGE,target,brokerClass.c_str(),nullptr)))
+        PostMessageW(target,SettingsChanged,reinterpret_cast<WPARAM>(source),0);
+}
+
+static constexpr ULONG_PTR openFolder=0x50534301;
+
+static LRESULT CALLBACK brokerProcedure(HWND hwnd,UINT msg,WPARAM w,LPARAM l) {
+    if (msg==SettingsChanged) {
+        EnumThreadWindows(GetCurrentThreadId(),[](HWND target,LPARAM source)->BOOL {
+            wchar_t name[64];
+            GetClassNameW(target,name,ARRAYSIZE(name));
+            if (target!=reinterpret_cast<HWND>(source) && !wcscmp(name,windowClass))
+                PostMessageW(target,SettingsChanged,0,0);
+            return TRUE;
+        },LPARAM(w));
+        return 0;
+    }
+    if (msg==openWindow) {
+        if (!started || launches.empty()) return 0;
+        auto path=std::move(launches.front());
+        launches.pop_front();
+        return launch(path);
+    }
+    if (msg!=WM_COPYDATA) return DefWindowProcW(hwnd,msg,w,l);
+    const auto& packet=*reinterpret_cast<const COPYDATASTRUCT*>(l);
+    if (packet.dwData!=openFolder || packet.cbData<sizeof(wchar_t) ||
+        packet.cbData%sizeof(wchar_t) || packet.cbData>32768*sizeof(wchar_t)) return FALSE;
+    const auto text=static_cast<const wchar_t*>(packet.lpData);
+    const auto length=packet.cbData/sizeof(wchar_t);
+    if (wcsnlen(text,length)!=length-1) return FALSE;
+    const Path folder(text);
+    if (!folder.empty() && !folder.is_absolute()) return FALSE;
+    launches.push_back(folder);
+    if (started) PostMessageW(hwnd,openWindow,0,0);
+    return TRUE;
+}
+
+static bool startInstance(HINSTANCE instance,const Path& profile,const Path& folder,bool separate) {
+    const auto id=to_wstring(std::hash<wstring>{}(lower(profile.native())));
+    brokerClass=L"PaneScout.Instance."+id;
+    wchar_t exe[32768];
+    GetModuleFileNameW(nullptr,exe,ARRAYSIZE(exe));
+    const auto title=to_wstring(std::hash<wstring>{}(lower(exe)))+(IsUserAnAdmin()?L".admin":L".user");
+    const auto mutex=CreateMutexW(nullptr,FALSE,(L"Local\\PaneScout.Start."+id).c_str());
+    const auto wait=WaitForSingleObject(mutex,5000);
+    if (wait!=WAIT_OBJECT_0 && wait!=WAIT_ABANDONED) {
+        CloseHandle(mutex);
+        showError(nullptr,errorText(ERROR_BUSY));
+        return false;
+    }
+    const auto unlock=[](HANDLE handle){ReleaseMutex(handle);CloseHandle(handle);};
+    const std::unique_ptr<void,decltype(unlock)> startup(mutex,unlock);
+    if (!separate && !Window::resume) {
+        const auto target=FindWindowExW(HWND_MESSAGE,nullptr,brokerClass.c_str(),title.c_str());
+        if (target) {
+            DWORD pid;
+            GetWindowThreadProcessId(target,&pid);
+            const auto process=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,FALSE,pid);
+            wchar_t image[32768];
+            DWORD length=ARRAYSIZE(image);
+            const bool matches=process && QueryFullProcessImageNameW(process,0,image,&length) && !_wcsicmp(exe,image);
+            if (process) CloseHandle(process);
+            if (matches) {
+                AllowSetForegroundWindow(pid);
+                COPYDATASTRUCT packet{openFolder,DWORD((folder.native().size()+1)*sizeof(wchar_t)),
+                                      const_cast<wchar_t*>(folder.c_str())};
+                DWORD_PTR opened=0;
+                if (!SendMessageTimeoutW(target,WM_COPYDATA,0,reinterpret_cast<LPARAM>(&packet),
+                    SMTO_ABORTIFHUNG|SMTO_BLOCK,5000,&opened) || !opened)
+                    showError(nullptr,errorText(ERROR_BUSY));
+                return false;
+            }
+        }
+    }
+    WNDCLASSW channel{};
+    channel.lpfnWndProc=brokerProcedure;
+    channel.hInstance=instance;
+    channel.lpszClassName=brokerClass.c_str();
+    RegisterClassW(&channel);
+    broker=CreateWindowExW(0,brokerClass.c_str(),separate?L"independent":title.c_str(),0,
+                           0,0,0,0,HWND_MESSAGE,nullptr,instance,nullptr);
+    if (!broker) {
+        showError(nullptr,errorText(GetLastError()));
+        return false;
+    }
+    writerMutex=CreateMutexW(nullptr,FALSE,(L"Local\\PaneScout.Writer."+id).c_str());
+    return true;
+}
+
+void applyTheme(int mode) {
+    Window::theme=mode;
+    DWORD light=1,len=sizeof(light);
+    if (!mode) RegGetValueW(HKEY_CURRENT_USER,L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+        L"AppsUseLightTheme",RRF_RT_REG_DWORD,nullptr,&light,&len);
+    night=mode==2 || (!mode && !light);
+    white=night?RGB(28,29,32):RGB(255,255,255);
+    ink=night?RGB(240,241,243):RGB(24,24,24);
+    muted=night?RGB(176,180,189):RGB(98,98,98);
+    line=night?RGB(64,67,73):RGB(228,228,228);
+    panel=night?RGB(35,36,40):RGB(247,247,247);
+    pale=night?RGB(53,55,61):RGB(238,238,238);
+    accent=night?RGB(252,252,253):RGB(10,10,10);
+    EnumThreadWindows(GetCurrentThreadId(),[](HWND target,LPARAM)->BOOL {
+        wchar_t name[64];
+        GetClassNameW(target,name,ARRAYSIZE(name));
+        if (wcscmp(name,windowClass)) return TRUE;
+        auto& w=*reinterpret_cast<Window*>(GetWindowLongPtrW(target,GWLP_USERDATA));
+        if (!w.results) return TRUE;
+        w.backdropLayout={};
+        w.clearListFrame();
+        for (const auto list:{w.panes[0].list,w.panes[1].list,w.log,w.results}) {
+            ListView_SetBkColor(list,white);
+            ListView_SetTextColor(list,ink);
+            ListView_SetTextBkColor(list,white);
+        }
+        const BOOL dark=night;
+        DwmSetWindowAttribute(target,20,&dark,sizeof(dark));
+        RedrawWindow(target,nullptr,nullptr,RDW_INVALIDATE|RDW_ALLCHILDREN);
+        return TRUE;
+    },0);
+}
 
 void updateWindowsLanguage() {
     EnumThreadWindows(GetCurrentThreadId(),[](HWND hwnd,LPARAM) -> BOOL {
@@ -56,6 +200,7 @@ bool launch(const Path& path,const Tab* detached) {
     const bool fade=window.animate && SetLayeredWindowAttributes(hwnd,0,0,LWA_ALPHA);
     if (window.animate && !fade) SetWindowLongPtrW(hwnd,GWL_EXSTYLE,style);
     ShowWindow(hwnd, SW_SHOWNORMAL);
+    SetForegroundWindow(hwnd);
     UpdateWindow(hwnd);
     if (fade) {
         RECT rect;
@@ -99,11 +244,15 @@ LRESULT CALLBACK windowProcedure(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
     if (msg == WM_NCDESTROY) {
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
         delete window;
-        if (--windows == 0) PostQuitMessage(0);
+        if (--windows == 0 && launches.empty()) {
+            DestroyWindow(broker);
+            PostQuitMessage(0);
+        }
         return DefWindowProcW(hwnd, msg, w, l);
     }
-    if (msg==WM_CLOSE && window && lastWindow() && !window->transfer && !window->shellWorkers &&
-        updates.onExit && updates.ready && !updates.busy && updates.notify())
+    if ((msg==WM_ACTIVATE && LOWORD(w)!=WA_INACTIVE) || msg==WM_CLOSE) claimWriter();
+    if (msg==WM_CLOSE && window && updates.onExit && updates.ready && !updates.busy &&
+        !window->transfer && !window->shellWorkers && lastWindow() && updates.notify())
         updates.install(*window,false);
     if (window) return window->message(msg, w, l);
     return DefWindowProcW(hwnd, msg, w, l);
@@ -122,6 +271,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         OleUninitialize();
         return result;
     }
+    const bool separate=arg==L"--new-process";
+    const wstring path=separate?(argc>2?args[2]:L""):arg;
     const DWORD pid=argc==3?wcstoul(args[2],nullptr,10):0;
     LocalFree(args);
     const auto profile=knownFolder(FOLDERID_Profile);
@@ -130,14 +281,20 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         OleUninitialize();
         return 1;
     }
-    Window::initializeData(profile);
     if (pid && (arg==L"--update-restart" || arg==L"--update-exit")) {
+        Window::initializeData(profile);
         const auto code=applyUpdate(pid,arg==L"--update-restart");
         OleUninitialize();
         return code;
     }
     Window::resume=pid && arg==L"--updated";
-    updates.start();
+    const auto initial=!path.empty() && !Window::resume?absolutePath(path,std::filesystem::current_path()):Path{};
+    if (!startInstance(instance,profile,initial,separate)) {
+        OleUninitialize();
+        return 0;
+    }
+    Window::initializeData(profile);
+    claimWriter();
     INITCOMMONCONTROLSEX controls{sizeof(controls), ICC_LISTVIEW_CLASSES | ICC_STANDARD_CLASSES | ICC_BAR_CLASSES};
     InitCommonControlsEx(&controls);
     BufferedPaintInit();
@@ -152,13 +309,15 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     LoadIconMetric(instance,MAKEINTRESOURCEW(ID_APP_ICON),LIM_SMALL,&wc.hIconSm);
     wc.lpszClassName = windowClass;
     const auto mainClass=RegisterClassExW(&wc);
-    launch(!arg.empty() && !Window::resume?absolutePath(arg,std::filesystem::current_path()):Path{});
+    launch(initial);
+    started=true;
+    for (size_t i=0;i<launches.size();++i) PostMessageW(broker,openWindow,0,0);
     if (windows && pid && arg==L"--updated") {
         updateStarted(pid);
         DeleteFileW((Window::data/L"Updates"/L"session.json").c_str());
     }
     MSG msg;
-    while (windows && GetMessageW(&msg, nullptr, 0, 0) > 0) {
+    while ((windows || !launches.empty()) && GetMessageW(&msg, nullptr, 0, 0) > 0) {
         if (msg.message == WM_KEYDOWN || msg.message == WM_SYSKEYDOWN) {
             const auto root = GetAncestor(msg.hwnd, GA_ROOT);
             if (GetClassLongPtrW(root,GCW_ATOM)==mainClass) {

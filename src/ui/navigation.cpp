@@ -14,18 +14,23 @@ void Window::beginRename(int side,int row) {
     PostMessageW(hwnd,PrepareRename,side,row);
 }
 
-void Window::finishRename(int side,LPCWSTR name) {
+void Window::finishRename(int side,LPCWSTR name,int next) {
     editing=false;
     if (!name || !*name) return;
     if (!validName(name)) return showError(hwnd,tr(Text::InvalidFilename));
     inlineName.after=inlineName.before.parent_path()/name;
-    if (inlineName.before==inlineName.after) return;
-    Changes changes{inlineName};
-    if (!applyNames(hwnd,changes,false)) return;
-    updateTagPaths(changes,false);
-    recordEdit({Rename,std::move(changes)});
     auto& p=panes[side];
-    p.current().selection={inlineName.after.native()};
+    const bool advance=next>=0 && next<int(p.visible.size());
+    const auto target=advance?p.visible[next]->path():inlineName.after;
+    if (inlineName.before!=inlineName.after) {
+        Changes changes{inlineName};
+        if (!applyNames(hwnd,changes,false)) return;
+        updateTagPaths(changes,false);
+        recordEdit({Rename,std::move(changes)});
+    }
+    if (inlineName.before==inlineName.after && !advance) return;
+    if (advance) p.renameNew=target;
+    p.current().selection={target.native()};
     PostMessageW(hwnd,RenameDone,side,0);
 }
 
@@ -46,7 +51,7 @@ void Window::crumbMenu(int side,int index) {
         if (find!=INVALID_HANDLE_VALUE) {
             do {
                 if (!(item.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY)) continue;
-                if (!showHidden && (item.dwFileAttributes&FILE_ATTRIBUTE_HIDDEN)) continue;
+                if (visibilityOf(item.dwFileAttributes)&~showHidden) continue;
                 if (!wcscmp(item.cFileName,L".") || !wcscmp(item.cFileName,L"..")) continue;
                 children.push_back(parent/item.cFileName);
             } while (FindNextFileW(find,&item));

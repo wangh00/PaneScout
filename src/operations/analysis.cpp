@@ -215,7 +215,7 @@ DWORD readFolder(Analysis& job,const Path& folder,size_t& skipped,Visit visit,Sp
         if (job.cancelled) break;
         if (!wcscmp(data.cFileName,L".") || !wcscmp(data.cFileName,L"..")) continue;
         const auto flags=data.dwFileAttributes;
-        if (!job.hidden && (flags&FILE_ATTRIBUTE_HIDDEN)) continue;
+        if (visibilityOf(flags)&~job.hidden) continue;
         if (flags&FILE_ATTRIBUTE_REPARSE_POINT || (job.tool!=Tool::Space && (flags&offline))) {
             if (collector) collector->skip(folder/data.cFileName,0,data.dwReserved0);
             ++skipped;

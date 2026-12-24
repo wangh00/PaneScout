@@ -1,22 +1,144 @@
 #include "glass.h"
+#include "menu.h"
 #include <wrl/client.h>
 #include <chrono>
 #include <list>
+#include <set>
 
 using Microsoft::WRL::ComPtr;
 
+namespace {
+constexpr Bytes mb=1024*1024;
+constexpr Bytes sizeLimits[]{1,mb,100*mb,1024*mb};
+constexpr int firstValue=4;
+
+int sizeBucket(const Entry& entry) {
+    if (entry.directory()) return 0;
+    return 1+int(std::upper_bound(std::begin(sizeLimits),std::end(sizeLimits),entry.size)-sizeLimits);
+}
+}
+
+void Window::filterMenu(int side,int column,POINT point) {
+    focus(side);
+    filterColumn=column;
+    choices.clear();
+    const auto& filters=tab().filters;
+    const auto current=filters.find(column);
+    Popup popup;
+    popup.add(1,tr(Text::ClearColumn),L"\uE894");
+    popup.rows.back().disabled=current==filters.end();
+    popup.add(2,tr(Text::ClearColumns),L"\uE711");
+    popup.rows.back().disabled=filters.empty();
+    popup.divider();
+    if (column==0 || column==4)
+        popup.add(3,tr(Text::ColumnContains),L"\uE721",current==filters.end()?L"":current->second.value.c_str());
+    if (column==0) choices={tr(Text::OnlyFolders),tr(Text::OnlyFiles)};
+    if (column==1 || column==5) choices={tr(Text::Day),tr(Text::Week),tr(Text::Month)};
+    if (column==2) {
+        std::set<wstring> types;
+        for (const auto entry:pane().order) {
+            if (entry->directory()) continue;
+            const auto ext=lower(entry->extension());
+            if (!ext.empty()) types.insert(ext);
+        }
+        choices={tr(Text::Folder),tr(Text::NoExtension)};
+        choices.insert(choices.end(),types.begin(),types.end());
+    }
+    if (column==3) choices={tr(Text::Folder),L"0 B",L"< 1 MB",L"1 – 100 MB",L"100 MB – 1 GB",L"≥ 1 GB"};
+    if (column==6) choices={L"R",L"H",L"S",L"D",L"A",L"C",L"E",L"L"};
+    if (column==7) choices={tr(Text::KnownOnly),tr(Text::UnknownOnly),L"< 1920 px",L"1920 – 3839 px",L"≥ 3840 px"};
+    if (column==8) choices={tr(Text::KnownOnly),tr(Text::UnknownOnly),tr(Text::UnderMinute),L"1 – 59 min",tr(Text::OverHour)};
+    for (int i=0;i<int(choices.size());++i) {
+        const bool selected=current!=filters.end() && (column==2?
+            current->second.value==choices[i]:current->second.option==firstValue+i);
+        popup.add(firstValue+i,choices[i],L"",L"",selected);
+    }
+    openMenu(std::move(popup),point,ColumnFilter);
+}
+
+void Window::setFilter(int option) {
+    auto& p=pane();
+    auto& t=tab();
+    if (option==1) t.filters.erase(filterColumn);
+    if (option==2) t.filters.clear();
+    if (option==3) {
+        const auto it=t.filters.find(filterColumn);
+        const auto text=prompt(hwnd,tr(Text::ColumnContains),it==t.filters.end()?L"":it->second.value);
+        if (text.empty()) return;
+        t.filters[filterColumn]={option,text};
+    }
+    if (option>=firstValue) t.filters[filterColumn]={option,choices[option-firstValue]};
+    choices.clear();
+    InvalidateRect(ListView_GetHeader(p.list),nullptr,FALSE);
+    if ((t.fast && t.filters.contains(5) && !p.scan->createdFilter) ||
+        ((t.filters.contains(7) || t.filters.contains(8)) && !p.scan->mediaFilter)) return refresh(active);
+    p.remember();
+    t.top.clear();
+    p.rebuild(true);
+    scheduleSizes(active);
+    schedulePreview();
+    InvalidateRect(hwnd,nullptr,FALSE);
+}
+
+bool Pane::matches(const Entry& entry,Bytes now) const {
+    const auto& t=tabs[index];
+    if (!t.filter.empty() && !StrStrIW(entry.name.c_str(),t.filter.c_str())) return false;
+    for (const auto& [column,rule]:t.filters) {
+        const int n=rule.option-firstValue;
+        if (rule.option==3) {
+            const auto text=column==0?entry.name.c_str():entry.folder->c_str();
+            if (!StrStrIW(text,rule.value.c_str())) return false;
+            continue;
+        }
+        if (column==0 && entry.directory()!=(n==0)) return false;
+        if (column==1 || column==5) {
+            const auto time=column==1?entry.modified:entry.created;
+            const Bytes age[]{1,7,30};
+            const auto value=(Bytes(time.dwHighDateTime)<<32)|time.dwLowDateTime;
+            if (value<now-age[n]*864000000000ULL) return false;
+        }
+        if (column==2) {
+            if (entry.directory()!=(n==0)) return false;
+            if (n==1 && *entry.extension()) return false;
+            if (n>=2 && _wcsicmp(entry.extension(),rule.value.c_str())) return false;
+        }
+        if (column==3 && sizeBucket(entry)!=n) return false;
+        if (column==6 && attributeText(entry.attributes).find(rule.value)==wstring::npos) return false;
+        if (column>=7) {
+            const auto it=media.find(&entry);
+            const auto info=it==media.end()?MediaInfo{}:it->second;
+            const Bytes value=column==7?info.width:info.duration;
+            if (n==0 && !value) return false;
+            if (n==1 && value) return false;
+            if (n<2) continue;
+            const Bytes low=column==7?1920:600000000ULL;
+            const Bytes high=column==7?3840:36000000000ULL;
+            if (!value || n!=2+int(value>=low)+int(value>=high)) return false;
+        }
+    }
+    return true;
+}
+
 bool Pane::grouped() const {
     const auto& t=tabs[index];
-    return t.downloads && t.groupDates && !t.grid && t.sort==1 && !t.searching();
+    return t.group && !t.grid && !t.searching();
 }
 
 void Pane::populateRows() {
     visible.clear();
     groupRows.clear();
+    headings.clear();
     const auto& t=current();
+    FILETIME clock{};
+    if (!t.filters.empty()) GetSystemTimeAsFileTime(&clock);
+    const auto now=(Bytes(clock.dwHighDateTime)<<32)|clock.dwLowDateTime;
     if (!grouped()) {
+        if (t.filters.empty() && t.filter.empty()) {
+            visible=order;
+            return;
+        }
         for (auto entry:order)
-            if (t.filter.empty() || StrStrIW(entry->name.c_str(),t.filter.c_str())) visible.push_back(entry);
+            if (matches(*entry,now)) visible.push_back(entry);
         return;
     }
     using namespace std::chrono;
@@ -28,24 +150,74 @@ void Pane::populateRows() {
     const sys_days starts[]{today+days(1),today,today-days(1),monday,monday-days(7),sys_days(first),sys_days(first-months(1))};
     constexpr Text labels[]{Text::DayFuture,Text::DayToday,Text::DayYesterday,Text::DayThisWeek,
                             Text::DayLastWeek,Text::DayThisMonth,Text::DayLastMonth,Text::DayOlder};
-    int previousGroup=-1;
+    std::map<wstring,vector<const Entry*>> buckets;
+    std::array<vector<const Entry*>,8> ranges;
+    const auto addHeading=[&](const wstring& name) {
+        headings.emplace_back().name=name;
+        groupRows.push_back(int(visible.size()));
+        visible.push_back(&headings.back());
+        return !t.collapsed.contains(name);
+    };
+    int previous=-1;
+    bool expanded=true;
+    const bool orderedDates=t.group==2 && t.downloads && t.sort==1;
     for (auto entry:order) {
-        if (!t.filter.empty() && !StrStrIW(entry->name.c_str(),t.filter.c_str())) continue;
-        FILETIME wall{};
-        SYSTEMTIME date{};
-        FileTimeToLocalFileTime(&entry->modified,&wall);
-        FileTimeToSystemTime(&wall,&date);
-        const sys_days dayValue=year(date.wYear)/month(date.wMonth)/day(date.wDay);
-        int group=0;
-        while (group<int(std::size(starts)) && dayValue<starts[group]) ++group;
-        if (previousGroup!=group) {
-            previousGroup=group;
-            headings[group].name=tr(labels[group]);
-            groupRows.push_back(int(visible.size()));
-            visible.push_back(&headings[group]);
+        if (!matches(*entry,now)) continue;
+        wstring key;
+        if (t.group==1) {
+            const auto firstChar=entry->name.front();
+            key=IsCharAlphaW(firstChar)?wstring(1,firstChar):L"#";
+            CharUpperBuffW(key.data(),1);
         }
-        visible.push_back(entry);
+        if (t.group==2) {
+            FILETIME wall{};
+            SYSTEMTIME date{};
+            FileTimeToLocalFileTime(&entry->modified,&wall);
+            FileTimeToSystemTime(&wall,&date);
+            const sys_days dayValue=year(date.wYear)/month(date.wMonth)/day(date.wDay);
+            int group=0;
+            while (group<int(std::size(starts)) && dayValue<starts[group]) ++group;
+            if (orderedDates) {
+                if (previous!=group) expanded=addHeading(tr(labels[group]));
+                previous=group;
+                if (expanded) visible.push_back(entry);
+                continue;
+            }
+            ranges[group].push_back(entry);
+            continue;
+        }
+        if (t.group==3) {
+            key=entry->directory()?tr(Text::Folder):lower(entry->extension());
+            if (key.empty()) key=tr(Text::NoExtension);
+        }
+        if (t.group==4) {
+            ranges[sizeBucket(*entry)].push_back(entry);
+            continue;
+        }
+        buckets[key].push_back(entry);
     }
+    if (orderedDates) return;
+    const bool reverse=t.sort==t.group-1 && (t.group==2?!t.descending:t.descending);
+    if (t.group==2 || t.group==4) {
+        const LPCWSTR sizes[]{tr(Text::Folder),L"0 B",L"< 1 MB",L"1 – 100 MB",L"100 MB – 1 GB",L"≥ 1 GB"};
+        const int count=t.group==2?int(std::size(labels)):int(std::size(sizes));
+        for (int i=0;i<count;++i) {
+            const int pos=reverse?count-1-i:i;
+            if (ranges[pos].empty()) continue;
+            if (!addHeading(t.group==2?tr(labels[pos]):sizes[pos])) continue;
+            visible.insert(visible.end(),ranges[pos].begin(),ranges[pos].end());
+        }
+        return;
+    }
+    const auto insert=[&](const auto& bucket) {
+        if (!addHeading(bucket.first)) return;
+        visible.insert(visible.end(),bucket.second.begin(),bucket.second.end());
+    };
+    if (reverse) {
+        for (auto it=buckets.rbegin();it!=buckets.rend();++it) insert(*it);
+        return;
+    }
+    for (const auto& bucket:buckets) insert(bucket);
 }
 
 int Pane::itemAt(POINT point) const {
@@ -87,15 +259,20 @@ void Window::changeView(Command action) {
     auto& p=pane();
     p.remember();
     if (action>=Details && action<=LargeIcons) t.grid=action-Details;
-    if (action==GroupDates) {
-        t.groupDates=!p.grouped();
+    if (action==GroupDates || (action>=GroupNone && action<=GroupSize)) {
         t.grid=0;
-        t.sort=1;
-        t.descending=true;
+        t.collapsed.clear();
+        t.group=action==GroupDates?2:action==GroupName?1:action==GroupType?3:action==GroupSize?4:0;
     }
-    if (action>=ShowDate && action<=ShowSize) {
-        t.columns^=1<<(action-ShowDate);
+    if ((action>=ShowCreated && action<=ShowDuration) || (action>=ShowDate && action<=ShowSize)) {
+        const int column=action>=ShowCreated?5+action-ShowCreated:1+action-ShowDate;
+        const auto mask=1<<(column>=5?column-2:column-1);
+        t.columns^=mask;
         t.grid=0;
+        if (!(t.columns&mask)) {
+            t.filters.erase(column);
+            if (column==t.sort) return changeView(SortName);
+        }
     }
     const bool sort=action>=SortName && action<=SortSize;
     if (sort) {
@@ -104,7 +281,7 @@ void Window::changeView(Command action) {
     }
     saveView();
     p.width=0;
-    if (sort || action==GroupDates) return start(active);
+    if (sort) return start(active);
     arrangeView(p);
     layout();
     p.rebuild(true);
@@ -189,7 +366,7 @@ LRESULT Window::drawGrid(Pane& p,NMLVCUSTOMDRAW& drawing) {
     if (!RectVisible(dc,&box)) return CDRF_SKIPDEFAULT;
     const bool selected=ListView_GetItemState(p.list,row,LVIS_SELECTED)!=0;
     if (selected || (hoverList==p.list && row==hoverRow)) {
-        const auto brush=CreateSolidBrush(selected?RGB(216,220,225):RGB(235,237,240));
+        const auto brush=CreateSolidBrush(night?(selected?RGB(73,78,87):pale):selected?RGB(216,220,225):RGB(235,237,240));
         const auto old=SelectObject(dc,brush);
         const auto pen=SelectObject(dc,GetStockObject(NULL_PEN));
         RoundRect(dc,box.left,box.top,box.right,box.bottom,px(16),px(16));
@@ -242,6 +419,8 @@ LRESULT Window::drawGrid(Pane& p,NMLVCUSTOMDRAW& drawing) {
     }
     if (!tile || !tile->ready || !tile->image)
         ImageList_Draw(images,entry.directory()?0:2,dc,cx-px(14),cy-px(compact?12:18),ILD_TRANSPARENT);
+    if (checkItems && (selected || (hoverList==p.list && row==hoverRow)))
+        drawCheck(dc,{box.left,top,box.left+px(21),top+px(21)},selected);
     const auto mask=tagMask(path);
     int dot=0;
     for (int i=0;i<allTags;++i) if (mask&(1u<<i)) tagDot(dc,box.right-px(8+dot++*8),top+px(9),px(9),i);

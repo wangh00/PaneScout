@@ -182,11 +182,11 @@ struct SkipList {
         const bool hot=ListView_GetHotItem(list)==i;
         RECT box;
         ListView_GetItemRect(list,i,&box,LVIR_BOUNDS);
-        const auto shade=i%2?RGB(248,249,250):white;
-        fill(paint.hdc,box,selected?RGB(213,219,226):hot?RGB(231,235,240):shade);
+        const auto shade=i%2?panel:white;
+        fill(paint.hdc,box,selected?line:hot?pale:shade);
         SetBkMode(paint.hdc,TRANSPARENT);
         const int split=ListView_GetColumnWidth(list,0);
-        const auto color=item.error?RGB(146,87,37):RGB(85,102,128);
+        const auto color=night?muted:item.error?RGB(146,87,37):RGB(85,102,128);
         const auto icon=item.error?L"\uE7BA":L"\uE71B";
         label(paint.hdc,{0,box.top,owner.px(34),box.bottom},selected?L"\uE73E":icon,owner.symbolSmall,selected?ink:color,DT_CENTER);
         RECT pathBox{owner.px(36),box.top,split-owner.px(14),box.bottom};
@@ -229,6 +229,27 @@ struct DialogPanel {
         return {px(left),px(top),px(right),px(bottom)};
     }
 
+    void paintGlass(int width,int height) {
+        owner.frostBackdrop(background,frame);
+        using namespace Gdiplus;
+        Graphics g(background);
+        LinearGradientBrush tint(Point(0,0),Point(0,height),Color(night?0xce252830:0xace6ebf1),Color(night?0xf21d1e22:0xe5f7f7f8));
+        g.FillRectangle(&tint,0,0,width,height);
+        g.SetSmoothingMode(SmoothingModeAntiAlias);
+        GraphicsPath rim;
+        const int d=px(44);
+        rim.AddArc(1,1,d,d,180,90);
+        rim.AddArc(width-d-2,1,d,d,270,90);
+        rim.AddArc(width-d-2,height-d-2,d,d,0,90);
+        rim.AddArc(1,height-d-2,d,d,90,90);
+        rim.CloseFigure();
+        Pen shadow(Color(0x6632363b),3.f);
+        Pen light(Color(night?0x60ffffff:0xf4ffffff),1.6f);
+        g.DrawPath(&shadow,&rim);
+        g.DrawPath(&light,&rim);
+        SetBkMode(background,TRANSPARENT);
+    }
+
     void setup() {
         const int width=px(skipped?720:query?520:432),height=px(skipped?488:query?390:512);
         frame=centerDialog(dialog,width,height);
@@ -238,26 +259,7 @@ struct DialogPanel {
         bitmap=CreateCompatibleBitmap(dc,width,height);
         SelectObject(background,bitmap);
         ReleaseDC(dialog,dc);
-        owner.frostBackdrop(background,frame);
-        {
-            using namespace Gdiplus;
-            Graphics g(background);
-            LinearGradientBrush tint(Point(0,0),Point(0,height),Color(0xace6ebf1),Color(0xe5f7f7f8));
-            g.FillRectangle(&tint,0,0,width,height);
-            g.SetSmoothingMode(SmoothingModeAntiAlias);
-            GraphicsPath rim;
-            const int d=px(44);
-            rim.AddArc(1,1,d,d,180,90);
-            rim.AddArc(width-d-2,1,d,d,270,90);
-            rim.AddArc(width-d-2,height-d-2,d,d,0,90);
-            rim.AddArc(1,height-d-2,d,d,90,90);
-            rim.CloseFigure();
-            Pen shadow(Color(0x6632363b),3.f);
-            Pen light(Color(0xf4ffffff),1.6f);
-            g.DrawPath(&shadow,&rim);
-            g.DrawPath(&light,&rim);
-        }
-        SetBkMode(background,TRANSPARENT);
+        paintGlass(width,height);
         start=animationTime();
         visibility=owner.animate?0.f:1.f;
         shade.open(dialog,visibility);
@@ -299,16 +301,17 @@ struct DialogPanel {
         }
         if (!query) {
             const int rows[]{ID_SYSTEM,ID_SIMPLIFIED,ID_TRADITIONAL,ID_ENGLISH,
-                             ID_HIDDEN,ID_EXTENSIONS,ID_COMPACT};
-            for (int i=0;i<7;++i) {
-                const int top=86+i*39+(i>=4?38:0);
-                button(rows[i],box(22,top,410,top+37));
+                             ID_HIDDEN,ID_PROTECTED,ID_EXTENSIONS,ID_COMPACT};
+            for (int i=0;i<8;++i) {
+                const int top=84+i*35+(i>=4?34:0);
+                button(rows[i],box(22,top,410,top+33));
             }
             button(ID_QUERY_CLOSE,box(377,15,410,48));
             button(ID_APPEARANCE,box(22,404,212,441));
             button(ID_WALLPAPER,box(22,103,212,142));
             button(ID_CLEAR_WALL,box(220,103,410,142));
-            button(ID_RESET_STYLE,box(22,342,410,380));
+            for (int i=0;i<3;++i) button(ID_THEME_SYSTEM+i,box(22+131*i,330,148+131*i,364));
+            button(ID_RESET_STYLE,box(22,368,410,401));
             for (int i=0;i<3;++i) {
                 const int y=194+i*48;
                 button(ID_SIDE_ALPHA+i,box(110,y,346,y+34));
@@ -409,9 +412,11 @@ struct DialogPanel {
         SetDlgItemTextW(dialog,ID_UPDATE_LATER,tr(Text::UpdateLater));
         SetDlgItemTextW(dialog,ID_UPDATE_CHECK,tr(busy?Text::Cancel:Text::UpdateCheck));
         SetDlgItemTextW(dialog,ID_UPDATE_ACTION,tr(updates.ready?Text::UpdateRestart:Text::UpdateDownload));
-        EnableWindow(GetDlgItem(dialog,ID_UPDATE_EXIT),updates.automatic);
+        for (const auto id:{ID_UPDATE_AUTO,ID_UPDATE_CHECK})
+            EnableWindow(GetDlgItem(dialog,id),cacheWriter);
+        EnableWindow(GetDlgItem(dialog,ID_UPDATE_EXIT),cacheWriter && updates.automatic);
         for (const auto id:{ID_UPDATE_ROUTE,ID_UPDATE_SKIP,ID_UPDATE_LATER,ID_UPDATE_ACTION})
-            EnableWindow(GetDlgItem(dialog,id),!busy);
+            EnableWindow(GetDlgItem(dialog,id),cacheWriter && !busy);
         if (available) {
             const auto& notes=displayLanguage()==Language::English?updates.latest.en:updates.latest.zh;
             if (controlText(GetDlgItem(dialog,ID_UPDATE_NOTES))!=notes)
@@ -421,7 +426,7 @@ struct DialogPanel {
 
     void paintUpdate(HDC dc) {
         label(dc,box(210,15,362,46),L"PaneScout  "+wstring(currentVersion()),owner.captionFont,muted,DT_RIGHT);
-        auto status=updates.status;
+        auto status=cacheWriter?updates.status:Text::UpdateBusy;
         if (status==Text::UpdateFound || status==Text::UpdateReady) {
             if (updates.later>std::time(nullptr)) status=Text::UpdateLaterStatus;
             if (updates.skipped==updates.latest.version) status=Text::UpdateSkipped;
@@ -488,6 +493,7 @@ struct DialogPanel {
         ShowWindow(GetDlgItem(dialog,ID_UPDATES),main?SW_SHOWNA:SW_HIDE);
         ShowWindow(GetDlgItem(dialog,IDOK),updatePage?SW_HIDE:SW_SHOWNA);
         updateControls();
+        ShowWindow(GetDlgItem(dialog,ID_PROTECTED),main?SW_SHOWNA:SW_HIDE);
         for (int id=ID_SIMPLIFIED;id<=ID_COMPACT;++id)
             ShowWindow(GetDlgItem(dialog,id),main?SW_SHOWNA:SW_HIDE);
         for (int id=ID_SMART;id<=ID_CLEAR_SIZE;++id)
@@ -502,6 +508,11 @@ struct DialogPanel {
         SetDlgItemTextW(dialog,ID_WALLPAPER,tr(Text::PickWallpaper));
         SetDlgItemTextW(dialog,ID_CLEAR_WALL,tr(Text::ClearWallpaper));
         SetDlgItemTextW(dialog,ID_RESET_STYLE,tr(Text::Reset));
+        constexpr Text themes[]{Text::FollowSystem,Text::Light,Text::Dark};
+        for (int i=0;i<3;++i) {
+            ShowWindow(GetDlgItem(dialog,ID_THEME_SYSTEM+i),appearance?SW_SHOWNA:SW_HIDE);
+            SetDlgItemTextW(dialog,ID_THEME_SYSTEM+i,tr(themes[i]));
+        }
         EnableWindow(GetDlgItem(dialog,ID_CLEAR_WALL),bool(owner.wallpaper));
         for (int i=0;i<3;++i) {
             SetDlgItemTextW(dialog,ID_SIDE_ALPHA+i,tr(regions[i]));
@@ -514,6 +525,7 @@ struct DialogPanel {
         EnableWindow(GetDlgItem(dialog,ID_SIZE_HDD),owner.sizeMode==SizeMode::Smart);
         EnableWindow(GetDlgItem(dialog,ID_SIZE_NETWORK),owner.sizeMode<=SizeMode::Automatic);
         SetDlgItemTextW(dialog,ID_SYSTEM,tr(Text::System));
+        SetDlgItemTextW(dialog,ID_PROTECTED,tr(Text::ShowProtected));
         SetDlgItemTextW(dialog,ID_HIDDEN,tr(Text::ShowHidden));
         SetDlgItemTextW(dialog,ID_EXTENSIONS,tr(Text::ShowExtensions));
         SetDlgItemTextW(dialog,ID_COMPACT,tr(Text::Compact));
@@ -523,6 +535,11 @@ struct DialogPanel {
     }
 
     void choose(int id) {
+        if (id>=ID_THEME_SYSTEM && id<=ID_THEME_DARK) {
+            applyTheme(id-ID_THEME_SYSTEM);
+            owner.saveSettings(L"theme");
+            paintGlass(px(432),px(512));
+        }
         if (id==ID_UPDATES) updatePage=true;
         if (id>=ID_UPDATE_CHECK && id<=ID_UPDATE_ACTION) return updateAction(id);
         if (id==ID_APPEARANCE) {
@@ -576,6 +593,7 @@ struct DialogPanel {
             owner.saveSettings(L"language");
             updateWindowsLanguage();
         }
+        if (id==ID_PROTECTED) owner.command(ShowProtected);
         if (id==ID_HIDDEN) owner.command(Hidden);
         if (id==ID_EXTENSIONS) owner.command(Extensions);
         if (id==ID_COMPACT) owner.command(Compact);
@@ -598,10 +616,10 @@ struct DialogPanel {
         using namespace Gdiplus;
         Graphics g(draw.hdc);
         g.SetSmoothingMode(SmoothingModeAntiAlias);
-        Pen rail(Color(0x30313843),float(px(5)));
+        Pen rail(Color(night?0x50ffffff:0x30313843),float(px(5)));
         rail.SetLineCap(LineCapRound,LineCapRound,DashCapFlat);
         g.DrawLine(&rail,inset,y,int(box.right)-inset,y);
-        rail.SetColor(Color(enabled?0xff28292e:0xffbabcc0));
+        rail.SetColor(Color(night?0xffe8e9eb:enabled?0xff28292e:0xffbabcc0));
         if (x>inset) g.DrawLine(&rail,inset,y,x,y);
         const int radius=px(8);
         SolidBrush knob(Color(enabled?0xffffffff:0xfff1f1f1));
@@ -652,7 +670,7 @@ struct DialogPanel {
         if (!query && id!=IDOK) {
             const bool checked=id==int(preference())+ID_SIMPLIFIED ||
                 (id==ID_UPDATE_AUTO && updates.automatic) || (id==ID_UPDATE_EXIT && updates.onExit) ||
-                (id==ID_HIDDEN && owner.hidden) || (id==ID_EXTENSIONS && owner.extensions) ||
+                (id==ID_HIDDEN && (owner.hidden&1)) || (id==ID_PROTECTED && (owner.hidden&2)) || (id==ID_EXTENSIONS && owner.extensions) ||
                 (id==ID_COMPACT && owner.compact) || id==ID_SMART+int(owner.sizeMode) ||
                 (id==ID_SIZE_HDD && owner.sizeHdd) || (id==ID_SIZE_NETWORK && owner.sizeNetwork);
             if (id==ID_CLEAR_SIZE) {
@@ -670,6 +688,12 @@ struct DialogPanel {
                 if (id==ID_UPDATES && updates.notify())
                     label(dc,{r.right-px(60),r.top,r.right-px(38),r.bottom},L"●",owner.symbolSmall,RGB(225,56,53),DT_CENTER);
                 r.right-=px(36);
+            }
+            if (id>=ID_THEME_SYSTEM && id<=ID_THEME_DARK) {
+                const bool activeTheme=id==ID_THEME_SYSTEM+Window::theme;
+                owner.glass(dc,r,activeTheme?Material::Primary:Material::Input);
+                label(dc,r,controlText(draw.hwndItem),owner.font,activeTheme?white:ink,DT_CENTER);
+                return;
             }
             if (id==ID_WALLPAPER || id==ID_CLEAR_WALL || id==ID_RESET_STYLE) {
                 owner.glass(dc,r,Material::Input);
@@ -860,7 +884,7 @@ INT_PTR CALLBACK panelProc(HWND dialog,UINT msg,WPARAM w,LPARAM l) {
         if (sheet.updatePage) sheet.paintUpdate(dc);
         if (!sheet.query && !sheet.sizes && !sheet.appearance && !sheet.updatePage) {
             label(dc,sheet.box(29,53,410,83),tr(Text::Language),sheet.owner.captionFont,muted);
-            label(dc,sheet.box(29,245,410,277),tr(Text::View),sheet.owner.captionFont,muted);
+            label(dc,sheet.box(29,224,410,256),tr(Text::View),sheet.owner.captionFont,muted);
         }
         const int id=GetDlgCtrlID(GetFocus());
         if (id>=ID_NAME && id<=ID_DAYS)
@@ -888,7 +912,8 @@ INT_PTR CALLBACK panelProc(HWND dialog,UINT msg,WPARAM w,LPARAM l) {
     case WM_CTLCOLORSTATIC:
         SetTextColor(reinterpret_cast<HDC>(w),ink);
         SetBkColor(reinterpret_cast<HDC>(w),white);
-        return reinterpret_cast<INT_PTR>(GetStockObject(WHITE_BRUSH));
+        SetDCBrushColor(reinterpret_cast<HDC>(w),white);
+        return reinterpret_cast<INT_PTR>(GetStockObject(DC_BRUSH));
     case WM_COMMAND: {
         if (sheet.result) return TRUE;
         const int id=LOWORD(w);
@@ -951,6 +976,10 @@ bool Window::editQuery(Query& query) {
 }
 
 void Window::settings() {
+    if (updates.panel) {
+        SetForegroundWindow(updates.panel);
+        return;
+    }
     DialogPanel sheet{*this};
     const auto result=DialogBoxParamW(GetModuleHandleW(nullptr),MAKEINTRESOURCEW(ID_SETTINGS),hwnd,panelProc,
                     reinterpret_cast<LPARAM>(&sheet));

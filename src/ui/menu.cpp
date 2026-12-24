@@ -142,8 +142,8 @@ struct Panel {
                 const float rim=std::clamp(2.2f-depth*96.f/window.dpi,0.f,1.f);
                 const float edge=bend*(std::copysign(vy/radius,-dy)*21-9*vx/radius);
                 const auto tint=[&](BYTE color,float base) {
-                    const float frost=.46f*color+.54f*base+edge;
-                    return BYTE(std::clamp(frost+(255-frost)*rim,0.f,255.f)*cover);
+                    const float frost=night?.28f*color+.72f*(base-196)+edge:.46f*color+.54f*base+edge;
+                    return BYTE(std::clamp(frost+((night?104.f:255.f)-frost)*rim,0.f,255.f)*cover);
                 };
                 pixel={tint(sample.rgbBlue,241),tint(sample.rgbGreen,233),tint(sample.rgbRed,228),BYTE(255*cover+shade)};
             }
@@ -168,7 +168,7 @@ struct Panel {
             }
             if (row.title.empty()) {
                 const int mid=(y+bottom)/2;
-                fill(dc,{pad+window.px(18),mid,width-pad-window.px(18),mid+1},RGB(213,216,219));
+                fill(dc,{pad+window.px(18),mid,width-pad-window.px(18),mid+1},night?line:RGB(213,216,219));
                 continue;
             }
             const bool selected=i==hot;
@@ -579,6 +579,10 @@ void Window::pollShell() {
         return;
     }
     if (result==Rename) {
+        if (finished->paths.size()==1 && finished->paths.front()==finished->paths.front().root_path()) {
+            driveTarget=finished->paths.front();
+            return driveCommand(DriveRename);
+        }
         if (tool==Tool::Browse && pane().selected()==finished->paths) command(Rename);
         return;
     }
@@ -630,6 +634,8 @@ bool Window::menuMessage(UINT msg,WPARAM w,LPARAM l) {
         if (!menu.panels.empty() || !menu.leaving.empty()) return true;
         const auto closed=std::move(popupMenu);
         if (GetCapture()==hwnd) ReleaseCapture();
+        if (closed->source==DropMenu && !closed->result) dropSources.clear();
+        if (closed->source==Templates && !closed->result) templates.clear();
         if (closed->archiveIndex>=0) {
             const auto& paths=closed->extensions?closed->extensions->paths:closed->sources;
             compressWith(*this,closed->archivers[closed->archiveIndex],closed->option,paths,closed->stem);

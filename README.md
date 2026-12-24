@@ -22,6 +22,8 @@ Open a project on the left and a delivery folder on the right. Search across fol
 .\PaneScout.exe "D:\Projects"
 ```
 
+Run the same executable again or press **Ctrl+N** to open another window. Windows keep separate tabs and queries, and share the folder size cache and search index for identical scopes. Use `.\PaneScout.exe --new-process` to start a separate process. You can append a folder path. Close the other windows before installing an update.
+
 **Windows x64.** The minimum compatibility target is Windows 10 version 1607, with a focus on Windows 10 Enterprise LTSC 2019 (1809) and LTSC 2021 (21H2). Testing on these three releases is still pending. Windows 10 22H2 or Windows 11 is recommended. PaneScout runs alongside File Explorer without an installer, account or background service.
 
 ### Language and view
@@ -46,7 +48,9 @@ Sizes sum logical file lengths and follow the hidden items setting. The Size col
 
 On local NTFS drives, PaneScout checks cached totals against the Windows change journal after a restart. A missing or incomplete history triggers a fresh calculation under the selected policy. Network totals expire after 60 seconds. With network calculation enabled in Smart or Automatic mode, visible folders refresh on demand.
 
-The Windows Downloads folder shows files and folders together, most recently modified first. Starting with v0.9.2, Details groups entries by periods such as Today, Yesterday and Last week. Right-click and turn off **View → Group by date modified** to hide the headings. Each folder remembers your sort order, icon size and visible columns.
+Downloads shows files and folders together, newest first. In Details, right-click and choose **View → Group by** to group by name, date modified, type or size. Choose **None** to hide the headings. Each folder remembers its view, sorting and columns.
+
+Use the drop-down arrows in column headers to combine filters. Under **View → Columns**, add creation date, attributes, dimensions or duration. Press **Alt+Shift+P** for the details pane or **F11** for full screen.
 
 ## Find files
 
