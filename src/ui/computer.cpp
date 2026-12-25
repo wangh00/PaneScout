@@ -697,8 +697,8 @@ void Window::drawSidebar(HDC dc) {
     if (selected!=sideTarget) {
         sideFrom=sideTarget<0?selected-px(12):sideFrom+int((sideTarget-sideFrom)*sideMotion.value);
         sideTarget=selected;
-        if (treeMotion.duration) sideFrom=selected;
-        if (selected>=0 && sideFrom!=selected) play(sideMotion,430);
+        if (firstFrame || treeMotion.duration) sideFrom=selected;
+        if (selected>=0 && sideFrom!=selected) play(sideMotion,290);
     }
     const int lensTop=sideFrom+int((selected-sideFrom)*sideMotion.value);
     if (selected>=0) {
@@ -857,20 +857,14 @@ void Window::drawComputer(HDC dc) {
             DrawIconEx(dc,x+px(narrow?8:15),y+px(30),volume.icon,px(38),px(38),0,nullptr,DI_NORMAL);
         if (!ready || !volume.icon)
             label(dc,{x,y,start,y+px(100)},L"\uEDA2",titleFont,accent,DT_CENTER);
-        if (!ready || !volume.total) {
-            label(dc,{start,y+px(16),end,y+px(48)},drive.title(),strong,ink);
-            auto state=ready?Text::NoCapacity:Text::Reading;
-            if (ready && volume.kind==DRIVE_REMOTE) state=Text::Unavailable;
-            if (ready && volume.locked) state=Text::LockedDisk;
-            label(dc,{start,y+px(48),end,y+px(80)},tr(state),captionFont,muted);
-            continue;
-        }
-        const double used=1.-double(volume.free)/volume.total;
+        const bool hasCapacity=ready && volume.total;
+        const double used=hasCapacity?1.-double(volume.free)/volume.total:0;
         const bool low=used>=.9;
-        label(dc,{start,y+px(10),end-px(46),y+px(40)},drive.title(),strong,ink);
-        label(dc,{end-px(46),y+px(10),end,y+px(40)},to_wstring(int(used*100+.5))+L"%",
-              low?strong:captionFont,low?accent:muted,DT_RIGHT);
-        {
+        label(dc,{start,y+px(10),end-px(hasCapacity?46:0),y+px(40)},drive.title(),strong,ink);
+        if (hasCapacity)
+            label(dc,{end-px(46),y+px(10),end,y+px(40)},to_wstring(int(used*100+.5))+L"%",
+                  low?strong:captionFont,low?accent:muted,DT_RIGHT);
+        if (!ready || hasCapacity) {
             using namespace Gdiplus;
             Graphics graphics(dc);
             graphics.SetSmoothingMode(SmoothingModeAntiAlias);
@@ -883,9 +877,17 @@ void Window::drawComputer(HDC dc) {
             if (used>0) graphics.DrawLine(&bar,start+radius,lineY,
                 start+radius+float(used)*(end-start-thickness),lineY);
         }
+        const RECT details{start,y+px(59),end,y+px(88)};
+        if (!hasCapacity) {
+            auto state=ready?Text::NoCapacity:Text::Reading;
+            if (ready && volume.kind==DRIVE_REMOTE) state=Text::Unavailable;
+            if (ready && volume.locked) state=Text::LockedDisk;
+            label(dc,details,tr(state),captionFont,muted);
+            continue;
+        }
         const auto capacity=low?tr(Text::LowSpace)+formatSize(volume.free)+L" / "+formatSize(volume.total):
             formatSize(volume.free)+tr(Text::FreeOf)+formatSize(volume.total);
-        label(dc,{start,y+px(59),end,y+px(88)},capacity,captionFont,low?accent:muted);
+        label(dc,details,capacity,captionFont,low?accent:muted);
     }
     const int folderTop=grid+rows*step+px(15);
     label(dc,{left,folderTop,right,folderTop+px(32)},tr(Text::Folders),strong,ink);

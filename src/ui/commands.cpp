@@ -882,12 +882,7 @@ void Window::command(Command action,int index) {
     auto& t=tab();
     switch (action) {
     case NewWindow: launch(t.path); return;
-    case NewTab: {
-        const auto path=t.path;
-        p.tabs.emplace_back(path);
-        selectTab(int(p.tabs.size())-1);
-        return;
-    }
+    case NewTab: return openTab(t.path);
     case TabMenu: {
         Popup popup;
         for (size_t i=0;i<p.tabs.size();++i)
@@ -917,6 +912,12 @@ void Window::command(Command action,int index) {
             return;
         }
         if (index==p.index) p.remember();
+        closingName=p.tabs[index].path.filename().wstring();
+        closingTab=true;
+        tabChange=index;
+        tabSide=active;
+        tabMotion={};
+        play(tabSizeMotion,185);
         p.closed.push_back(std::move(p.tabs[index]));
         if (p.closed.size()>12) p.closed.erase(p.closed.begin());
         p.tabs.erase(p.tabs.begin()+index);
@@ -925,7 +926,8 @@ void Window::command(Command action,int index) {
             break;
         }
         if (index==p.index) {
-            p.stop();
+            p.entering=true;
+            p.returning=index>=int(p.tabs.size());
             p.index=std::min(p.index,int(p.tabs.size())-1);
             p.width=0;
             start(active);
@@ -933,6 +935,31 @@ void Window::command(Command action,int index) {
         break;
     case SwitchTab: if (index<int(p.tabs.size())) selectTab(index); return;
     case Pin: return togglePin(t.path);
+    case ClearCriterion: {
+        if (index>=10) {
+            filterColumn=index-10;
+            return setFilter(1);
+        }
+        p.checkpoint();
+        auto& query=t.query;
+        if (index==1) query.name.clear();
+        if (index==2) query.extensions.clear();
+        if (index==3) query.minimum=0;
+        if (index==4) query.maximum=0;
+        if (index==5) query.days=0;
+        if (index==6) query.content.clear();
+        if (query.name.empty() && query.extensions.empty() && !query.minimum && !query.maximum &&
+            !query.days && query.content.empty()) t.recursive=false;
+        t.top.clear();
+        t.selection.clear();
+        t.resultLimit=searchPage;
+        return start(active);
+    }
+    case EditColumnFilter: {
+        POINT point;
+        GetCursorPos(&point);
+        return filterMenu(active,index,point);
+    }
     case SaveSearch:
     case SaveSpace:
     case LoadSpace: workspace(action,index);return;
@@ -958,7 +985,7 @@ void Window::command(Command action,int index) {
         p.entering=true;
         p.returning=action==Back;
         pathSide=active;
-        play(pathMotion,290);
+        play(pathMotion,235);
         start(active);
         focus(active);
         return;
@@ -1014,7 +1041,7 @@ void Window::command(Command action,int index) {
         if (preview) infoPane=false;
         previewFrom=previewPart;
         preview=!preview;
-        play(previewMotion,390);
+        play(previewMotion,290);
         layout();
         schedulePreview();
         return;
@@ -1022,7 +1049,7 @@ void Window::command(Command action,int index) {
         revealTransfer=false;
         taskFrom=taskPart;
         tasks=!tasks;
-        play(taskMotion,370);
+        play(taskMotion,265);
         layout();
         return;
     case PauseJob:
@@ -1122,7 +1149,7 @@ void Window::command(Command action,int index) {
                 if (SUCCEEDED(status)) OleUninitialize();
             }).detach();
             for (auto& path:folders) p.tabs.emplace_back(std::move(path));
-            if (!folders.empty()) selectTab(int(p.tabs.size())-int(folders.size()));
+            if (!folders.empty()) selectTab(int(p.tabs.size())-int(folders.size()),true);
             return;
         }
         auto paths=p.selected(action==FileHashes);
@@ -1260,7 +1287,7 @@ bool Window::key(MSG& msg) {
                 }
                 p.tabs.push_back(std::move(*available));
                 p.closed.erase(std::prev(available.base()));
-                selectTab(int(p.tabs.size())-1);
+                selectTab(int(p.tabs.size())-1,true);
             }
             if (key>='1' && key<='9' && key-'1'<p.tabs.size()) selectTab(int(key-'1'));
             return true;

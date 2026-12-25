@@ -7,7 +7,7 @@
   <meta name="description" content="Wclar 是单文件便携的 Windows 双栏文件管理器。搜索文件正文，保存搜索，对比并单向同步本地和远程目录。Wclar is a portable dual-pane Windows file manager. Search text files, compare folders and sync over FTP, FTPS, SFTP, WebDAV or S3.">
   <link rel="icon" href="Wclar.ico">
   <link rel="stylesheet" href="style.css">
-  <script src="site.js" defer></script>
+  <script src="site.js?{{version}}" defer></script>
 </head>
 <body>
   <svg xmlns="http://www.w3.org/2000/svg" width="0" height="0" class="symbols" aria-hidden="true">
@@ -66,7 +66,7 @@
       </div>
       <div class="gallery" id="features">
         <button class="frame" aria-label="放大查看程序界面" data-label="Enlarge screenshot">
-          <img id="screen" src="dual-pane.png" width="1320" height="800" alt="双栏浏览" fetchpriority="high">
+          <img id="screen" src="dual-pane.png?{{version}}" width="1320" height="800" alt="双栏浏览" fetchpriority="high">
         </button>
         <div class="tabs glass" role="group" aria-label="界面预览" data-label="Screenshots">
           <button data-shot="dual-pane" aria-pressed="true"><svg><use href="#panes"/></svg><span data-en="Dual pane">双栏浏览</span></button>
@@ -77,8 +77,8 @@
           <button data-shot="home" aria-pressed="false"><svg><use href="#computer"/></svg><span data-en="Single pane">单栏浏览</span></button>
         </div>
         <div class="descriptions" aria-live="polite">
-          <p data-en="Press Ctrl+Shift+C to copy files to the other pane. Choose Compare folders to review differences before syncing.">按 Ctrl+Shift+C 复制到对侧。需要同步时，先用「目录对比」查看两边的差异。</p>
-          <p hidden data-en="Click a color to see tagged items from different folders. Select several and right-click to copy, move or rename them together.">点击侧栏颜色，集中查看不同目录里的文件和文件夹。多选后右键即可批量复制、移动或改名。</p>
+          <p data-en="The underline marks the active pane. Check the direction on the copy button, then click it or press Ctrl+Shift+C.">地址栏下方的蓝线标记当前操作栏。确认按钮上的复制方向，点击按钮或按 Ctrl+Shift+C 即可复制到另一栏。</p>
+          <p hidden data-en="Tags line up at the right edge of the Name column. Click a color in the sidebar to see matching items across folders.">颜色标签并排显示在「名称」列最右侧。点击侧栏颜色，集中查看不同目录里标有该颜色的文件和文件夹。</p>
           <p hidden data-en="Press Ctrl+K and type ext:pdf tag:blue to find PDFs with a blue tag. Group by Location to see which folders they came from.">按 Ctrl+K，输入 ext:pdf tag:blue 找到带蓝色标签的 PDF。按「所在目录」分组，就能看出它们分别存在哪些文件夹里。</p>
           <p hidden data-en="See the largest files by type. Two windows analyzing the same folder share one scan.">按类型找出最占空间的文件。两个窗口同时分析同一目录，只需扫描一次。</p>
           <p hidden data-en="Press Space to view images and text, flip through PDFs or play supported audio and video.">按空格预览图片和文本、翻阅 PDF，或播放系统支持的音视频。</p>
@@ -133,7 +133,7 @@
         </details>
         <details>
           <summary data-en="How do I find a phrase and save the search?">怎么查找文件正文并保存搜索？</summary>
-          <p data-en="Press Ctrl+Shift+F and enter a phrase in Contents. To search plain text logs, try connection timeout and set the extensions to log,txt. Press Ctrl+S to save the search. Reopen it from Saved searches to see current matches in a new tab.">按 Ctrl+Shift+F，在「文件内容」输入一段文字。比如排查日志时，输入「连接超时」，扩展名填 log,txt。按 Ctrl+S 保存搜索，下次从「已保存的搜索」打开，在新标签页查看最新结果。</p>
+          <p data-en="Press Ctrl+Shift+F and enter a phrase in Contents. To search plain text logs, try connection timeout and set the extensions to log,txt. Remove individual conditions above the results, then press Ctrl+S to save the search. Reopen it from Saved searches to see current matches in a new tab.">按 Ctrl+Shift+F，在「文件内容」输入一段文字。比如排查日志时，输入「连接超时」，扩展名填 log,txt。在结果上方可以逐项移除条件。按 Ctrl+S 保存搜索，下次从「已保存的搜索」打开，在新标签页查看最新结果。</p>
         </details>
         <details>
           <summary data-en="How can I check a download?">怎么校验下载的文件？</summary>
@@ -210,14 +210,15 @@
           <p data-en="Yes. Right-click one or more items, choose Tags and pick a color. Repeat to add more colors. Pick a checked color again to remove it. Tags follow moves and renames made in Wclar. After a move or rename in another app, Wclar tries to find the file using Windows notifications and file IDs.">可以。选中一个或多个项目，右键打开「标签」，每次选一种颜色。再次点击已勾选的颜色就能移除它。在 Wclar 里移动或改名时标签会跟随，在其他应用里移动或改名后，程序也会尝试通过系统通知和文件标识找回标签。</p>
         </details>
         <details>
-          <summary data-en="How do I change the wallpaper and transparency?">壁纸和透明度在哪里调？</summary>
-          <p data-en="Open Settings at the bottom left and choose Appearance. Adjust the sidebar and top bar separately. Choose a wallpaper to cover the window and adjust the content area too. Keep the original image in place.">点击左下角「设置」，打开「外观与壁纸」，分别调整侧栏和顶栏的透明度。选择图片后，壁纸会铺满整个窗口，内容区也能单独调节。请保留原图。</p>
-          <img class="appearance" src="appearance.png" loading="lazy" width="432" height="512" alt="Wclar">
+          <summary data-en="How do I change motion, accent colors and wallpaper?">怎么调整动画、强调色和壁纸？</summary>
+          <p data-en="Go to Settings → Appearance. Choose Standard, Reduced or Off for motion, and pick Slate, Blue, Teal or Purple for the accent color.">打开「设置 → 外观」，将动画效果设为标准、轻柔或关闭。强调色可选灰蓝、蓝色、青绿或紫色。</p>
+          <p data-en="Adjust the transparency of the sidebar and top bar separately. Choose a wallpaper to adjust the content area too. Keep the original image in place.">侧栏和顶栏的透明度可以分别调整。选择壁纸后，还可以调节内容区的透明度。请保留壁纸原图。</p>
+          <img class="appearance" data-view="appearance" src="appearance.png?{{version}}" loading="lazy" width="604" height="512" alt="Wclar 外观设置" data-alt="Wclar appearance settings">
         </details>
         <details>
           <summary data-en="How do I update Wclar?">在哪里查看版本和更新软件？</summary>
           <p data-en="Open Settings → Software update. By default, Wclar checks daily and shows a red dot when a release is available. You decide when to install. You can also turn off automatic updates or download automatically and install on exit without restarting.">打开「设置 → 软件更新」。默认每天自动检查，有新版时显示红点，由你决定何时安装。也可关闭自动更新，或选择「自动下载，退出时安装」，退出安装后不会自动重启。</p>
-          <img class="appearance" src="updates.png" loading="lazy" width="432" height="512" alt="Wclar 软件更新 · Software update">
+          <img class="appearance" data-view="updates" src="updates.png?{{version}}" loading="lazy" width="604" height="512" alt="Wclar 软件更新" data-alt="Wclar software update settings">
         </details>
         <details>
           <summary data-en="Can I keep my PaneScout settings?">从 PaneScout 升级，原来的设置还在吗？</summary>

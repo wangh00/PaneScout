@@ -9,7 +9,7 @@
   <a href="CHANGELOG.md">Changelog</a>
 </p>
 
-![Studio and Delivery folders open side by side in Wclar](docs/images/dual-pane.png)
+![Studio and Delivery folders open side by side in Wclar](docs/images/dual-pane-en.png)
 
 Open a project on the left and a delivery folder on the right. Search across folders, preview a file with **Space**, then copy your selection to the other pane with **Ctrl+Shift+C**. Save the workspace to restore both sets of tabs, paths, search scopes and queries, column filters, sort order, scroll positions and up to 256 selected items per tab.
 
@@ -31,7 +31,7 @@ Run the same executable again or press **Ctrl+N** to open another window. Window
 
 Starting with v0.7.0, Wclar follows the Windows display language. It supports Simplified Chinese, Traditional Chinese and English, and uses English for other languages. Click the gear at the bottom left or press **Ctrl+,** to switch languages immediately, show hidden items or file extensions, and change list density. The selection is saved in `%USERPROFILE%\.wclar\settings.json`. Windows dialogs and third-party commands use their own language settings.
 
-Open **Settings → Appearance** to adjust the sidebar and top bar independently. Choose a wallpaper to cover the window with one centered, cropped image and adjust the transparency of the content area. Keep the original image in place. Wclar stores only its path.
+Open **Settings → Appearance** to choose an accent color and set motion to Standard, Reduced or Off. You can adjust the transparency of the sidebar and top bar independently. Choose a wallpaper to cover the window with one centered, cropped image and adjust the transparency of the content area. Keep the original image in place. Wclar stores only its path.
 
 ### Windows, paths and network locations
 
@@ -62,11 +62,11 @@ Remote names must be valid on Windows. S3 uses single PUT uploads. Folder rename
 
 ### Color tags
 
-Right-click one or more files or folders and choose a color from **Tags**. Repeat to add another color or toggle a selected color off. Click a color or **All tags** in the sidebar to open tagged items or reveal their locations. Removing a tag leaves the file intact.
+Right-click one or more files or folders and choose a color from **Tags**. Repeat to add another color or toggle a selected color off. Colors appear side by side at the right edge of the Name column. Click a color or **All tags** in the sidebar to open tagged items or reveal their locations. Removing a tag leaves the file intact.
 
 Wclar stores tags by path in `%USERPROFILE%\.wclar\settings.json`. Moving or renaming a folder in Wclar updates tags for its contents as well. For external moves and renames, Wclar uses system notifications and file identities to locate tagged items when available.
 
-![Files and folders from several locations grouped under the blue tag](docs/images/tags.png)
+![Files and folders from several locations grouped under the blue tag](docs/images/tags-en.png)
 
 ### Folder sizes and Downloads
 
@@ -93,7 +93,7 @@ Use the drop-down arrows in column headers to combine filters. Under **View → 
 | You know part of the name | **Ctrl+K** | Index this folder and its subfolders |
 | You forgot which drive it is on | **Ctrl+Shift+K** | Index local fixed drives |
 
-![Indexed search for PDFs with a blue tag](docs/images/search.png)
+![Indexed search for PDFs with a blue tag](docs/images/search-en.png)
 
 Indexed search matches **names**, including initials of common Chinese characters. The first scan builds a local index. Later searches reuse it. Wclar can read the NTFS master file table and USN journal when the volume and permissions allow it. It can also enumerate directories. **F5** rebuilds the active index.
 
@@ -125,7 +125,7 @@ Use **Ctrl+Shift+F** to combine fields. Choose the last 1, 7 or 30 days, or ente
 ## Organize a project
 
 - **Verify files.** Select one or more files and press **Ctrl+Shift+H**. Paste a reference checksum to compare it with the selected file. Wclar recognizes SHA-256, SHA-1 and MD5 by length.
-- **Customize commands.** In **Settings → Shortcuts & context menu**, select a command and press a new key combination or Backspace, then click **Apply**. Hiding a command from the context menu keeps its shortcut active.
+- **Customize commands.** In **Settings → Shortcuts**, select a command and press a new key combination or Backspace, then click **Apply**. Hiding a command from the context menu keeps its shortcut active.
 - **Organize files across folders.** Open a color in the sidebar, select the items you need and right-click to copy, move or rename them. Press **Delete** in a color view to remove just that tag. In **All tags**, it clears all colors from the selection.
 - **Compare and sync folders.** Open a folder in each pane and choose **Compare folders**. Wclar pairs entries by relative path and compares equal-sized files byte by byte. Select items or leave the selection empty to use the filtered results. Click **Sync**, choose a direction and decide whether to add missing items only or also replace changed files. Review the destination and counts before confirming. Replacements use the source version and cannot be undone. Wclar keeps destination-only items and skips type conflicts.
 - **Review files.** Press **Space** to preview images, text and PDFs or play supported audio and video. Press **F2** to rename one item in place or review a batch rename.
@@ -140,7 +140,7 @@ Use **Ctrl+Shift+F** to combine fields. Choose the last 1, 7 or 30 days, or ente
 
 | Folder view | Image preview |
 | --- | --- |
-| [![Folder view](docs/images/home.png)](docs/images/home.png) | [![Image preview](docs/images/preview.png)](docs/images/preview.png) |
+| [![Folder view](docs/images/home-en.png)](docs/images/home-en.png) | [![Image preview](docs/images/preview-en.png)](docs/images/preview-en.png) |
 
 ## Local data and updates
 

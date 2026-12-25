@@ -5,6 +5,7 @@
 #include <windowsx.h>
 #include <dbt.h>
 #include <cstring>
+#include <cmath>
 #include <uxtheme.h>
 #include <objidl.h>
 #include <gdiplus.h>
@@ -400,8 +401,6 @@ void Window::create(const Path& initial,const Tab* detached) {
         int j = 0;
         for (auto title:fileHeaders) column(p.list,j++,tr(title),0);
         p.address = child(WC_EDITW, ES_AUTOHSCROLL | WS_TABSTOP, 210+i);
-        SHAutoComplete(p.address,SHACF_FILESYSTEM|SHACF_AUTOSUGGEST_FORCE_ON|SHACF_AUTOAPPEND_FORCE_ON);
-        SetWindowSubclass(p.address,addressProcedure,i,reinterpret_cast<DWORD_PTR>(this));
         p.filter = child(WC_EDITW, ES_AUTOHSCROLL | WS_TABSTOP, 220+i);
         SendMessageW(p.filter, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(tr(Text::Filter)));
         p.empty = child(WC_STATICW, SS_CENTER, 230+i);
@@ -421,11 +420,11 @@ void Window::create(const Path& initial,const Tab* detached) {
     info.uId=reinterpret_cast<UINT_PTR>(hwnd);
     info.lpszText=LPSTR_TEXTCALLBACKW;
     SendMessageW(tooltips,TTM_ADDTOOLW,0,reinterpret_cast<LPARAM>(&info));
-    BOOL animation=FALSE;
-    SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION,0,&animation,0);
-    animate=animation!=FALSE;
+    setMotion();
     for (int i=0;i<int(std::size(taskHeaders));++i)
         column(log,i,tr(taskHeaders[i]),px(i?400:140));
+    liveWindows.push_back(this);
+    if (liveWindows.size()==1) refreshDrives();
     setFonts();
     applyTheme(theme);
     registerDrops();
@@ -435,7 +434,6 @@ void Window::create(const Path& initial,const Tab* detached) {
         SHCNE_RENAMEITEM|SHCNE_RENAMEFOLDER,TagRenamed,1,&watch);
     AddClipboardFormatListener(hwnd);
     syncCutPaths();
-    liveWindows.push_back(this);
     if (restoreStartup) {
         restoreStartup=false;
         loadWindows();
@@ -449,7 +447,7 @@ void Window::create(const Path& initial,const Tab* detached) {
     resume=false;
     if (!browse) showTool(Tool::Computer);
     if (browse) {
-        refreshDrives();
+        if (liveWindows.size()>1) refreshDrives();
         layout();
         for (int side=0;side<=int(dual);++side) start(side);
         focus(active);
@@ -581,8 +579,13 @@ void Window::layout() {
     if (!left && sidebarFocus) focus(active);
     content = {left,px(56),right,end};
     previewRect = {right,px(56),right+previewSize,end};
-    auto changes=BeginDeferWindowPos(10);
+    auto changes=BeginDeferWindowPos(12);
     const auto move=[&](HWND child,int x,int y,int w,int h) {
+        RECT previous;
+        GetWindowRect(child,&previous);
+        MapWindowPoints(nullptr,hwnd,reinterpret_cast<POINT*>(&previous),2);
+        const RECT next{x,y,x+w,y+h};
+        if (EqualRect(&previous,&next)) return;
         changes=DeferWindowPos(changes,child,nullptr,x,y,w,h,SWP_NOZORDER|SWP_NOACTIVATE|SWP_NOCOPYBITS|SWP_NOREDRAW);
     };
     const int logHeight=bottom-end-px(36);
@@ -603,6 +606,11 @@ void Window::layout() {
     for (int i = 0; i < 2; ++i) {
         auto& p = panes[i];
         const bool shown = !i || dual;
+        if (shown && !p.addressReady) {
+            p.addressReady=true;
+            SHAutoComplete(p.address,SHACF_FILESYSTEM|SHACF_AUTOSUGGEST_FORCE_ON|SHACF_AUTOAPPEND_FORCE_ON);
+            SetWindowSubclass(p.address,addressProcedure,i,reinterpret_cast<DWORD_PTR>(this));
+        }
         ShowWindow(p.list,shown?SW_SHOWNA:SW_HIDE);
         for (auto edit:{p.address,p.filter})
             ShowWindow(edit,shown && (!previewMotion.duration || GetFocus()==edit)?SW_SHOWNA:SW_HIDE);
@@ -623,7 +631,8 @@ void Window::layout() {
         const auto a = p.addressBox, f = p.filterBox;
         move(p.address, a.left+px(10), a.top+px(7), a.right-a.left-px(40),px(21));
         move(p.filter, f.left+px(31), f.top+px(7), f.right-f.left-px(56),px(21));
-        const int listY = f.bottom+px(12);
+        p.searchBar=p.current().canSaveSearch() && !isRemote(p.current().path);
+        const int listY=f.bottom+px(p.searchBar?48:12);
         move(p.list, x+px(8),listY,span-px(16),end-listY);
         move(p.empty, x+px(12),listY+px(63),span-px(24),px(60));
         if (p.width != span) {
@@ -668,6 +677,11 @@ void Window::layout() {
         }
     }
     EndDeferWindowPos(changes);
+    if (previewMotion.duration || taskMotion.duration) {
+        const RECT dirty{sidebar.right,px(56),width,height};
+        RedrawWindow(hwnd,&dirty,nullptr,RDW_ALLCHILDREN|RDW_INVALIDATE);
+        return;
+    }
     RedrawWindow(hwnd,nullptr,nullptr,RDW_ALLCHILDREN|RDW_INVALIDATE|RDW_ERASE|RDW_FRAME);
 }
 
@@ -790,7 +804,7 @@ void Window::paint(HDC dc) {
         const int searchX=groupX-px(8)-searchSpan;
         if (dual && searchX-x>=px(152)) {
             button(dc,{x,px(9),x+px(144),px(47)},CopyAcross,active,0,
-                active?L"\uE72B":L"\uE72A",tr(Text::CopyOther),false,has);
+                active?L"\uE72B":L"\uE72A",tr(active?Text::FromRight:Text::FromLeft),false,has);
         }
         glass(dc,{searchX,px(9),searchX+searchSpan,px(47)},Material::Glass);
         button(dc,{searchX,px(9),searchX+searchSpan,px(47)},Fast,active,0,L"\uE721",span<px(610)?L"":tr(Text::QuickSearch),tab().fast);
@@ -813,27 +827,64 @@ void Window::paint(HDC dc) {
         const auto r = p.area;
         const int count = static_cast<int>(p.tabs.size());
         const int fit = std::max(1,int(r.right-r.left-px(80))/px(126));
-        const int startIndex = std::max(0,p.index-fit+1);
-        const int tabWidth = std::min(px(192), int(r.right-r.left-px(80))/std::min(fit,count));
-        x = r.left+px(12);
-        const int position=x+(p.index-startIndex)*tabWidth;
-        RECT lens{position,px(59),position+tabWidth-px(3),px(93)};
+        const int startIndex=std::max(0,p.index-fit+1);
+        const bool resizing=tabSizeMotion.duration && tabSide==i && tabChange>=startIndex && tabChange<startIndex+fit;
+        const float phase=resizing?1-tabSizeMotion.value:0;
+        const int previousCount=std::max(1,count+(closingTab?1:-1));
+        const int available=r.right-r.left-px(80);
+        const int oldWidth=std::min(px(192),available/std::min(fit,previousCount));
+        const int finalWidth=std::min(px(192),available/std::min(fit,count));
+        const int tabWidth=finalWidth+int((oldWidth-finalWidth)*phase);
+        const int gap=int((closingTab?oldWidth:tabWidth)*phase);
+        const auto slot=[&](int j) {
+            const int change=closingTab && j>=tabChange?gap:!closingTab && j>tabChange?-gap:0;
+            return r.left+px(12)+(j-startIndex)*tabWidth+change;
+        };
+        const auto shift=[&](int j,int target) {
+            if (target<0) return 0;
+            if (j>dragIndex && j<=target) return -tabWidth;
+            if (j<dragIndex && j>=target) return tabWidth;
+            return 0;
+        };
+        const bool reorder=moving && drag==SwitchTab && dragSide==i && dragTarget>=0;
+        const auto offset=[&](int j) {
+            if (!reorder) return 0;
+            if (j==dragIndex) return (dragTarget-j)*tabWidth;
+            const int previous=shift(j,dragPrevious);
+            return previous+int((shift(j,dragTarget)-previous)*dragMotion.value);
+        };
+        const int position=slot(p.index)+offset(p.index);
+        const auto slotWidth=[&](int j) {
+            return !closingTab && j==tabChange?std::max(px(12),tabWidth-gap):tabWidth;
+        };
+        RECT lens{position,px(59),position+slotWidth(p.index)-px(3),px(93)};
         if (tabMotion.duration && motionSide==i && tabFrom>=startIndex && tabFrom<startIndex+fit) {
             OffsetRect(&lens,int((tabFrom-p.index)*tabWidth*(1-tabMotion.value)),0);
             const float stretch=std::max(0.f,4*tabMotion.value*(1-tabMotion.value));
             InflateRect(&lens,int(px(11)*stretch),-int(px(2)*stretch));
         }
-        glass(dc,lens,active==i?Material::Glass:Material::Input);
+        if (lens.right-lens.left>px(16)) glass(dc,lens,active==i?Material::Glass:Material::Input);
+        if (resizing && closingTab && gap>px(24)) {
+            const int startX=slot(tabChange)-gap;
+            label(dc,{startX+px(8),px(60),startX+gap-px(8),px(94)},closingName,font,muted);
+        }
         for (int j = startIndex; j < std::min(count,startIndex+fit); ++j) {
-            RECT box{x,px(59),x+tabWidth-px(3),px(94)};
+            x=slot(j)+offset(j);
+            const int span=slotWidth(j);
+            if (span<px(40)) continue;
+            RECT box{x,px(59),x+span-px(3),px(94)};
             const auto& t = p.tabs[j];
             const auto& path=t.suspended && j!=p.index?t.suspended->location.path:t.path;
             const auto name=path.has_filename()?path.filename().wstring():path.wstring();
             const auto icon=t.suspended?L"\uE711":t.pinned?L"\uE840":t.searching()?L"\uE721":L"\uE8B7";
             button(dc,{x+px(2),px(62),box.right-px(t.pinned?2:28),px(92)},SwitchTab,i,j,icon,name);
             if (!t.pinned) button(dc,{box.right-px(28),px(65),box.right-px(4),px(89)},CloseTab,i,j,L"\uE711",L"");
-            x += tabWidth;
+            if (reorder) {
+                for (int k=0;k<(t.pinned?1:2);++k)
+                    OffsetRect(&hits[hits.size()-1-k].rect,-offset(j),0);
+            }
         }
+        x=slot(std::min(count,startIndex+fit));
         button(dc,{x,px(61),x+px(32),px(93)},NewTab,i,0,L"\uE710",L"");
         if (count>fit) button(dc,{x+px(32),px(61),x+px(64),px(93)},TabMenu,i,0,L"\uE70D",L"");
         x = r.left+px(3);
@@ -881,11 +932,75 @@ void Window::paint(HDC dc) {
             button(dc,{f.right-px(26),f.top+px(4),f.right-px(2),f.bottom-px(4)},ClearFilter,i,0,L"\uE711",L"");
         button(dc,{f.right+px(3),f.top,r.right-px(5),f.bottom},current.fast?SearchHelp:Search,i,0,
                current.fast?L"\uE897":L"\uE721",L"",current.recursive);
-        if (active == i && dual) fill(dc,{r.left,r.bottom-px(2),r.right,r.bottom},accent);
+        if (p.searchBar) {
+            const int y=f.bottom+px(6);
+            const int rightEdge=r.right-px(12);
+            int nextX=r.left+px(12);
+            const int saveWidth=p.width<px(535)?px(38):px(128);
+            const int limit=rightEdge-saveWidth-px(6);
+            const auto chip=[&](const wstring& text,Command action,int index=0) {
+                if (text.empty() || nextX+px(56)>limit) return;
+                SIZE size{};
+                SelectObject(dc,captionFont);
+                GetTextExtentPoint32W(dc,text.c_str(),int(text.size()),&size);
+                const bool removable=index>0 || action==EditColumnFilter;
+                const int pad=px(removable?39:24);
+                RECT box{nextX,y,std::min(limit,nextX+std::min(px(165),int(size.cx))+pad),y+px(30)};
+                glass(dc,box,Material::Input);
+                nextX=box.right+px(6);
+                if (removable) {
+                    const RECT remove{box.right-px(25),box.top,box.right,box.bottom};
+                    hits.push_back({remove,ClearCriterion,i,action==EditColumnFilter?index+10:index,true});
+                    label(dc,remove,L"\uE711",symbolSmall,PtInRect(&remove,pointer)?ink:muted,DT_CENTER);
+                    box.right=remove.left;
+                }
+                hits.push_back({box,action,i,index,true});
+                box.left+=px(10);
+                box.right-=px(removable?1:10);
+                label(dc,box,text,captionFont,ink,DT_CENTER);
+            };
+            if (current.fast) chip(tr(Text::QuickSearch),Scope);
+            if (current.recursive) {
+                chip(tr(Text::Advanced),Search);
+                const auto& query=current.query;
+                chip(query.name,Search,1);
+                if (!query.extensions.empty()) chip(wstring(tr(Text::Extension))+L" · "+query.extensions,Search,2);
+                if (query.minimum) chip(L"≥ "+formatSize(query.minimum),Search,3);
+                if (query.maximum) chip(L"≤ "+formatSize(query.maximum),Search,4);
+                if (query.days) chip(to_wstring(query.days)+L" "+tr(Text::Days),Search,5);
+                if (!query.content.empty()) chip(wstring(tr(Text::FileContent))+L" · "+query.content,Search,6);
+            }
+            if (!current.searching()) chip(tr(Text::Current),ListOnly);
+            for (const auto& [column,rule]:current.filters) {
+                const auto text=wstring(tr(fileHeaders[column]))+L" · "+rule.value;
+                chip(text,EditColumnFilter,column);
+            }
+            if (!current.recursive) chip(L"+ "+wstring(tr(Text::Advanced)),Search);
+            const RECT save{rightEdge-saveWidth,y,rightEdge,y+px(30)};
+            glass(dc,save,Material::Input);
+            button(dc,save,SaveSearch,i,0,L"\uE74E",saveWidth>px(40)?tr(Text::SaveSearch):L"");
+        }
+        if (dual) {
+            const float part=active==i?paneMotion.value:1-paneMotion.value;
+            const int half=int((a.right-a.left-px(24))*part/2);
+            const int mid=(a.left+a.right)/2;
+            if (half>0) fill(dc,{mid-half,a.bottom-px(2),mid+half,a.bottom},selectionTint());
+        }
+        if ((networkRequest && networkRequest->side==i) ||
+            (p.loading && !current.searching() && (IsWindowVisible(p.empty) || (p.list==enteringList && previousList.dc && !reveal.duration)))) {
+            const int span=a.right-a.left-px(28);
+            const double progress=animate?std::abs(std::fmod(animationTime()/680,2.)-1):.5;
+            const int startX=a.left+px(14)+int(progress*span*.70);
+            fill(dc,{startX,a.bottom-px(2),startX+span*3/10,a.bottom},selectionTint());
+        }
     }
     if (dual) {
         RECT bar{panes[0].area.right,content.top,panes[1].area.left,content.bottom};
         fill(dc,{bar.left,std::max(bar.top,LONG(sheet+px(8))),bar.right,bar.bottom},line);
+        if (drag==Splitter || PtInRect(&bar,pointer)) {
+            const int y=(bar.top+bar.bottom)/2;
+            fill(dc,{bar.left,y-px(24),bar.right,y+px(24)},selectionTint());
+        }
         hits.push_back({bar,Splitter,active,0,true});
     }
     if (previewPart>0) {
@@ -903,9 +1018,21 @@ void Window::paint(HDC dc) {
         button(dc,{r.right-px(40),r.top+px(7),r.right-px(8),px(93)},Preview,active,0,L"\uE711",L"");
         label(dc,{r.left+px(18),px(100),r.right-px(14),px(133)},previewName,font,ink);
         label(dc,{r.left+px(18),px(133),r.right-px(12),px(157)},previewInfo,captionFont,muted);
+        const auto drawImage=[&](HDC target,const PreviewData& image) {
+            const int controls=(image.pages>1 || image.media)?px(46):0;
+            const double scale=std::min({1.,double(r.right-r.left-px(28))/image.width,
+                                         double(std::max(1L,r.bottom-px(181)-controls))/image.height});
+            const int w=int(image.width*scale),h=int(image.height*scale);
+            BITMAPINFO info{};
+            info.bmiHeader={sizeof(BITMAPINFOHEADER),image.width,-image.height,1,32,BI_RGB};
+            SetStretchBltMode(target,HALFTONE);
+            StretchDIBits(target,(r.right+r.left-w)/2,px(170),w,h,0,0,image.width,image.height,
+                          image.pixels.data(),&info,DIB_RGB_COLORS,SRCCOPY);
+        };
+        const bool paintImage=bounds.right>r.left && bounds.bottom>px(170);
+        if (previousImage && paintImage) drawImage(dc,*previousImage);
         if (detail) {
             std::lock_guard guard(detail->lock);
-            const int controls=(detail->pages>1 || detail->media)?px(46):0;
             const int middle=(r.left+r.right)/2;
             if (detail->pages>1) {
                 const int y=r.bottom-px(45);
@@ -918,15 +1045,21 @@ void Window::paint(HDC dc) {
                 glass(dc,playBox,Material::Glass);
                 button(dc,playBox,PlayMedia,active,0,mediaPlaying?L"\uE769":L"\uE768",tr(mediaPlaying?Text::PauseJob:Text::PlayMedia));
             }
-            if (!detail->pixels.empty() && bounds.right>r.left && bounds.bottom>px(170)) {
-                BITMAPINFO info{};
-                info.bmiHeader = {sizeof(BITMAPINFOHEADER), detail->width, -detail->height,1,32,BI_RGB};
-                const double scale = std::min({1.,double(r.right-r.left-px(28))/detail->width,
-                                                double(std::max(1L,r.bottom-px(181)-controls))/detail->height});
-                const int w = int(detail->width*scale), h = int(detail->height*scale);
-                SetStretchBltMode(dc,HALFTONE);
-                StretchDIBits(dc,(r.right+r.left-w)/2,px(170),w,h,0,0,detail->width,detail->height,
-                              detail->pixels.data(),&info,DIB_RGB_COLORS,SRCCOPY);
+            if (!detail->ready && !previousImage)
+                label(dc,{r.left+px(16),px(185),r.right-px(16),px(224)},tr(Text::Reading),captionFont,muted,DT_CENTER);
+            if (!detail->pixels.empty() && paintImage && !imageMotion.duration) drawImage(dc,*detail);
+            if (paintImage && imageMotion.duration && !detail->pixels.empty()) {
+                const int controls=detail->pages>1 || detail->media?px(46):0;
+                const RECT box{r.left+px(10),px(170),r.right-px(10),r.bottom-controls};
+                HDC layer{};
+                const BLENDFUNCTION blend{AC_SRC_OVER,0,BYTE(255*imageMotion.value),0};
+                BP_PAINTPARAMS params{sizeof(params),0,nullptr,&blend};
+                const auto paint=BeginBufferedPaint(dc,&box,BPBF_COMPATIBLEBITMAP,&params,&layer);
+                if (paint) {
+                    fill(layer,box,white);
+                    drawImage(layer,*detail);
+                    EndBufferedPaint(paint,TRUE);
+                }
             }
         }
     }
@@ -1036,9 +1169,26 @@ void Window::paint(HDC dc) {
 }
 
 
+void Window::setMotion() {
+    BOOL enabled=FALSE;
+    SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION,0,&enabled,0);
+    animate=motionLevel && enabled;
+    if (!animate && ticking) tick();
+    if (!animate && previousList.dc) endListMotion();
+}
+
+void Window::switchPane(int side) {
+    if (active==side) return;
+    networkRequest.reset();
+    active=side;
+    if (!dual) return;
+    play(paneMotion,160);
+    for (auto& p:panes) InvalidateRect(p.list,nullptr,FALSE);
+    InvalidateRect(hwnd,nullptr,FALSE);
+}
+
 void Window::focus(int side) {
-    if (active!=side) networkRequest.reset();
-    active = side;
+    switchPane(side);
     SetFocus(pane().list);
     SetWindowTextW(hwnd,(tab().path.wstring()+L"  —  Wclar").c_str());
     schedulePreview();
@@ -1049,6 +1199,8 @@ void Window::start(int side, bool rebuildIndex, std::shared_ptr<Scan> previousSc
     if (!previousScan && networkRequest && networkRequest->side==side) networkRequest.reset();
     auto& p = panes[side];
     auto& t = p.current();
+    if (p.entering && side==active) holdList(p.list);
+    if (!p.entering && enteringList==p.list) endListMotion();
     KillTimer(hwnd,10+side);
     KillTimer(hwnd,90+side);
     KillTimer(hwnd,40+side);
@@ -1108,7 +1260,7 @@ void Window::start(int side, bool rebuildIndex, std::shared_ptr<Scan> previousSc
     SetWindowTextW(p.empty,t.searching() ? tr(Text::SearchingFiles) : tr(Text::Reading));
     ShowWindow(p.empty,t.searching()?SW_SHOWNA:SW_HIDE);
     if (!t.searching()) SetTimer(hwnd,40+side,140,nullptr);
-    if (!p.width || bool(p.columns[4]) != (t.searching() || (t.columns&pathColumnBit)) || t.fast || p.filterBox.top==px(148)) {
+    if (!p.width || p.searchBar!=(t.canSaveSearch() && !isRemote(t.path)) || bool(p.columns[4]) != (t.searching() || (t.columns&pathColumnBit)) || t.fast || p.filterBox.top==px(148)) {
         p.width = 0;
         layout();
     }
@@ -1352,7 +1504,7 @@ void Window::navigate(Path path, bool historyStep, Path select) {
     pane().entering=true;
     pane().returning=path==t.path.parent_path();
     pathSide=active;
-    play(pathMotion,290);
+    play(pathMotion,235);
     t.setPath(std::move(path));
     t.recursive=false;
     t.fast=false;
@@ -1373,20 +1525,26 @@ void Window::openTab(Path path) {
     if (tool!=Tool::Browse) showTool(Tool::Browse);
     auto& p=pane();
     p.tabs.emplace_back(std::move(path));
-    selectTab(int(p.tabs.size())-1);
+    selectTab(int(p.tabs.size())-1,true);
 }
 
-void Window::selectTab(int index) {
+void Window::selectTab(int index,bool created) {
     if (pane().tabs[index].suspended) return showError(hwnd,tr(Text::OfflineVolume));
     networkRequest.reset();
+    if (pane().index==index && pane().scan) return focus(active);
     pane().remember();
-    pane().stop();
-    if (pane().index!=index) {
-        const int current=pane().index;
-        tabFrom=motionSide==active?current+(tabFrom-current)*(1-tabMotion.value):float(current);
-        motionSide=active;
-        play(tabMotion,410);
-        pane().entering=true;
+    const int current=pane().index;
+    tabFrom=motionSide==active?current+(tabFrom-current)*(1-tabMotion.value):float(current);
+    motionSide=active;
+    play(tabMotion,275);
+    pane().returning=index<current;
+    pane().entering=true;
+    tabSizeMotion={};
+    if (created) {
+        tabChange=index;
+        tabSide=active;
+        closingTab=false;
+        play(tabSizeMotion,190);
     }
     pane().index=index;
     pane().width=0;
@@ -1465,7 +1623,7 @@ LRESULT Window::notify(NMHDR* header) {
     case NM_SETFOCUS:
         sidebarFocus=false;
         revealTree.clear();
-        active=side;
+        switchPane(side);
         SetWindowTextW(hwnd,(tab().path.wstring()+L"  —  Wclar").c_str());
         schedulePreview();
         break;
@@ -1487,7 +1645,7 @@ LRESULT Window::notify(NMHDR* header) {
     case LVN_BEGINLABELEDITW: {
         const int row=reinterpret_cast<NMLVDISPINFOW*>(header)->item.iItem;
         if (p.loading || !p.visible[row]->folder) return TRUE;
-        active=side;
+        switchPane(side);
         beginRename(side,row);
         return !editing;
     }
@@ -1731,10 +1889,7 @@ LRESULT Window::message(UINT msg, WPARAM w, LPARAM l) {
     case WM_SETTINGCHANGE: {
         if (!theme) applyTheme(theme);
         if (preference()==Language::System && syncWindowsLanguage()) updateWindowsLanguage();
-        BOOL animation=FALSE;
-        SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION,0,&animation,0);
-        animate=animation!=FALSE;
-        if (!animate) tick();
+        setMotion();
         break;
     }
     case WM_SIZE:
@@ -1855,7 +2010,7 @@ LRESULT Window::message(UINT msg, WPARAM w, LPARAM l) {
                 return 0;
             }
             pressBox=hit.rect;
-            play(pressMotion,340);
+            play(pressMotion,160);
             if (hit.command==PlayMedia) {
                 if (detail) toggleMedia();
                 return 0;
@@ -1885,10 +2040,15 @@ LRESULT Window::message(UINT msg, WPARAM w, LPARAM l) {
         if (drag==SwitchTab || drag==Place) {
             if (!moving && abs(pt.x-dragStart.x)+abs(pt.y-dragStart.y)<px(6)) return 0;
             moving=true;
+            const int lastTarget=dragTarget;
             dragTarget=-1;
             for (const auto& hit:hits) {
                 if (hit.side!=dragSide || !PtInRect(&hit.rect,pt)) continue;
                 if (hit.command==drag || (drag==SwitchTab && hit.command==CloseTab)) dragTarget=hit.index;
+            }
+            if (drag==SwitchTab && dragTarget!=lastTarget) {
+                dragPrevious=lastTarget;
+                play(dragMotion,140);
             }
             SetCursor(LoadCursorW(nullptr,IDC_SIZEALL));
             InvalidateRect(hwnd,nullptr,FALSE);
@@ -1918,7 +2078,7 @@ LRESULT Window::message(UINT msg, WPARAM w, LPARAM l) {
             if (size_t(previousHover)<hits.size()) InvalidateRect(hwnd,&hits[previousHover].rect,FALSE);
             previousHover=hover;
             hover=next;
-            play(hoverMotion,140);
+            play(hoverMotion,110);
             hint(next<0?ShowTool:hits[next].command);
             TRACKMOUSEEVENT track{sizeof(track),TME_LEAVE,hwnd,0};
             TrackMouseEvent(&track);
@@ -1931,7 +2091,7 @@ LRESULT Window::message(UINT msg, WPARAM w, LPARAM l) {
         pointer={-1000,-1000};
         previousHover=hover;
         hover=-1;
-        play(hoverMotion,155);
+        play(hoverMotion,115);
         hint(ShowTool);
         InvalidateRect(hwnd,nullptr,FALSE);
         return 0;
@@ -1954,14 +2114,34 @@ LRESULT Window::message(UINT msg, WPARAM w, LPARAM l) {
         framePressed=frameHover=drag=0;
         InvalidateRect(hwnd,nullptr,FALSE);
         return 0;
+    case WM_MOUSEHWHEEL:
     case WM_MOUSEWHEEL: {
         POINT cursor=pt;
         ScreenToClient(hwnd,&cursor);
+        if (tool==Tool::Browse && cursor.x>=sidebar.right && cursor.x<content.right &&
+            cursor.y>=px(56) && cursor.y<px(98)) {
+            const int side=dual && cursor.x>=panes[1].area.left;
+            auto& p=panes[side];
+            p.tabWheel+=(msg==WM_MOUSEHWHEEL?1:-1)*GET_WHEEL_DELTA_WPARAM(w);
+            const int index=std::clamp(p.index+p.tabWheel/WHEEL_DELTA,0,int(p.tabs.size())-1);
+            p.tabWheel%=WHEEL_DELTA;
+            if (index!=p.index) {
+                switchPane(side);
+                selectTab(index);
+            }
+            return 0;
+        }
+        if (msg==WM_MOUSEHWHEEL) break;
         const bool inTree=PtInRect(&sidebar,cursor);
         if (!inTree && tool!=Tool::Computer) break;
         if (!inTree) cardCursor=-1;
         auto& offset=inTree?scroll:computerScroll;
-        offset=std::clamp(offset-GET_WHEEL_DELTA_WPARAM(w)*px(54)/120,0,inTree?maxScroll:computerMaxScroll);
+        const int origin=scrollMotion.duration && scrollTree==inTree?scrollTo:offset;
+        scrollTree=inTree;
+        scrollFrom=offset;
+        scrollTo=std::clamp(origin-MulDiv(GET_WHEEL_DELTA_WPARAM(w),px(54),WHEEL_DELTA),0,inTree?maxScroll:computerMaxScroll);
+        play(scrollMotion,abs(GET_WHEEL_DELTA_WPARAM(w))<WHEEL_DELTA?65:145);
+        if (!animate) offset=scrollTo;
         previousHover=hover=-1;
         hint(ShowTool);
         InvalidateRect(hwnd,nullptr,FALSE);
@@ -1976,8 +2156,8 @@ LRESULT Window::message(UINT msg, WPARAM w, LPARAM l) {
             sidebarFocus=false;
             revealTree.clear();
             if (previewMotion.duration) ShowWindow(reinterpret_cast<HWND>(l),SW_SHOWNA);
-            play(focusMotion,185);
-            active=side;
+            play(focusMotion,150);
+            switchPane(side);
             schedulePreview();
         }
         if (HIWORD(w)==EN_CHANGE && id>=220) p.current().suspended.reset();
@@ -2000,6 +2180,7 @@ LRESULT Window::message(UINT msg, WPARAM w, LPARAM l) {
         if (HIWORD(w)==EN_CHANGE && id>=220) {
             p.remember();
             p.current().filter=controlText(p.filter);
+            if (p.searchBar!=p.current().canSaveSearch() && !isRemote(p.current().path)) layout();
             p.current().top.clear();
             if (p.current().recursive && (p.limited || p.loading || !p.scan->criteria.filter.empty())) {
                 p.current().resultLimit=searchPage;
@@ -2025,6 +2206,7 @@ LRESULT Window::message(UINT msg, WPARAM w, LPARAM l) {
                 const int row=ListView_GetNextItem(p.list,-1,LVNI_SELECTED);
                 if (int(w)==active && row>=0 && p.visible[row]->path()==path) {
                     p.entering=false;
+                    if (p.list==enteringList) endListMotion();
                     ListView_EnsureVisible(p.list,row,FALSE);
                     ListView_EditLabel(p.list,row);
                 }
@@ -2036,7 +2218,9 @@ LRESULT Window::message(UINT msg, WPARAM w, LPARAM l) {
             }
             if (!p.visible.empty() || !p.loading) {
                 KillTimer(hwnd,40+w);
+                InvalidateRect(hwnd,&p.addressBox,FALSE);
                 if (p.entering && (!dual || int(w)==active)) enterList(p.list,p.returning);
+                if (p.entering && dual && int(w)!=active && enteringList==p.list) endListMotion();
                 p.entering=false;
                 p.returning=false;
             }
@@ -2128,7 +2312,7 @@ LRESULT Window::message(UINT msg, WPARAM w, LPARAM l) {
         scheduleTags();
         if (tool==Tool::Tags && !tags.empty()) beginReport(tab().path);
         if (!tags.empty()) for (auto& p:panes) InvalidateRect(p.list,nullptr,FALSE);
-        InvalidateRect(hwnd,nullptr,FALSE);
+        if (!launchMotion.duration || tool!=Tool::Computer) InvalidateRect(hwnd,nullptr,FALSE);
         return 0;
     case BranchReady:
         insertBranches();
@@ -2156,6 +2340,11 @@ LRESULT Window::message(UINT msg, WPARAM w, LPARAM l) {
         tick();
         return 0;
     case WM_TIMER:
+        if (w==94) {
+            if (!networkRequest || !animate) KillTimer(hwnd,w);
+            if (networkRequest) InvalidateRect(hwnd,&panes[networkRequest->side].addressBox,FALSE);
+            return 0;
+        }
         if (w==92 || w==93) {
             KillTimer(hwnd,w);
             auto& p=panes[w-92];
@@ -2350,8 +2539,11 @@ LRESULT Window::message(UINT msg, WPARAM w, LPARAM l) {
         if (w==40 || w==41) {
             KillTimer(hwnd,w);
             auto& p=panes[w-40];
-            if (tool==Tool::Browse && (dual || w==40) && p.loading && p.visible.empty())
-                ShowWindow(p.empty,SW_SHOWNA);
+            if (tool==Tool::Browse && (dual || w==40) && p.loading && p.visible.empty()) {
+                if (!IsWindowVisible(p.empty) && !(p.list==enteringList && previousList.dc)) ShowWindow(p.empty,SW_SHOWNA);
+                InvalidateRect(hwnd,&p.addressBox,FALSE);
+                if (animate) SetTimer(hwnd,w,32,nullptr);
+            }
             return 0;
         }
         if (w==30) {
@@ -2374,13 +2566,15 @@ LRESULT Window::message(UINT msg, WPARAM w, LPARAM l) {
         }
         if (editing) return 0;
         KillTimer(hwnd,w);
-        if (w==20) showPreview();
+        if (w==20 && preview) showPreview();
         if ((w==10 || w==11) && tool==Tool::Browse) refresh(int(w)-10);
         return 0;
     case PreviewReady:
         if (detail) {
             std::lock_guard guard(detail->lock);
             if (!detail->ready) return 0;
+            if (previousImage && !detail->pixels.empty() && animate) play(imageMotion,145);
+            if (!imageMotion.duration) previousImage.reset();
             SendMessageW(previewText,WM_SETFONT,reinterpret_cast<WPARAM>(infoPane?font:mono),FALSE);
             SetWindowTextW(previewText,detail->text.c_str());
             ShowWindow(previewText,detail->pixels.empty() && !detail->media?SW_SHOWNA:SW_HIDE);

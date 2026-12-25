@@ -265,6 +265,7 @@ void Window::openLocation(Path path,bool typed,Path shortcut) {
         networkRequest->typed=typed;
         networkRequest->shortcut=std::move(shortcut);
         networkRequest->server=server;
+        if (animate) SetTimer(hwnd,94,32,nullptr);
         std::thread([window=hwnd,request=networkRequest] {
             if (request->server) {
                 request->status=CoInitializeEx(nullptr,COINIT_MULTITHREADED);

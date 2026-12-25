@@ -338,15 +338,25 @@ void Window::schedulePreview() {
     KillTimer(hwnd,20);
     stopMedia();
     previewPage=0;
+    imageMotion={};
+    if (detail && preview && !infoPane && animate) {
+        std::lock_guard guard(detail->lock);
+        if (detail->ready && !detail->pixels.empty()) previousImage=detail;
+    }
     detail.reset();
+    if (!preview || infoPane || !animate) previousImage.reset();
     ShowWindow(previewText,SW_HIDE);
-    previewName.clear();
-    previewInfo.clear();
-    if (preview) SetTimer(hwnd,20,150,nullptr);
+    if (!previousImage) {
+        previewName.clear();
+        previewInfo.clear();
+    }
+    if (preview) SetTimer(hwnd,20,105,nullptr);
 }
 
 void Window::showPreview() {
     const auto count=ListView_GetSelectedCount(pane().list);
+    if (count!=1) previousImage.reset();
+    previewInfo.clear();
     previewName=count?tr(Text::Selected)+to_wstring(count)+tr(count==1?Text::Item:Text::Items):tr(Text::SelectFile);
     if (count==1) {
         const auto& item=*pane().visible[ListView_GetNextItem(pane().list,-1,LVNI_SELECTED)];

@@ -1,0 +1,31 @@
+name: Build Wclar x64
+description: Build the portable executable with cached libcurl and libssh2 static libraries
+runs:
+  using: composite
+  steps:
+    - name: Identify the Windows build environment
+      id: config
+      shell: pwsh
+      run: |
+        # CMake exports absolute paths and MSVC /GL objects require the same toolchain.
+        $cmake = (Get-Content CMakeLists.txt -Raw) -replace 'project\(Wclar VERSION [0-9.]+', 'project(Wclar'
+        $key = "$env:GITHUB_WORKSPACE`n$cmake" | git hash-object --stdin
+        "key=remote-x64-$env:ImageVersion-$key-${{ hashFiles('scripts/build.cmd') }}" >> $env:GITHUB_OUTPUT
+    - name: Cache static network libraries
+      id: remote
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        key: ${{ steps.config.outputs.key }}
+        path: |
+          .cache/build/remote-targets.cmake
+          .cache/build/curl-build/lib/libcurl.lib
+          .cache/build/ssh-build/src/libssh2.lib
+          .cache/build/curl-src/include
+          .cache/build/ssh-src/include
+          .cache/build/curl-license.txt
+          .cache/build/libssh2-license.txt
+    - name: Build x64
+      shell: pwsh
+      env:
+        WCLAR_REMOTE_CACHE_HIT: ${{ steps.remote.outputs.cache-hit == 'true' }}
+      run: .\scripts\build.cmd

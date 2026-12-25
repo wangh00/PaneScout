@@ -107,7 +107,7 @@ void Window::tabAction(int action) {
         copy.pinned=false;
         p.tabs.insert(p.tabs.begin()+menuTab+1,std::move(copy));
         if (p.index>menuTab) ++p.index;
-        return selectTab(menuTab+1);
+        return selectTab(menuTab+1,true);
     }
     p.remember();
     const bool replace=p.index!=menuTab && !p.current().pinned && (action==4 || p.index>menuTab);

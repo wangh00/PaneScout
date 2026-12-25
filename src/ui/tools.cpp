@@ -124,7 +124,7 @@ void Window::showTool(Tool next) {
         if (tool==Tool::Shell) return layout();
         if (tool==Tool::Computer) {
             computerScroll=0;
-            if (ejecting.empty()) refreshDrives();
+            if (ejecting.empty() && (!firstFrame || liveWindows.size()>1)) refreshDrives();
             layout();
             SetFocus(hwnd);
             return;

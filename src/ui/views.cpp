@@ -78,6 +78,7 @@ void Window::setFilter(int option) {
     }
     if (option>=firstValue) t.filters[filterColumn]={option,choices[option-firstValue]};
     choices.clear();
+    if (p.searchBar!=t.canSaveSearch()) layout();
     InvalidateRect(ListView_GetHeader(p.list),nullptr,FALSE);
     const bool propertiesChanged=filterColumn>=9 || (option==2 && !p.scan->criteria.filters.empty() &&
         p.scan->criteria.filters.rbegin()->first>=9);
@@ -515,11 +516,16 @@ LRESULT Window::drawGrid(Pane& p,NMLVCUSTOMDRAW& drawing) {
         drawCheck(dc,{box.left,top,box.left+px(21),top+px(21)},selected);
     const auto mask=tagMask(path);
     int dot=0;
-    for (int i=0;i<allTags;++i) if (mask&(1u<<i)) tagDot(dc,box.right-px(8+dot++*8),top+px(9),px(9),i);
+    const int tagY=horizontal?(mode==5?(box.top+box.bottom)/2:box.top+cellHeight/4):top+px(9);
+    for (int i=allTags-1;i>=0;--i) {
+        if (!(mask&(1u<<i))) continue;
+        tagDot(dc,box.right-px(10+dot*12),tagY,px(10),i);
+        ++dot;
+    }
     const auto name=extensions || entry.directory()?entry.name:Path(entry.name).stem().native();
     if (horizontal) {
         box.left=cx+p.gridSide/2+px(10);
-        box.right-=px(8+dot*8);
+        box.right-=px(8+dot*12);
         if (mode==5) {
             label(dc,box,name,font,ink);
             return CDRF_SKIPDEFAULT;

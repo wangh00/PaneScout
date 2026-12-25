@@ -77,6 +77,11 @@ document.addEventListener("keydown", event => {
   }
 });
 
+const screenshotVersion = new URL(screenImage.src).search;
+function screenshot(view) {
+  return view + (root.lang === "en" ? "-en" : "") + ".png" + screenshotVersion;
+}
+
 tabs.forEach((tab, index) => {
   tab.onclick = () => {
     if (tab.getAttribute("aria-pressed") === "true") return;
@@ -84,7 +89,7 @@ tabs.forEach((tab, index) => {
       item.setAttribute("aria-pressed", String(index === i));
       descriptions[i].hidden = index !== i;
     });
-    screenImage.src = tab.dataset.shot + ".png";
+    screenImage.src = screenshot(tab.dataset.shot);
     screenImage.alt = tab.textContent;
   };
 });
@@ -182,7 +187,14 @@ function setLanguage(english) {
     node.dataset.zhLabel ??= node.getAttribute("aria-label");
     node.setAttribute("aria-label", english ? node.dataset.label : node.dataset.zhLabel);
   }
-  screenImage.alt = document.querySelector('[aria-pressed="true"]').textContent;
+  const active = document.querySelector('[data-shot][aria-pressed="true"]');
+  screenImage.src = screenshot(active.dataset.shot);
+  screenImage.alt = active.textContent;
+  for (const image of document.querySelectorAll("img[data-view]")) {
+    image.src = screenshot(image.dataset.view);
+    image.dataset.zhAlt ??= image.alt;
+    image.alt = english ? image.dataset.alt : image.dataset.zhAlt;
+  }
   search.placeholder = search.getAttribute("aria-label");
   clearInterval(typing);
   search.value = "";

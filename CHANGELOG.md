@@ -1,5 +1,29 @@
 # Changelog
 
+## v1.0.4
+
+**[Download / 下载 Wclar.exe · Windows x64](https://github.com/wangh00/Wclar/releases/download/v1.0.4/Wclar.exe)** · [Website / 官网](https://wclar.whyyzs.de/)
+
+### English
+
+- **A steadier first launch.** Wclar draws the window and its controls before fading in. Drive details load in the background without moving the labels on each card.
+- **Clearer file lists.** Color tags sit side by side at the right edge of the Name column. Scrolling or moving quickly across folders no longer leaves a trail of highlighted rows.
+- **Copy in the right direction.** In split view, the active pane is marked and the copy button says “Copy to right” or “Copy to left” to show where files will go.
+- **Refine a search in place.** Review active conditions above the results. Remove one condition or column filter at a time, then save the remaining search.
+- **Choose how Wclar looks and moves.** The new Settings sidebar groups options by task. In Appearance, choose one of four accent colors and set motion to Standard, Reduced or Off. Tab changes, scrolling and image previews have smoother transitions.
+
+For a new installation, download only `Wclar.exe`. The identical `PaneScout.exe` keeps older installations up to date.
+
+### 中文说明
+
+- **首次启动更平稳**。主窗口和控件绘制完成后再淡入。磁盘信息在后台读取，容量显示出来时，卡片上的文字不再上下跳动。
+- **文件列表更清晰**。多个颜色标签并排显示在「名称」列最右侧。修复了滚动列表或快速划过多个文件夹后，旧行残留灰色底色的问题。
+- **双栏复制方向更明确**。当前操作栏有高亮标记，复制按钮会随之显示「复制到右栏」或「复制到左栏」。
+- **逐项调整搜索条件**。在结果上方查看当前条件，单独移除某项搜索条件或列筛选，再保存调整后的搜索。
+- **自定义外观和动效**。新版设置按功能分组，可在「外观」中选择灰蓝、蓝色、青绿或紫色强调色，动画效果可选标准、轻柔或关闭。优化了标签页切换、列表滚动和图片预览的过渡效果。
+
+首次下载只需选择 `Wclar.exe`。同一版本的 `PaneScout.exe` 内容完全相同，供旧版自动更新使用。
+
 ## v1.0.3
 
 **[Download / 下载 Wclar.exe · Windows x64](https://github.com/wangh00/Wclar/releases/download/v1.0.3/Wclar.exe)** · [Website / 官网](https://wclar.whyyzs.de/)

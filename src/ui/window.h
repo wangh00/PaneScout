@@ -48,7 +48,7 @@ enum Command {
     ShowProtected, MapDrive, TerminalCmd, TerminalPS, TerminalWT, FullScreen, ColumnFilter, History, PortableDevices, NetworkPage, UsePane,
     NetworkPlaces, TabActions, RetryTask, ViewGeneral, ViewPictures, ViewMusic, ViewVideos,
     PasteLink, QueueMenu, UnlockDrive, ListOnly, EditQuickAccess, MoreResults, QuickMenu, GroupParent, ShareFiles, EditTitle, EditAuthor, EditRating,
-    SaveSearch, LoadSearch, RemoveSearch, SyncFolders, FileHashes, RemoteConnections, RemoteUpload, RemoteDownload
+    SaveSearch, LoadSearch, RemoveSearch, SyncFolders, FileHashes, RemoteConnections, RemoteUpload, RemoteDownload, EditColumnFilter, ClearCriterion
 };
 
 struct CommandOption {
@@ -147,6 +147,7 @@ struct Pane {
     HWND list{}, address{}, filter{}, empty{};
     vector<Tab> tabs;
     vector<std::pair<RECT,Path>> crumbs;
+    bool addressReady=false;
     int hotCrumb=-1;
     vector<RECT> arrows;
     std::deque<Entry> headings;
@@ -160,6 +161,7 @@ struct Pane {
     int gridSide=0,groupColumns=1;
     int gridColumns() const;
     bool scrolling=false,restoringResults=false;
+    int tabWheel=0;
     void populateRows();
     void updateSizeRows();
     bool grouped() const;
@@ -183,7 +185,7 @@ struct Pane {
     std::unordered_set<wstring> otherTypes;
     MediaValues media;
     bool loading = false, rebuilding = false, failed = false, entering = true;
-    bool returning = false;
+    bool returning = false,searchBar=false;
     wstring summary;
     size_t scanned=0;
     unsigned skipped=0;
@@ -410,6 +412,18 @@ struct Transition {
     float value=1;
 };
 
+struct ListSnapshot {
+    ListSnapshot()=default;
+    ListSnapshot(const ListSnapshot&)=delete;
+    ListSnapshot& operator=(const ListSnapshot&)=delete;
+    HDC dc{};
+    RECT area{};
+    void reset();
+    void allocate(HDC source,RECT size);
+    void capture(HWND list);
+    ~ListSnapshot() { reset(); }
+};
+
 struct Window {
     HWND hwnd{}, previewText{}, log{}, results{}, tooltips{};
     HFONT font{}, strong{}, icons{}, captionFont{}, mono{}, titleFont{}, symbolSmall{};
@@ -544,7 +558,7 @@ struct Window {
     vector<std::pair<wstring,Tab>> searches;
     vector<Hit> hits;
     std::shared_ptr<PreviewQueue> previews;
-    std::shared_ptr<PreviewData> detail;
+    std::shared_ptr<PreviewData> detail,previousImage;
     wstring previewName, previewInfo;
     HWND mediaHost{};
     std::shared_ptr<Playback> player;
@@ -607,7 +621,20 @@ struct Window {
     ULONGLONG scanStarted=0;
     wstring tip;
     Transition tabMotion, hoverMotion, sideMotion, reveal, graphMotion, focusMotion, pressMotion, filterMotion;
+    Transition rowMotion,scrollMotion,wheelMotion,tabSizeMotion,dragMotion,paneMotion,imageMotion;
+    int scrollFrom=0,scrollTo=0,wheelDistance=0;
+    float wheelRemainder=0;
+    int wheelOffset() const;
+    bool scrollTree=false;
+    int tabChange=-1,tabSide=0,dragPrevious=-1;
+    bool closingTab=false;
+    wstring closingName;
+    int motionLevel=2,accentIndex=0;
+    COLORREF selectionTint() const;
+    void setMotion();
+    void switchPane(int side);
     Transition previewMotion, taskMotion, treeMotion, pathMotion, launchMotion;
+    bool firstFrame=true;
     POINT launchPosition{};
     void finishLaunch();
     int foldIndex=-2, foldCount=0, pathSide=0;
@@ -644,9 +671,12 @@ struct Window {
     int motionSide=0, previousHover=-1;
     int sideTarget=-1, sideFrom=-1;
     HWND enteringList{};
-    HDC listFrame{};
+    ListSnapshot previousList, listFrame;
+    HWND hotBar{};
+    void holdList(HWND list);
+    void endListMotion();
     int slideDirection=1;
-    void clearListFrame();
+    void clearListFrame() { listFrame.reset(); }
     vector<Path> cutPaths;
     DWORD pendingClipboard=0;
     vector<Path> remainingCut;
@@ -657,7 +687,8 @@ struct Window {
     wstring typeName(const Path& path,DWORD attributes);
     void applyIcons();
     int rowImage(const Path& path,DWORD attributes);
-    HWND hoverList{};
+    HWND hoverList{},previousListHover{};
+    int previousRow=-1;
     POINT listPointer{};
     int hoverRow=-1;
     void trackRow(HWND list,POINT point);
@@ -666,6 +697,7 @@ struct Window {
     void play(Transition& motion,int milliseconds);
     void tick();
     void enterList(HWND list,bool returning=false);
+    std::array<RECT,columnCount> cells{};
     LRESULT styleRows(NMLVCUSTOMDRAW& drawing);
 
     int px(int value) const { return MulDiv(value, dpi, 96); }
@@ -690,7 +722,7 @@ struct Window {
     void scopeMenu();
     void refresh(int side);
     void navigate(Path path, bool historyStep = false, Path select = {});
-    void selectTab(int index);
+    void selectTab(int index,bool created=false);
     void toggleDual();
     void schedulePreview();
     void showPreview();

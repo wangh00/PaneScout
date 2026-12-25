@@ -566,13 +566,9 @@ void Window::button(HDC dc,RECT r,Command cmd,int side,int index,const wstring& 
     const float hoverAmount=hover==id?hoverMotion.value:previousHover==id?1-hoverMotion.value:0;
     const bool hot=hover==id && enabled;
     hits.push_back({r,cmd,side,index,enabled});
-    if (moving && drag==cmd && side==dragSide && dragTarget==index) {
-        const int marker=index>dragIndex?r.right:r.left;
-        if (cmd==SwitchTab) fill(dc,{marker-px(2),r.top,marker,r.bottom},accent);
-        if (cmd==Place) {
-            const int y=index>dragIndex?r.bottom:r.top;
-            fill(dc,{r.left,y-px(2),r.right,y},accent);
-        }
+    if (moving && drag==Place && cmd==Place && side==dragSide && dragTarget==index) {
+        const int y=index>dragIndex?r.bottom:r.top;
+        fill(dc,{r.left,y-px(2),r.right,y},accent);
     }
     if (r.right<=bounds.left || r.left>=bounds.right || r.bottom<=bounds.top || r.top>=bounds.bottom) return;
     const bool primary=cmd==NewMenu;
@@ -650,7 +646,6 @@ void Window::trackRow(HWND list,POINT point) {
         }
     }
     if (list==hoverList && row==hoverRow) return;
-    if (list==enteringList || hoverList==enteringList) clearListFrame();
     const auto redraw=[](HWND control,int index) {
         RECT row;
         if (index<0 || !ListView_GetItemRect(control,index,&row,LVIR_BOUNDS)) return;
@@ -660,6 +655,11 @@ void Window::trackRow(HWND list,POINT point) {
         row.right=area.right;
         InvalidateRect(control,&row,FALSE);
     };
+    if (rowMotion.duration) redraw(previousListHover,previousRow);
+    previousListHover=hoverList;
+    previousRow=hoverRow;
+    rowMotion={};
+    if (!wheelMotion.duration && !reveal.duration) play(rowMotion,110);
     redraw(hoverList,hoverRow);
     hoverList=list;
     hoverRow=row;
@@ -667,12 +667,58 @@ void Window::trackRow(HWND list,POINT point) {
     redraw(list,row);
 }
 
-void Window::clearListFrame() {
-    if (!listFrame) return;
-    const auto bitmap=GetCurrentObject(listFrame,OBJ_BITMAP);
-    DeleteDC(listFrame);
+void ListSnapshot::reset() {
+    if (!dc) return;
+    const auto bitmap=GetCurrentObject(dc,OBJ_BITMAP);
+    DeleteDC(dc);
     DeleteObject(bitmap);
-    listFrame=nullptr;
+    dc=nullptr;
+}
+
+void ListSnapshot::allocate(HDC source,RECT size) {
+    if (dc && EqualRect(&area,&size)) return;
+    reset();
+    area=size;
+    if (IsRectEmpty(&area)) return;
+    const auto bitmap=CreateCompatibleBitmap(source,area.right,area.bottom);
+    if (!bitmap) return;
+    dc=CreateCompatibleDC(source);
+    SelectObject(dc,bitmap);
+}
+
+void ListSnapshot::capture(HWND list) {
+    RECT size;
+    GetClientRect(list,&size);
+    const auto source=GetDC(list);
+    allocate(source,size);
+    if (dc) BitBlt(dc,0,0,size.right,size.bottom,source,0,0,SRCCOPY);
+    ReleaseDC(list,source);
+}
+
+void Window::endListMotion() {
+    reveal={};
+    wheelMotion={};
+    wheelRemainder=0;
+    previousList.reset();
+    clearListFrame();
+    if (enteringList) InvalidateRect(enteringList,nullptr,FALSE);
+    enteringList=nullptr;
+}
+
+void Window::holdList(HWND list) {
+    if (!animate || !IsWindowVisible(list)) return;
+    if (!ListView_GetItemCount(list) && !previousList.dc) return;
+    if (enteringList!=list) endListMotion();
+    enteringList=list;
+    previousList.capture(list);
+    reveal={};
+    wheelMotion={};
+    wheelRemainder=0;
+    clearListFrame();
+}
+
+int Window::wheelOffset() const {
+    return int(std::round(wheelRemainder+(wheelDistance-wheelRemainder)*(1-wheelMotion.value)));
 }
 
 static void paintListTransition(Window& window,HWND list) {
@@ -681,38 +727,94 @@ static void paintListTransition(Window& window,HWND list) {
     RECT area,header;
     GetClientRect(list,&area);
     GetWindowRect(ListView_GetHeader(list),&header);
-    area.top=header.bottom-header.top;
-    auto& frame=window.listFrame;
+    area.top=IsWindowVisible(ListView_GetHeader(list))?header.bottom-header.top:0;
+    const auto& old=window.previousList;
+    if (!window.reveal.duration && !window.wheelMotion.duration) {
+        if (area.right>old.area.right || area.bottom>old.area.bottom) fill(dc,area,white);
+        BitBlt(dc,0,area.top,std::min(area.right,old.area.right),std::min(area.bottom,old.area.bottom)-area.top,
+               old.dc,0,area.top,SRCCOPY);
+        EndPaint(list,&ps);
+        return;
+    }
+    auto& frame=window.listFrame.dc;
     if (!frame) {
-        frame=CreateCompatibleDC(dc);
-        const auto bitmap=CreateCompatibleBitmap(dc,area.right,area.bottom);
-        SelectObject(frame,bitmap);
+        window.listFrame.allocate(dc,{0,0,area.right,area.bottom});
+        if (!frame) {
+            EndPaint(list,&ps);
+            window.endListMotion();
+            return;
+        }
         fill(frame,area,white);
         DefSubclassProc(list,WM_PRINTCLIENT,reinterpret_cast<WPARAM>(frame),PRF_CLIENT);
     }
-    const float remaining=1-window.reveal.value;
-    const int shift=window.slideDirection*int(std::round(window.px(32)*remaining));
-    const int width=area.right-std::abs(shift),height=area.bottom-area.top;
-    const BYTE alpha=BYTE(255-std::round(172*remaining*remaining));
-    if (!shift && alpha==255) {
-        BitBlt(dc,0,area.top,width,height,frame,0,area.top,SRCCOPY);
-        EndPaint(list,&ps);
-        window.reveal={};
-        window.clearListFrame();
-        return;
-    }
+    const bool scrolling=window.wheelMotion.duration!=0;
+    const int width=area.right,height=area.bottom-area.top;
     HDC buffer{};
     const auto paint=BeginBufferedPaint(dc,&area,BPBF_COMPATIBLEBITMAP,nullptr,&buffer);
     const auto target=paint?buffer:dc;
-    fill(target,area,white);
-    GdiAlphaBlend(target,std::max(0,shift),area.top,width,height,frame,std::max(0,-shift),area.top,
-                  width,height,{AC_SRC_OVER,0,alpha,0});
+    if (scrolling) {
+        const int dy=window.wheelOffset();
+        const int edge=dy>0?area.top:area.bottom+dy;
+        const int from=dy>0?area.top+window.wheelDistance-dy:area.bottom+window.wheelDistance;
+        BitBlt(target,0,edge,width,std::abs(dy),old.dc,0,from,SRCCOPY);
+        BitBlt(target,0,area.top+std::max(0,dy),width,height-std::abs(dy),
+               frame,0,area.top+std::max(0,-dy),SRCCOPY);
+    }
+    if (!scrolling) {
+        const float remaining=1-window.reveal.value;
+        const int shift=window.slideDirection*int(std::round(window.px(30)*remaining));
+        const int retreat=window.slideDirection*int(std::round(window.px(12)*(1-remaining)));
+        fill(target,area,white);
+        if (old.dc) {
+            const int w=std::min(width,int(old.area.right))-std::abs(retreat);
+            const int h=std::min(height,int(old.area.bottom-area.top));
+            if (w>0 && h>0) BitBlt(target,std::max(0,-retreat),area.top,w,h,old.dc,std::max(0,retreat),area.top,SRCCOPY);
+        }
+        const BYTE opacity=BYTE(255-std::round((old.dc?255:65)*remaining));
+        GdiAlphaBlend(target,std::max(0,shift),area.top,width-std::abs(shift),height,frame,
+                      std::max(0,-shift),area.top,width-std::abs(shift),height,{AC_SRC_OVER,0,opacity,0});
+    }
     if (paint) EndBufferedPaint(paint,TRUE);
     EndPaint(list,&ps);
 }
 
 static LRESULT CALLBACK listProcedure(HWND list,UINT msg,WPARAM w,LPARAM l,UINT_PTR id,DWORD_PTR data) {
     auto& window=*reinterpret_cast<Window*>(data);
+    if (msg==WM_NCMOUSEMOVE && w==HTVSCROLL && window.hotBar!=list) {
+        window.hotBar=list;
+        TRACKMOUSEEVENT track{sizeof(track),TME_LEAVE|TME_NONCLIENT,list,0};
+        TrackMouseEvent(&track);
+        RedrawWindow(list,nullptr,nullptr,RDW_FRAME|RDW_INVALIDATE);
+    }
+    if (msg==WM_NCMOUSELEAVE && window.hotBar==list) {
+        window.hotBar=nullptr;
+        RedrawWindow(list,nullptr,nullptr,RDW_FRAME|RDW_INVALIDATE);
+    }
+    if (msg==WM_NCPAINT && (GetWindowLongW(list,GWL_STYLE)&WS_VSCROLL)) {
+        const auto result=DefSubclassProc(list,msg,w,l);
+        SCROLLBARINFO bar{sizeof(bar)};
+        if (!GetScrollBarInfo(list,OBJID_VSCROLL,&bar) || bar.rgstate[0]&STATE_SYSTEM_INVISIBLE) return result;
+        RECT box;
+        GetWindowRect(list,&box);
+        OffsetRect(&bar.rcScrollBar,-box.left,-box.top);
+        const auto dc=GetWindowDC(list);
+        const auto r=bar.rcScrollBar;
+        const bool hot=window.hotBar==list;
+        const int x=(r.left+r.right)/2;
+        const int radius=window.px(hot?4:2);
+        fill(dc,r,white);
+        SelectObject(dc,GetStockObject(DC_BRUSH));
+        SelectObject(dc,GetStockObject(NULL_PEN));
+        SetDCBrushColor(dc,hot?muted:night?RGB(92,95,103):RGB(188,192,199));
+        RoundRect(dc,x-radius,r.top+bar.xyThumbTop,x+radius+1,r.top+bar.xyThumbBottom,radius*2,radius*2);
+        if (hot) {
+            SetBkMode(dc,TRANSPARENT);
+            label(dc,{r.left,r.top,r.right,r.top+bar.dxyLineButton},L"\uE70E",window.symbolSmall,muted,DT_CENTER);
+            label(dc,{r.left,r.bottom-bar.dxyLineButton,r.right,r.bottom},L"\uE70D",window.symbolSmall,muted,DT_CENTER);
+        }
+        ReleaseDC(list,dc);
+        return result;
+    }
     if (window.wallpaper && (msg==WM_MOUSEWHEEL || msg==WM_VSCROLL || msg==WM_HSCROLL ||
         msg==LVM_SCROLL || msg==LVM_ENSUREVISIBLE || msg==WM_KEYDOWN))
         InvalidateRect(list,nullptr,FALSE);
@@ -735,6 +837,68 @@ static LRESULT CALLBACK listProcedure(HWND list,UINT msg,WPARAM w,LPARAM l,UINT_
         if ((p.gridSide || (p.current().columns&lazyColumns)) && (msg==WM_MOUSEWHEEL || msg==WM_VSCROLL)) {
             p.scrolling=true;
             SetTimer(window.hwnd,64+side,125,nullptr);
+        }
+        if (msg==WM_MOUSEWHEEL && window.animate && !window.editing && p.gridSide && !p.loading && !(GET_KEYSTATE_WPARAM(w)&MK_SHIFT)) {
+            const int top=GetScrollPos(list,SB_VERT);
+            const int pending=window.enteringList==list?window.wheelOffset():0;
+            window.endListMotion();
+            window.previousList.capture(list);
+            const auto result=DefSubclassProc(list,msg,w,l);
+            const int distance=GetScrollPos(list,SB_VERT)-top+pending;
+            if (window.previousList.dc && distance && std::abs(distance)<window.previousList.area.bottom) {
+                window.enteringList=list;
+                window.wheelDistance=distance;
+                window.play(window.wheelMotion,120);
+            }
+            if (!window.wheelMotion.duration) window.previousList.reset();
+            if (window.hoverList==list) window.trackRow(list,window.listPointer);
+            InvalidateRect(list,nullptr,FALSE);
+            return result;
+        }
+        if (msg==WM_MOUSEWHEEL && window.animate && !p.gridSide && !p.loading &&
+            !window.editing && !(GET_KEYSTATE_WPARAM(w)&MK_SHIFT)) {
+            UINT lines=3;
+            SystemParametersInfoW(SPI_GETWHEELSCROLLLINES,0,&lines,0);
+            const int page=ListView_GetCountPerPage(list);
+            if (lines!=WHEEL_PAGESCROLL && page>1) {
+                const int first=ListView_GetTopIndex(list);
+                RECT row;
+                if (!ListView_GetItemRect(list,first,&row,LVIR_BOUNDS)) return 0;
+                const int height=row.bottom-row.top;
+                const bool continuing=window.enteringList==list && window.wheelMotion.duration;
+                const float previous=continuing?window.wheelRemainder:0;
+                const int pending=continuing?window.wheelOffset():0;
+                const int delta=GET_WHEEL_DELTA_WPARAM(w);
+                const bool precise=std::abs(delta)<WHEEL_DELTA;
+                const float pixels=-float(delta)*lines*height/WHEEL_DELTA-previous;
+                const int steps=delta<0?int(std::ceil(pixels/height)):int(std::floor(pixels/height));
+                if (!continuing) window.endListMotion();
+                window.enteringList=nullptr;
+                window.wheelMotion={};
+                window.wheelRemainder=0;
+                window.previousList.capture(list);
+                if (steps) {
+                    window.clearListFrame();
+                    ListView_Scroll(list,0,steps*height);
+                }
+                const auto distance=(ListView_GetTopIndex(list)-first)*height+pending;
+                if (window.previousList.dc && distance && std::abs(distance)<page*height) {
+                    window.enteringList=list;
+                    window.wheelDistance=distance;
+                    if (precise && ListView_GetTopIndex(list)==first+steps)
+                        window.wheelRemainder=steps*height-pixels;
+                    window.play(window.wheelMotion,precise?58:145);
+                }
+                if (!window.wheelMotion.duration) window.endListMotion();
+                InvalidateRect(list,nullptr,FALSE);
+                return 0;
+            }
+        }
+        if (window.enteringList==list && window.wheelMotion.duration &&
+            (msg==WM_MBUTTONUP || msg==WM_LBUTTONDOWN || msg==WM_LBUTTONDBLCLK || msg==WM_RBUTTONDOWN)) {
+            const int dy=window.wheelOffset();
+            window.endListMotion();
+            ListView_Scroll(list,0,-dy);
         }
         if (msg==WM_MBUTTONUP || msg==WM_LBUTTONDOWN || msg==WM_LBUTTONDBLCLK || msg==WM_RBUTTONDOWN) {
             const int row=p.itemAt({GET_X_LPARAM(l),GET_Y_LPARAM(l)});
@@ -793,19 +957,19 @@ static LRESULT CALLBACK listProcedure(HWND list,UINT msg,WPARAM w,LPARAM l,UINT_
     if ((msg==WM_SIZE || msg==WM_MOUSEWHEEL || msg==WM_VSCROLL || msg==LVM_ENSUREVISIBLE || msg==LVM_SCROLL) &&
         (list==window.panes[0].list || list==window.panes[1].list))
         window.scheduleSizes(list==window.panes[1].list);
-    if (window.enteringList==list && window.reveal.duration) {
+    if (window.enteringList==list && window.wheelMotion.duration && msg==LVM_SETITEMCOUNT) window.endListMotion();
+    if (window.enteringList==list && (window.reveal.duration || window.previousList.dc)) {
         if (msg==LVM_SETITEMCOUNT || msg==LVM_SETITEMSTATE || msg==LVM_REDRAWITEMS || msg==WM_SIZE ||
             msg==LVM_ENSUREVISIBLE || msg==WM_SETFONT)
             window.clearListFrame();
         if (msg==WM_MOUSEWHEEL || msg==WM_VSCROLL || msg==WM_HSCROLL || msg==WM_KEYDOWN ||
-            msg==WM_LBUTTONDOWN || msg==WM_RBUTTONDOWN || msg==LVM_SCROLL || msg==LVM_SETCOLUMNWIDTH ||
+            msg==WM_LBUTTONDOWN || msg==WM_RBUTTONDOWN || (msg==LVM_SCROLL && (window.wheelMotion.duration || window.reveal.duration)) ||
+            (msg==WM_SIZE && (window.wheelMotion.duration || window.reveal.duration)) ||
             (msg==WM_NOTIFY && reinterpret_cast<NMHDR*>(l)->code==HDN_BEGINTRACKW) ||
             (msg==WM_SHOWWINDOW && !w)) {
-            window.reveal={};
-            window.clearListFrame();
-            InvalidateRect(list,nullptr,FALSE);
+            window.endListMotion();
         }
-        if (msg==WM_PAINT && ListView_GetItemCount(list)>0) {
+        if (msg==WM_PAINT && (window.previousList.dc || ListView_GetItemCount(list)>0)) {
             paintListTransition(window,list);
             return 0;
         }
@@ -854,6 +1018,7 @@ static LRESULT CALLBACK listProcedure(HWND list,UINT msg,WPARAM w,LPARAM l,UINT_
     if (window.wallpaper && window.backdropLayout.right && !(draw.uItemState&CDIS_HOT))
         window.paintPaper(header->hwndFrom,draw.hdc,r);
     fill(draw.hdc,{r.left,r.bottom-1,r.right,r.bottom},line);
+    if (r.right>r.left) fill(draw.hdc,{r.right-1,r.top+window.px(5),r.right,r.bottom-window.px(5)},line);
     wchar_t title[80]{};
     HDITEMW item{HDI_TEXT|HDI_FORMAT};
     item.pszText=title;
@@ -874,7 +1039,7 @@ static LRESULT CALLBACK listProcedure(HWND list,UINT msg,WPARAM w,LPARAM l,UINT_
         label(draw.hdc,r,item.fmt&HDF_SORTUP?L"\uE70E":L"\uE70D",window.symbolSmall,muted,DT_RIGHT);
         r.right-=window.px(16);
     }
-    label(draw.hdc,r,title,window.captionFont,muted);
+    label(draw.hdc,r,title,window.captionFont,item.fmt&(HDF_SORTUP|HDF_SORTDOWN)?ink:muted);
     return CDRF_SKIPDEFAULT;
 }
 
@@ -899,7 +1064,7 @@ void Window::requestFrame() {
 
 void Window::play(Transition& motion,int milliseconds) {
     if (!animate) return;
-    motion={animationTime(),milliseconds,0};
+    motion={animationTime(),motionLevel==1?milliseconds*2/3:milliseconds,0};
     if (ticking) return;
     ticking=true;
     if (!frameTimerChecked) {
@@ -918,7 +1083,7 @@ void Window::play(Transition& motion,int milliseconds) {
     DEVMODEW mode{};
     mode.dmSize=sizeof(mode);
     EnumDisplaySettingsW(monitor.szDevice,ENUM_CURRENT_SETTINGS,&mode);
-    framePeriod=1000.0/std::clamp(mode.dmDisplayFrequency,60ul,144ul);
+    framePeriod=1000.0/std::clamp(mode.dmDisplayFrequency,60ul,240ul);
     nextFrame=motion.start;
     requestFrame();
 }
@@ -927,7 +1092,8 @@ void Window::tick() {
     const auto now=animationTime();
     bool running=false;
     const bool resizing=taskMotion.duration || previewMotion.duration;
-    for (auto motion:{&launchMotion,&tabMotion,&sideMotion,&hoverMotion,&focusMotion,&graphMotion,&reveal,&pressMotion,&filterMotion,&taskMotion,&previewMotion,&treeMotion,&pathMotion}) {
+    for (auto motion:{&launchMotion,&tabMotion,&sideMotion,&hoverMotion,&focusMotion,&graphMotion,&reveal,&pressMotion,&filterMotion,&taskMotion,&previewMotion,&treeMotion,&pathMotion,
+                      &rowMotion,&scrollMotion,&wheelMotion,&tabSizeMotion,&dragMotion,&paneMotion,&imageMotion}) {
         if (!motion->duration) continue;
         const float previous=motion->value;
         const float t=float((now-motion->start)/motion->duration);
@@ -952,9 +1118,54 @@ void Window::tick() {
             continue;
         }
         if (motion==&treeMotion && !motion->duration) finishFold();
+        if (motion==&wheelMotion) {
+            if (!motion->duration && animate && std::abs(wheelRemainder)>=1) {
+                wheelDistance=int(std::round(wheelRemainder));
+                const int height=px(compact?24:36);
+                if (std::abs(wheelDistance)>height/2) {
+                    const int shift=wheelDistance>0?-height:height;
+                    const auto list=enteringList;
+                    enteringList=nullptr;
+                    previousList.capture(list);
+                    clearListFrame();
+                    ListView_Scroll(list,0,shift);
+                    enteringList=list;
+                    wheelDistance+=shift;
+                }
+                wheelRemainder=0;
+                if (wheelDistance) {
+                    play(wheelMotion,110);
+                    running=true;
+                }
+            }
+            if (!motion->duration) endListMotion();
+            if (enteringList) InvalidateRect(enteringList,nullptr,FALSE);
+            continue;
+        }
+        if (motion==&scrollMotion) {
+            auto& position=scrollTree?scroll:computerScroll;
+            position=std::clamp(int(std::round(scrollFrom+(scrollTo-scrollFrom)*motion->value)),0,scrollTree?maxScroll:computerMaxScroll);
+            InvalidateRect(hwnd,scrollTree?&sidebar:&content,FALSE);
+            continue;
+        }
+        if (motion==&imageMotion) {
+            if (!motion->duration) previousImage.reset();
+            InvalidateRect(hwnd,&previewRect,FALSE);
+            continue;
+        }
+        if (motion==&rowMotion) {
+            for (auto [list,index]:{std::pair{previousListHover,previousRow},std::pair{hoverList,hoverRow}}) {
+                RECT row;
+                if (index>=0 && ListView_GetItemRect(list,index,&row,LVIR_BOUNDS)) InvalidateRect(list,&row,FALSE);
+            }
+            continue;
+        }
         if (motion==&reveal) {
-            if (!motion->duration) clearListFrame();
-            if (ListView_GetItemCount(enteringList)>0) InvalidateRect(enteringList,nullptr,FALSE);
+            if (!motion->duration) {
+                previousList.reset();
+                clearListFrame();
+            }
+            InvalidateRect(enteringList,nullptr,FALSE);
             for (auto& p:panes)
                 if (p.list==enteringList && IsWindowVisible(p.empty)) InvalidateRect(p.empty,nullptr,TRUE);
             continue;
@@ -998,11 +1209,11 @@ void Window::tick() {
 
 void Window::enterList(HWND list,bool returning) {
     clearListFrame();
-    if (enteringList && enteringList!=list && reveal.value<1)
-        InvalidateRect(enteringList,nullptr,FALSE);
+    if (enteringList!=list || wheelMotion.duration || !animate) endListMotion();
     enteringList=list;
     slideDirection=returning?-1:1;
-    play(reveal,285);
+    play(reveal,235);
+    if (previousList.dc && list==panes[pathSide].list) play(pathMotion,235);
     InvalidateRect(list,nullptr,FALSE);
 }
 
@@ -1014,6 +1225,16 @@ void Window::drawCheck(HDC dc,RECT icon,bool selected) {
     SetDCBrushColor(dc,muted);
     FrameRect(dc,&box,HBRUSH(GetStockObject(DC_BRUSH)));
     if (selected) label(dc,box,L"\uE73E",symbolSmall,white,DT_CENTER);
+}
+
+COLORREF Window::selectionTint() const {
+    const COLORREF colors[]{night?RGB(164,190,229):RGB(62,106,164),RGB(50,136,247),RGB(30,174,128),RGB(157,113,238)};
+    return colors[accentIndex];
+}
+
+static COLORREF mixColor(COLORREF a,COLORREF b,float amount) {
+    const auto channel=[&](int x,int y) { return int(x+(y-x)*amount); };
+    return RGB(channel(GetRValue(a),GetRValue(b)),channel(GetGValue(a),GetGValue(b)),channel(GetBValue(a),GetBValue(b)));
 }
 
 LRESULT Window::styleRows(NMLVCUSTOMDRAW& drawing) {
@@ -1036,15 +1257,101 @@ LRESULT Window::styleRows(NMLVCUSTOMDRAW& drawing) {
         }
     }
     const bool paper=wallpaper && backdropLayout.right && transparency[2];
-    const bool mark=!tags.empty() && (list==panes[0].list || list==panes[1].list ||
-                    (list==results && (tool==Tool::Tags || (tool==Tool::Space && fileRanking()))));
-    const bool checks=checkItems && (list==panes[0].list || list==panes[1].list);
+    const bool files=list==panes[0].list || list==panes[1].list;
+    const bool names=files || (list==results && (tool==Tool::Tags || (tool==Tool::Space && fileRanking())));
     const bool tracking=paint.hdr.hwndFrom==hoverList && hoverRow>=0;
     const COLORREF hoverShade=night?RGB(46,49,55):RGB(229,233,238);
     const COLORREF selectedHover=night?RGB(80,84,93):RGB(197,202,208);
     if (paint.dwDrawStage==CDDS_PREPAINT) {
         if (paper) paintPaper(list,paint.hdc,paint.rc);
-        return CDRF_NOTIFYITEMDRAW|((tracking || mark || paper || checks)?CDRF_NOTIFYPOSTPAINT:0);
+        if (!names) return CDRF_NOTIFYITEMDRAW|((tracking || paper)?CDRF_NOTIFYPOSTPAINT:0);
+        const auto header=ListView_GetHeader(list);
+        const int count=Header_GetItemCount(header);
+        cells={};
+        for (int i=0;i<count;++i) {
+            auto& cell=cells[i];
+            Header_GetItemRect(header,i,&cell);
+            if (cell.left==cell.right) continue;
+            MapWindowPoints(header,list,reinterpret_cast<POINT*>(&cell),2);
+        }
+        return CDRF_NOTIFYITEMDRAW;
+    }
+    if (names && paint.dwDrawStage==CDDS_ITEMPREPAINT) {
+        const int index=int(paint.dwItemSpec);
+        const auto dc=paint.hdc;
+        const auto state=ListView_GetItemState(list,index,LVIS_SELECTED|LVIS_FOCUSED);
+        const bool selected=(state&LVIS_SELECTED)!=0;
+        const bool focused=(state&LVIS_FOCUSED) && GetFocus()==list && !(SendMessageW(list,WM_QUERYUISTATE,0,0)&UISF_HIDEFOCUS);
+        const bool scrolling=list==enteringList && wheelMotion.duration;
+        const bool hot=!scrolling && tracking && index==hoverRow;
+        const bool leaving=!scrolling && rowMotion.duration && previousListHover==list && previousRow==index;
+        const float amount=hot?rowMotion.value:leaving?1-rowMotion.value:0;
+        const auto tint=selectionTint();
+        const auto stripe=index%2?mixColor(white,ink,.016f):white;
+        auto area=paint.rc;
+        if (!paper) fill(dc,area,stripe);
+        if (selected || amount>0 || focused) {
+            const bool inactive=files && dual && list!=pane().list;
+            const float strength=selected?(inactive?.095f:.22f):0;
+            const auto shade=mixColor(stripe,tint,strength+amount*.10f);
+            const auto brush=SelectObject(dc,GetStockObject(DC_BRUSH));
+            const auto pen=SelectObject(dc,GetStockObject(focused?DC_PEN:NULL_PEN));
+            SetDCBrushColor(dc,shade);
+            SetDCPenColor(dc,tint);
+            InflateRect(&area,-1,-1);
+            RoundRect(dc,area.left,area.top,area.right,area.bottom,px(13),px(13));
+            SelectObject(dc,pen);
+            SelectObject(dc,brush);
+        }
+        SetBkMode(dc,TRANSPARENT);
+        const int center=(paint.rc.top+paint.rc.bottom)/2;
+        NMLVDISPINFOW info{};
+        info.hdr={list,paint.hdr.idFrom,LVN_GETDISPINFOW};
+        wchar_t text[1024];
+        info.item.iItem=index;
+        info.item.pszText=text;
+        info.item.cchTextMax=ARRAYSIZE(text);
+        for (int col=0;col<columnCount;++col) {
+            RECT cell{cells[col].left,paint.rc.top,cells[col].right,paint.rc.bottom};
+            if (cell.left==cell.right || !RectVisible(dc,&cell)) continue;
+            info.item.mask=col?LVIF_TEXT:LVIF_TEXT|LVIF_IMAGE;
+            info.item.iSubItem=col;
+            text[0]=0;
+            notify(&info.hdr);
+            cell.right-=px(8);
+            if (col) {
+                cell.left+=px(9);
+                label(dc,cell,text,font,muted);
+                continue;
+            }
+            RECT icon;
+            ListView_GetItemRect(list,index,&icon,LVIR_ICON);
+            const int saved=SaveDC(dc);
+            IntersectClipRect(dc,cell.left,cell.top,cell.right+px(8),cell.bottom);
+            ImageList_Draw(images,info.item.iImage,dc,icon.left+px(2),icon.top,ILD_TRANSPARENT);
+            if (files && checkItems && (selected || hot)) drawCheck(dc,icon,selected);
+            cell.left=icon.right+px(5);
+            if (!tags.empty()) {
+                const auto mask=tagMask(files?panes[list==panes[1].list].visible[index]->path():
+                    tool==Tool::Space?spaceFiles[index]->path:report->rows[rowIndex[index]].path);
+                const int count=std::popcount(mask);
+                if (count) {
+                    const int reserve=px(count>3?64:46);
+                    const int step=std::clamp(int(cell.right-cell.left-reserve)/count,px(6),px(14));
+                    const int size=std::min(px(11),step-1);
+                    int x=cell.right-size/2;
+                    cell.right-=count*step+px(4);
+                    for (int color=allTags-1;color>=0;--color) {
+                        if (!(mask&(1u<<color))) continue;
+                        tagDot(dc,x,center,size,color);
+                        x-=step;
+                    }
+                }
+            }
+            if (cell.right>cell.left) label(dc,cell,text,font,ink);
+            RestoreDC(dc,saved);
+        }
+        return CDRF_SKIPDEFAULT;
     }
     RECT row;
     if (tracking && paint.dwDrawStage==CDDS_POSTPAINT && ListView_GetItemRect(hoverList,hoverRow,&row,LVIR_BOUNDS)) {
@@ -1064,37 +1371,20 @@ LRESULT Window::styleRows(NMLVCUSTOMDRAW& drawing) {
         }
         fill(paint.hdc,{0,row.top+px(5),px(3),row.bottom-px(5)},RGB(65,70,78));
     }
-    if ((mark || paper || checks) && list!=log && paint.dwDrawStage==CDDS_POSTPAINT) {
+    if (paper && list!=log && paint.dwDrawStage==CDDS_POSTPAINT) {
         const int first=ListView_GetTopIndex(list);
         const int end=std::min(ListView_GetItemCount(list),first+ListView_GetCountPerPage(list)+2);
-        const auto& entries=panes[list==panes[1].list].visible;
+
         for (int i=first;i<end;++i) {
             RECT icon;
             if (!ListView_GetItemRect(list,i,&icon,LVIR_ICON) || !RectVisible(paint.hdc,&icon)) continue;
-            if (list!=results && !entries[i]->folder) continue;
+
             if (paper && (!tracking || i!=hoverRow) && !ListView_GetItemState(list,i,LVIS_SELECTED)) {
                 paintPaper(list,paint.hdc,icon);
                 LVITEMW item{LVIF_IMAGE};
                 item.iItem=i;
                 ListView_GetItem(list,&item);
                 ImageList_Draw(images,item.iImage,paint.hdc,icon.left,icon.top,ILD_TRANSPARENT);
-            }
-            if (checks) {
-                const bool selected=ListView_GetItemState(list,i,LVIS_SELECTED)!=0;
-                if (selected || (tracking && i==hoverRow)) drawCheck(paint.hdc,icon,selected);
-            }
-            if (!mark) continue;
-            const auto& path=list==results && tool==Tool::Space?spaceFiles[i]->path:
-                list==results?report->rows[rowIndex[i]].path:entries[i]->path();
-            const auto mask=tagMask(path);
-            const bool stacked=std::popcount(mask)>4;
-            int dot=0;
-            for (int color=0;color<allTags;++color) {
-                if (!(mask&(1u<<color))) continue;
-                const int x=icon.right-px(4+dot%4*7);
-                const int y=icon.bottom-px(7+dot/4*7);
-                tagDot(paint.hdc,x,y,px(stacked?8:10),color);
-                ++dot;
             }
         }
     }

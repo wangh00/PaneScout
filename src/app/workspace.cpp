@@ -368,6 +368,9 @@ void Window::loadSettings(bool refreshSettings) {
         readLists(config,*this);
         if (config.HasKey(L"appearance")) {
             const auto style=config.GetNamedObject(L"appearance");
+            motionLevel=std::clamp(int(style.GetNamedNumber(L"motion",2)),0,2);
+            accentIndex=std::clamp(int(style.GetNamedNumber(L"accent",0)),0,3);
+            if (refreshSettings) setMotion();
             const auto values=style.GetNamedArray(L"transparency");
             if (values.Size()==transparency.size()) {
                 for (int i=0;i<3;++i) transparency[i]=std::clamp(int(values.GetNumberAt(i)),0,100);
@@ -521,6 +524,8 @@ void Window::saveSettings(std::wstring_view key,const wstring& name,const std::f
                 JsonArray values;
                 for (const int value:transparency) values.Append(JsonValue::CreateNumberValue(value));
                 style.SetNamedValue(L"transparency",values);
+                style.SetNamedValue(L"motion",JsonValue::CreateNumberValue(motionLevel));
+                style.SetNamedValue(L"accent",JsonValue::CreateNumberValue(accentIndex));
                 style.SetNamedValue(L"wallpaper",JsonValue::CreateStringValue(wallpaperFile.c_str()));
                 config.SetNamedValue(L"appearance",style);
             }
@@ -752,7 +757,7 @@ void Window::workspace(Command action,int index) {
     if (action==LoadSearch) {
         auto& p=pane();
         p.tabs.push_back(searches[index].second);
-        return selectTab(int(p.tabs.size())-1);
+        return selectTab(int(p.tabs.size())-1,true);
     }
     if (action==RemoveSearch) {
         const auto name=searches[index].first;

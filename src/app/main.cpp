@@ -203,19 +203,22 @@ bool launch(const Path& path,const Tab* detached) {
     DwmExtendFrameIntoClientArea(hwnd,&margins);
     auto& window=*reinterpret_cast<Window*>(GetWindowLongPtrW(hwnd,GWLP_USERDATA));
     const auto style=GetWindowLongPtrW(hwnd,GWL_EXSTYLE);
-    if (window.animate) SetWindowLongPtrW(hwnd,GWL_EXSTYLE,style|WS_EX_LAYERED);
-    const bool fade=window.animate && SetLayeredWindowAttributes(hwnd,0,0,LWA_ALPHA);
-    if (window.animate && !fade) SetWindowLongPtrW(hwnd,GWL_EXSTYLE,style);
+    SetWindowLongPtrW(hwnd,GWL_EXSTYLE,style|WS_EX_LAYERED);
+    const bool layered=SetLayeredWindowAttributes(hwnd,0,0,LWA_ALPHA);
+    if (!layered) SetWindowLongPtrW(hwnd,GWL_EXSTYLE,style);
     ShowWindow(hwnd, SW_SHOWNORMAL);
     SetForegroundWindow(hwnd);
-    UpdateWindow(hwnd);
-    if (fade) {
-        RECT rect;
-        GetWindowRect(hwnd,&rect);
-        window.launchPosition={rect.left,rect.top};
-        window.play(window.launchMotion,320);
-        if (IsZoomed(hwnd) || IsIconic(hwnd) || !window.animate) window.finishLaunch();
+    RedrawWindow(hwnd,nullptr,nullptr,RDW_INVALIDATE|RDW_ALLCHILDREN|RDW_FRAME|RDW_UPDATENOW);
+    window.firstFrame=false;
+    if (!layered) return true;
+    if (!window.animate || IsZoomed(hwnd) || IsIconic(hwnd)) {
+        window.finishLaunch();
+        return true;
     }
+    RECT rect;
+    GetWindowRect(hwnd,&rect);
+    window.launchPosition={rect.left,rect.top};
+    window.play(window.launchMotion,320);
     return true;
 }
 
@@ -223,7 +226,7 @@ void Window::finishLaunch() {
     launchMotion={};
     SetLayeredWindowAttributes(hwnd,0,255,LWA_ALPHA);
     SetWindowLongPtrW(hwnd,GWL_EXSTYLE,GetWindowLongPtrW(hwnd,GWL_EXSTYLE)&~WS_EX_LAYERED);
-    RedrawWindow(hwnd,nullptr,nullptr,RDW_INVALIDATE|RDW_ALLCHILDREN|RDW_FRAME);
+    RedrawWindow(hwnd,nullptr,nullptr,RDW_INVALIDATE|RDW_ALLCHILDREN|RDW_FRAME|RDW_UPDATENOW);
 }
 
 LRESULT CALLBACK windowProcedure(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
