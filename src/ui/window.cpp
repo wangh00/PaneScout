@@ -1,6 +1,7 @@
 #include "glass.h"
 #include "menu.h"
 #include "filesystem/watch.h"
+#include "filesystem/remote.h"
 #include <windowsx.h>
 #include <dbt.h>
 #include <cstring>
@@ -118,10 +119,10 @@ LRESULT CALLBACK addressProcedure(HWND edit,UINT msg,WPARAM w,LPARAM l,UINT_PTR 
 
 }
 
-vector<Path> Pane::selected() const {
+vector<Path> Pane::selected(bool filesOnly) const {
     vector<Path> result;
     for (int i = ListView_GetNextItem(list, -1, LVNI_SELECTED); i >= 0; i = ListView_GetNextItem(list, i, LVNI_SELECTED))
-        if (visible[i]->folder) result.push_back(visible[i]->path());
+        if (visible[i]->folder && (!filesOnly || !visible[i]->directory())) result.push_back(visible[i]->path());
     return result;
 }
 
@@ -353,7 +354,7 @@ void Pane::consume() {
             continue;
         }
         loading = false;
-        if (batch.error) summary = errorText(batch.error);
+        if (batch.error) summary=batch.status.empty()?errorText(batch.error):std::move(batch.status);
         if (batch.error && scan->network && !tab.recursive && batch.error!=ERROR_ACCESS_DENIED)
             summary+=tr(Text::Reconnecting);
         failed = batch.error != 0;
@@ -1020,7 +1021,9 @@ void Window::paint(HDC dc) {
         status+=L"    ";
         if (p.stopped) status+=tr(Text::StoppedInfo);
         status+=tr(Text::Scanned)+to_wstring(p.scanned)+tr(Text::Items);
-        if (p.skipped) status+=tr(Text::Skip)+to_wstring(p.skipped)+tr(Text::Directories);
+        if (p.skipped) status+=tr(Text::Skip)+to_wstring(p.skipped)+
+            tr(p.current().query.content.empty()?Text::Directories:Text::Items);
+        if (!p.current().query.content.empty()) status+=L"    “"+p.current().query.content+L"”";
     }
     if (!p.summary.empty()) status += L"    " + p.summary;
     if (networkRequest) status=tr(Text::Reading)+wstring(L"  ")+networkRequest->path.native()+L"    Esc";
@@ -1136,7 +1139,8 @@ void Window::start(int side, bool rebuildIndex, std::shared_ptr<Scan> previousSc
                 p.scan->opened=previousScan->opened;
             }
         }
-        std::thread(readDirectory,hwnd,side,p.scan,t.path,hidden,t.sort,t.descending,t.recursive,t.query,t.downloads).detach();
+        if (isRemote(t.path)) std::thread(remoteDirectory,hwnd,side,p.scan,t.path,hidden,t.sort,t.descending).detach();
+        if (!isRemote(t.path)) std::thread(readDirectory,hwnd,side,p.scan,t.path,hidden,t.sort,t.descending,t.recursive,t.query,t.downloads).detach();
     }
     if (side==active) {
         SetWindowTextW(hwnd,(t.path.wstring()+L"  —  Wclar").c_str());
@@ -1172,6 +1176,7 @@ void Pane::updateSizeRows() {
 
 void Window::scheduleSizes(int side,bool viewChanged) {
     auto& p=panes[side];
+    if (isRemote(p.current().path)) return;
     if (tool!=Tool::Browse || !p.scan || p.loading || p.current().searching() || sizeMode==SizeMode::Off) return;
     if (viewChanged && p.scan->localSizes) SetTimer(hwnd,58+side,80,nullptr);
     if (sizeMode!=SizeMode::Manual) SetTimer(hwnd,50+side,500,nullptr);
@@ -1337,6 +1342,7 @@ void Tab::setPath(Path destination) {
 }
 
 void Window::navigate(Path path, bool historyStep, Path select) {
+    if (path==L"remote:") return connections();
     if (PathIsUNCW(path.c_str()) && !path.has_relative_path()) return openLocation(std::move(path));
     networkRequest.reset();
     auto& t=tab();
@@ -1362,6 +1368,7 @@ void Window::navigate(Path path, bool historyStep, Path select) {
 }
 
 void Window::openTab(Path path) {
+    if (path==L"remote:") return connections();
     if (PathIsUNCW(path.c_str()) && !path.has_relative_path()) return openLocation(std::move(path));
     if (tool!=Tool::Browse) showTool(Tool::Browse);
     auto& p=pane();
@@ -1738,6 +1745,9 @@ LRESULT Window::message(UINT msg, WPARAM w, LPARAM l) {
             if (!fullscreen) clipFrame(hwnd,hwnd);
             layout();
         }
+        return 0;
+    case ViewChanged:
+        if (tool==Tool::Browse && w<=WPARAM(dual)) refresh(int(w));
         return 0;
     case SettingsChanged:
         if (!popupMenu && !moving && !closing) loadSettings(true);

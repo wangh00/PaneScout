@@ -1,6 +1,7 @@
 #include "glass.h"
 #include "menu.h"
 #include "shell_menu.h"
+#include "filesystem/remote.h"
 #include <winnetwk.h>
 #include <winrt/Windows.ApplicationModel.DataTransfer.h>
 #include <winrt/Windows.Foundation.Collections.h>
@@ -189,6 +190,7 @@ void Window::terminal(Command action) {
 
 void Window::networkPlaces() {
     Popup menu;
+    menu.add(50001,tr(Text::RemoteConnections),L"\uE968");
     menu.add(1,tr(Text::AddServer),L"\uE710");
     menu.add(50000,tr(Text::Credentials),L"\uE72E");
     crumbChoices.clear();
@@ -238,6 +240,12 @@ void Window::addressInput(wstring text) {
         if (INT_PTR(ShellExecuteW(hwnd,L"open",text.c_str(),nullptr,nullptr,SW_SHOWNORMAL))<=32)
             showError(hwnd,errorText(GetLastError()));
         return;
+    }
+    if (text.starts_with(L"remote:\\")) {
+        const Path path(text);
+        for (const auto& part:path.relative_path())
+            if (part!=L"remote:" && !validName(part.native())) return showError(hwnd,tr(Text::InvalidFilename));
+        return navigate(path);
     }
     openLocation(absolutePath(text,tab().path),true);
 }

@@ -51,6 +51,12 @@ static constexpr ULONG_PTR openFolder=0x50534301;
 
 static LRESULT CALLBACK brokerProcedure(HWND hwnd,UINT msg,WPARAM w,LPARAM l) {
     if (msg==SettingsChanged) {
+        if (!w) {
+            if (cacheWriter) return 0;
+            updates.readOptions();
+            if (updates.panel) PostMessageW(updates.panel,Updates::changed,0,0);
+            return 0;
+        }
         EnumThreadWindows(GetCurrentThreadId(),[](HWND target,LPARAM source)->BOOL {
             wchar_t name[64];
             GetClassNameW(target,name,ARRAYSIZE(name));
@@ -295,7 +301,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         return 0;
     }
     claimWriter();
-    INITCOMMONCONTROLSEX controls{sizeof(controls), ICC_LISTVIEW_CLASSES | ICC_STANDARD_CLASSES | ICC_BAR_CLASSES};
+    if (!cacheWriter) updates.readOptions();
+    INITCOMMONCONTROLSEX controls{sizeof(controls), ICC_LISTVIEW_CLASSES | ICC_STANDARD_CLASSES | ICC_BAR_CLASSES | ICC_HOTKEY_CLASS};
     InitCommonControlsEx(&controls);
     BufferedPaintInit();
     ULONG_PTR token;

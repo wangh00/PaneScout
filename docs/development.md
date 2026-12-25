@@ -9,7 +9,7 @@ cd Wclar
 .\dist\Wclar.exe
 ```
 
-The script uses vswhere to locate MSVC and selects the x64 environment. It configures Ninja for Release, uses the static MSVC runtime and stages the executable in `dist`. Build files go in `.cache/build`. The script sets its temporary directories inside `.cache`.
+The script uses vswhere to locate MSVC and selects the x64 environment. It configures Ninja for Release, uses the static MSVC runtime and stages the executable in `dist`. The first build downloads pinned libcurl and libssh2 archives, checks their SHA-256 hashes and links both libraries statically. Build files and temporary directories stay in `.cache`. For paths with non-ASCII characters the script uses a temporary drive letter when available.
 
 The portable executable embeds the license. To create an optional local ZIP, run `.\scripts\package.cmd`. It reads the product version from the executable. The ZIP contains `Wclar.exe` and `LICENSE`. Extract it before launching. User data is stored in `%USERPROFILE%\.wclar`.
 

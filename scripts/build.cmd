@@ -1,6 +1,29 @@
 @echo off
 setlocal
 cd /d "%~dp0.."
+set "BUILD_DIR=.cache\build"
+chcp 65001 >nul
+echo("%CD%"| findstr /r /c:"[^ -~]" >nul || goto build
+rem MSVC's CMake compiler probe can abort in a non-ASCII source directory.
+for %%D in (W V U T S R Q P O N M L K J I H G F) do if not exist %%D:\ (
+    subst %%D: "%CD%" && (
+        set "BUILD_DIR=.cache\%%Dbuild"
+        pushd %%D:\
+        call :build
+        if errorlevel 1 goto failed
+        popd
+        subst %%D: /d
+        exit /b 0
+    )
+)
+goto build
+:failed
+set "BUILD_DRIVE=%CD:~0,2%"
+popd
+subst %BUILD_DRIVE% /d
+exit /b 1
+
+:build
 set "VSCMD_START_DIR=%CD%"
 if not exist .cache mkdir .cache
 set "TEMP=%CD%\.cache"
@@ -15,7 +38,7 @@ if not defined VSROOT (
 )
 call "%VSROOT%\Common7\Tools\VsDevCmd.bat" -no_logo -arch=x64 || exit /b 1
 chcp 65001 >nul
-cmake -S . -B .cache\build -G Ninja -DCMAKE_CXX_COMPILER=cl -DCMAKE_BUILD_TYPE=Release || exit /b 1
-cmake --build .cache\build || exit /b 1
-cmake --install .cache\build --prefix dist || exit /b 1
+cmake -S . -B "%BUILD_DIR%" -G Ninja -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl -DCMAKE_BUILD_TYPE=Release || exit /b 1
+cmake --build "%BUILD_DIR%" || exit /b 1
+cmake --install "%BUILD_DIR%" --prefix dist || exit /b 1
 exit /b 0

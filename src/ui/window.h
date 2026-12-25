@@ -47,8 +47,44 @@ enum Command {
     ShowTaken, ShowArtist, ShowAlbum, ShowBitrate, ShowAuthor, ShowTitle, ShowRating, ShowOwner, ShowAllocated, ShowCloud, ShowPath,
     ShowProtected, MapDrive, TerminalCmd, TerminalPS, TerminalWT, FullScreen, ColumnFilter, History, PortableDevices, NetworkPage, UsePane,
     NetworkPlaces, TabActions, RetryTask, ViewGeneral, ViewPictures, ViewMusic, ViewVideos,
-    PasteLink, QueueMenu, UnlockDrive, ListOnly, EditQuickAccess, MoreResults, QuickMenu, GroupParent, ShareFiles, EditTitle, EditAuthor, EditRating
+    PasteLink, QueueMenu, UnlockDrive, ListOnly, EditQuickAccess, MoreResults, QuickMenu, GroupParent, ShareFiles, EditTitle, EditAuthor, EditRating,
+    SaveSearch, LoadSearch, RemoveSearch, SyncFolders, FileHashes, RemoteConnections, RemoteUpload, RemoteDownload
 };
+
+struct CommandOption {
+    Command action;
+    Text label;
+    LPCWSTR name;
+    WORD key=0;
+    bool hidden=false;
+};
+
+inline constexpr auto defaultCommands=std::to_array<CommandOption>({
+    {FileHashes,Text::FileHashes,L"hash",MAKEWORD('H',HOTKEYF_CONTROL|HOTKEYF_SHIFT)},
+    {NewFolder,Text::NewFolder,L"newFolder",MAKEWORD('N',HOTKEYF_CONTROL|HOTKEYF_SHIFT)},
+    {NewFile,Text::NewFile,L"newFile"},
+    {Rename,Text::Rename,L"rename",VK_F2},
+    {Preview,Text::QuickPreview,L"preview",MAKEWORD('P',HOTKEYF_ALT)},
+    {InfoPane,Text::InfoPane,L"details",MAKEWORD('P',HOTKEYF_ALT|HOTKEYF_SHIFT)},
+    {Properties,Text::Properties,L"properties",MAKEWORD(VK_RETURN,HOTKEYF_ALT)},
+    {Reveal,Text::Reveal,L"reveal"},
+    {ShareFiles,Text::ShareFiles,L"share"},
+    {CompressZip,Text::Compress,L"zip"},
+    {PasteLink,Text::PasteLink,L"pasteLink",MAKEWORD('V',HOTKEYF_CONTROL|HOTKEYF_SHIFT)},
+    {Search,Text::FindRecursive,L"search",MAKEWORD('F',HOTKEYF_CONTROL|HOTKEYF_SHIFT)},
+    {Fast,Text::QuickSearch,L"fast",MAKEWORD('K',HOTKEYF_CONTROL)},
+    {SaveSearch,Text::SaveSearch,L"saveSearch",MAKEWORD('S',HOTKEYF_CONTROL)},
+    {SaveSpace,Text::SaveWorkspaceMenu,L"saveSpace"},
+    {InvertSelection,Text::Invert,L"invert",MAKEWORD('I',HOTKEYF_CONTROL)},
+    {SelectNone,Text::SelectNone,L"selectNone"},
+    {CheckItems,Text::CheckItems,L"checkItems"},
+    {Hidden,Text::ShowHidden,L"hidden"},
+    {ShowProtected,Text::ShowProtected,L"protected"},
+    {Extensions,Text::ShowExtensions,L"extensions"},
+    {Compact,Text::Compact,L"compact"}
+});
+wstring shortcutName(WORD key);
+bool shortcutAllowed(WORD key);
 
 inline constexpr Text extraHeaders[]{Text::Created,Text::Attributes,Text::Pixels,Text::Duration,Text::Taken,
     Text::Artist,Text::Album,Text::Bitrate,Text::Author,Text::DocTitle,Text::Rating,Text::FileOwner,
@@ -59,6 +95,7 @@ constexpr int extraMask=pathColumnBit-128;
 constexpr int lazyColumns=extraMask|104;
 
 struct FolderView {
+    bool operator==(const FolderView&) const = default;
     int sort=0;
     bool descending=false;
     int grid=0;
@@ -82,6 +119,7 @@ struct Location : FolderView, RowFilters {
     wstring expression;
     int scope = 0;
     bool searching() const { return recursive || fast; }
+    bool canSaveSearch() const { return searching() || !filter.empty() || !filters.empty(); }
     Query query;
     bool viewLoaded=false;
     std::unordered_set<wstring> selection;
@@ -153,7 +191,7 @@ struct Pane {
     RECT area{}, addressBox{}, filterBox{};
     int width = 0;
     std::array<int,columnCount> columns{};
-    vector<Path> selected() const;
+    vector<Path> selected(bool filesOnly=false) const;
     void remember();
     void snapshot(Location& location) const;
     void stopIndex();
@@ -179,6 +217,7 @@ struct PlaceItem {
 };
 
 constexpr UINT NetworkReady=WM_APP+30, PinsReady=WM_APP+31;
+constexpr UINT ViewChanged=WM_APP+32;
 constexpr UINT SettingsChanged=WM_APP+26, TagRenamed=WM_APP+28, TagsReviewed=WM_APP+29;
 void notifySettings(HWND source);
 constexpr UINT DriveReady = WM_APP + 6;
@@ -278,6 +317,19 @@ struct Attachments {
     vector<Bytes> sizes;
 };
 
+struct FolderSync {
+    struct Item {
+        Bytes size,oldSize;
+        FILETIME modified,oldModified;
+        bool directory,replace;
+        std::string remoteTag;
+    };
+    Path root;
+    vector<Item> items;
+    Bytes bytes=0;
+    size_t replacements=0;
+};
+
 struct Job {
     Command action;
     vector<Path> sources;
@@ -294,10 +346,14 @@ struct Job {
     Bytes retryId=0;
     std::shared_ptr<Attachments> attachments;
     Path archiveMember;
+    std::shared_ptr<FolderSync> sync;
+    Bytes remoteRevision=0;
+    bool retryRemote=false;
     bool uses(const Path& root) const;
     void paths(const std::function<void(const Path&,bool)>& visit) const;
     std::shared_ptr<void> reserve() const;
 };
+Job planSync(const Analysis& report,const vector<size_t>& rows,bool toRight,bool replace);
 struct Result {
     Text state;
     Path source, actual;
@@ -307,6 +363,7 @@ struct Result {
     struct Retry {
         Command action;
         Path target;
+        Bytes remoteRevision;
     };
     std::shared_ptr<const Retry> retry;
     DWORD volume=0;
@@ -398,6 +455,8 @@ struct Window {
     std::shared_ptr<NetworkRequest> networkRequest;
     void networkReady();
     void networkPlaces();
+    void connections(int choice=-1);
+    bool remoteCommand(Command action);
     void rememberAddress(const Path& path);
     void closeShell();
     void shellCommand(Command action);
@@ -460,7 +519,9 @@ struct Window {
     void virtualPaste(const Path& destination);
     void sidebarMenu(const Path& path,POINT screen,bool extended);
     std::map<Path,FolderView,PathOrder> views;
+    std::array<CommandOption,defaultCommands.size()> commands=defaultCommands;
     std::map<Path,FolderView,PathOrder> pendingViews;
+    void applyViews(const std::map<Path,FolderView,PathOrder>& previous);
     void saveView(Pane* changed=nullptr);
     void flushViews();
     void openTab(Path path);
@@ -477,8 +538,10 @@ struct Window {
     void shareFiles(const vector<Path>& paths);
     std::shared_ptr<struct ShareSession> sharing;
     void editProperty(const Path& path,Command action);
+    void fileHashes(vector<Path> paths);
     void multiProperties(const vector<Path>& paths);
     vector<Workspace> spaces;
+    vector<std::pair<wstring,Tab>> searches;
     vector<Hit> hits;
     std::shared_ptr<PreviewQueue> previews;
     std::shared_ptr<PreviewData> detail;

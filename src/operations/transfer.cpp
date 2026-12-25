@@ -1,4 +1,5 @@
 #include "ui/window.h"
+#include "filesystem/remote.h"
 #include "filesystem/watch.h"
 #include <wrl.h>
 #include <sherrors.h>
@@ -354,15 +355,74 @@ static HRESULT copyFiles(const Job& job,Transfer& transfer) {
     return S_OK;
 }
 
+static DWORD syncItem(const Job& job,size_t index,Transfer& transfer,Result& row) {
+    const auto& item=job.sync->items[index];
+    const auto relative=row.source.lexically_relative(job.sync->root);
+    const auto target=job.target/relative;
+    constexpr DWORD skip=FILE_ATTRIBUTE_REPARSE_POINT|FILE_ATTRIBUTE_OFFLINE|
+                         FILE_ATTRIBUTE_RECALL_ON_OPEN|FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS;
+    const auto matches=[&](const Path& path,Bytes size,FILETIME modified) {
+        WIN32_FILE_ATTRIBUTE_DATA data;
+        if (!GetFileAttributesExW(path.c_str(),GetFileExInfoStandard,&data) || (data.dwFileAttributes&skip)) return false;
+        if (data.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY) return item.directory;
+        return !item.directory && ((Bytes(data.nFileSizeHigh)<<32)|data.nFileSizeLow)==size &&
+               !CompareFileTime(&data.ftLastWriteTime,&modified);
+    };
+    auto sourceParent=job.sync->root;
+    auto targetParent=job.target;
+    for (const auto& part:relative.parent_path()) {
+        sourceParent/=part;
+        targetParent/=part;
+        const auto sourceFlags=GetFileAttributesW(sourceParent.c_str());
+        if ((sourceFlags&(skip|FILE_ATTRIBUTE_DIRECTORY))!=FILE_ATTRIBUTE_DIRECTORY) return ERROR_FILE_INVALID;
+        const auto flags=GetFileAttributesW(targetParent.c_str());
+        if (flags==INVALID_FILE_ATTRIBUTES && GetLastError()==ERROR_FILE_NOT_FOUND) {
+            if (!CreateDirectoryW(targetParent.c_str(),nullptr)) return GetLastError();
+            continue;
+        }
+        if ((flags&(skip|FILE_ATTRIBUTE_DIRECTORY))!=FILE_ATTRIBUTE_DIRECTORY) return ERROR_FILE_INVALID;
+    }
+    if (!matches(row.source,item.size,item.modified)) return ERROR_FILE_INVALID;
+    if (item.directory) {
+        if (!CreateDirectoryW(target.c_str(),nullptr)) return GetLastError();
+        row.actual=target;
+        return ERROR_SUCCESS;
+    }
+    GUID guid;
+    const auto status=CoCreateGuid(&guid);
+    if (FAILED(status)) return HRESULT_CODE(status);
+    wchar_t key[40];
+    StringFromGUID2(guid,key,40);
+    const auto pending=targetParent/(wstring(key)+L".tmp");
+    CopyProgress progress{transfer,transfer.bytes.load()};
+    if (!CopyFileExW(row.source.c_str(),pending.c_str(),copyProgress,&progress,nullptr,COPY_FILE_FAIL_IF_EXISTS))
+        return GetLastError();
+    // Commit only a complete copy. A file created after comparison must never be overwritten.
+    const bool unchanged=matches(row.source,item.size,item.modified) &&
+        (!item.replace || matches(target,item.oldSize,item.oldModified));
+    if (!transfer.cancelled && unchanged && MoveFileExW(pending.c_str(),target.c_str(),item.replace?MOVEFILE_REPLACE_EXISTING:0)) {
+        row.actual=target;
+        return ERROR_SUCCESS;
+    }
+    const auto error=unchanged?GetLastError():ERROR_FILE_INVALID;
+    SetFileAttributesW(pending.c_str(),FILE_ATTRIBUTE_NORMAL);
+    DeleteFileW(pending.c_str());
+    return transfer.cancelled?ERROR_CANCELLED:error;
+}
+
 void Job::paths(const std::function<void(const Path&,bool)>& visit) const {
-    const bool writes=action==Cut || action==Recycle || action==PermanentDelete ||
+    if (sync) {
+        visit(sync->root,false);
+        return visit(target,true);
+    }
+    const bool writes=action==Cut || action==Recycle || action==PermanentDelete || action==NewFolder ||
                       action==Restore || action==Rename || action==NewFile || action==DriveEject;
     for (const auto& source:sources) {
         if (!attachments) visit(source,writes);
         if (action==Copy || action==Cut) visit(target/source.filename(),true);
         if (action==Shortcut) visit(target/(source.filename().native()+L".lnk"),true);
     }
-    if (action==CompressZip || action==Extract) visit(target,true);
+    if (action==CompressZip || action==Extract || (action==Rename && isRemote(target))) visit(target,true);
 }
 
 std::shared_ptr<void> Job::reserve() const {
@@ -449,7 +509,8 @@ static HRESULT copyAttachment(IDataObject* object,LONG index,Bytes size,const Pa
 }
 
 void runTransfer(HWND hwnd,Job job,std::shared_ptr<Transfer> transfer) {
-    const bool retriable=(job.action==Copy || job.action==Cut) && !job.playback && !job.attachments;
+    const bool remote=isRemote(job.target) || isRemote(job.sources.front());
+    const bool retriable=!remote && (job.action==Copy || job.action==Cut) && !job.playback && !job.attachments && !job.sync;
     transfer->reservation=job.reserve();
     if (retriable && !transfer->cancelled) {
         for (const auto& path:job.sources) {
@@ -471,6 +532,42 @@ void runTransfer(HWND hwnd,Job job,std::shared_ptr<Transfer> transfer) {
         if (transfer->results.empty())
             for (const auto& source:job.sources) transfer->results.push_back({reason,source});
         for (auto& row:transfer->results) row.state=reason;
+        PostMessageW(hwnd,TransferReady,0,0);
+        return;
+    }
+    if (remote) {
+        remoteTransfer(job,*transfer);
+        std::lock_guard guard(transfer->lock);
+        PostMessageW(hwnd,TransferReady,0,0);
+        return;
+    }
+    if (job.sync) {
+        std::error_code error;
+        const auto root=std::filesystem::canonical(job.sync->root,error);
+        const auto destination=error?Path{}:std::filesystem::canonical(job.target,error);
+        const bool overlap=!error && (under(root,destination) || under(destination,root));
+        transfer->total=job.sync->bytes;
+        transfer->work=unsigned(job.sources.size());
+        transfer->results.reserve(job.sources.size());
+        for (size_t i=0;i<job.sources.size();++i) {
+            auto& row=transfer->results.emplace_back(Text::Cancelled,job.sources[i]);
+            if (!transfer->proceed()) continue;
+            if (error || overlap) {
+                row.state=overlap?Text::SyncOverlap:Text::Failed;
+                if (error) row.detail=errorText(error.value());
+                break;
+            }
+            transfer->showFile(row.source.c_str());
+            const auto code=syncItem(job,i,*transfer,row);
+            if (!code) row.state=Text::Completed;
+            if (code && !transfer->cancelled) {
+                row.state=code==ERROR_FILE_INVALID?Text::SyncChanged:Text::Failed;
+                if (row.state==Text::Failed) row.detail=errorText(code);
+            }
+            ++transfer->completedWork;
+            ++transfer->done;
+        }
+        std::lock_guard guard(transfer->lock);
         PostMessageW(hwnd,TransferReady,0,0);
         return;
     }
@@ -716,6 +813,21 @@ bool Window::conflicts(const Job& job,const Window* owner) {
 
 void Window::queue(Job job) {
     if (job.sources.empty()) return;
+    if (isRemote(job.target) || isRemote(job.sources.front())) {
+        if (job.action==Copy && isRemote(job.target)==isRemote(job.sources.front()))
+            return showError(hwnd,tr(Text::RemoteLocal));
+        if (job.action!=Copy && job.action!=NewFolder && job.action!=NewFile && job.action!=Rename &&
+            job.action!=PermanentDelete) return showError(hwnd,tr(Text::RemoteBusy));
+        if (job.attachments) return showError(hwnd,tr(Text::RemoteUnsupported));
+        if (!job.remoteRevision) {
+            try {
+                const auto& path=isRemote(job.target)?job.target:job.sources.front();
+                job.remoteRevision=RemoteProfile::load(path).revision;
+            } catch (const RemoteError& error) {
+                return showError(hwnd,error.message);
+            }
+        }
+    }
     if (!job.playback && conflicts(job,this)) return showError(hwnd,tr(Text::PathBusy));
     if (jobs.empty()) folderSizes.transfer(true);
     job.number=++nextJob;
@@ -749,6 +861,8 @@ void Window::retryTask() {
     Job job{retry.action,{row.source},retry.target,cut?sequence:0};
     job.retryVolume=row.volume;
     job.retryId=row.id;
+    job.remoteRevision=retry.remoteRevision;
+    job.retryRemote=retry.remoteRevision!=0;
     queue(std::move(job));
     if (transfer) row.retry.reset();
 }
@@ -910,9 +1024,10 @@ void Window::finishJob() {
         history.erase(history.begin(),history.begin()+old);
         for (auto it=transfer->results.begin()+(discard-old);it!=transfer->results.end();++it) {
             auto& row=*it;
-            if (row.id && (job.action==Copy || job.action==Cut) && !job.playback && !job.disconnected &&
+            const bool remoteCopy=job.action==Copy && !job.sync && (isRemote(job.target) || isRemote(row.source));
+            if ((row.id || remoteCopy) && (job.action==Copy || job.action==Cut) && !job.playback && !job.disconnected &&
                 (row.state==Text::Failed || row.state==Text::PathBusy)) {
-                if (!retry) retry=std::make_shared<Result::Retry>(job.action,job.target);
+                if (!retry) retry=std::make_shared<Result::Retry>(job.action,job.target,job.remoteRevision);
                 row.retry=retry;
                 failedRow=int(history.size());
             }

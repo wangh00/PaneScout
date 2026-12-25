@@ -17,6 +17,7 @@ struct Updates {
     HWND panel{};
     static constexpr UINT changed=WM_APP+25;
 
+    void readOptions();
     void start();
     void save();
     void run(bool download,bool manual);

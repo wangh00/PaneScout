@@ -1,5 +1,33 @@
 # Changelog
 
+## v1.0.3
+
+**[Download / 下载 Wclar.exe · Windows x64](https://github.com/wangh00/Wclar/releases/download/v1.0.3/Wclar.exe)** · [Website / 官网](https://wclar.whyyzs.de/)
+
+### English
+
+- **Connect to a server.** Open Tools → Remote connections and choose FTP, FTPS, SFTP over SSH, WebDAV or S3. Drag files between a local folder and the server. Wclar stores saved connections in Windows Credential Manager.
+- **Compare folders and sync in one direction.** Select files or use the filtered results. Choose a direction, then add missing items only or also replace files that differ. Files found only at the destination stay in place. Replacements cannot be undone.
+- **Retry interrupted transfers.** Wclar checks existing files byte for byte before skipping them on retry. Batch uploads reuse directory listings. Pending jobs stop if you edit their connection.
+- **Protect remote changes.** Wclar rechecks the destination before replacing files, reports individual WebDAV failures and uses the FTP or FTPS login directory consistently. S3 folder renames finish copying before source cleanup begins.
+- **Search inside text files.** Press Ctrl+Shift+F to find a phrase in a folder and its subfolders. Press Ctrl+S to save a search or filter, then reopen it in a new tab with fresh results.
+- **Verify downloads and customize commands.** Press Ctrl+Shift+H to compare SHA-256, SHA-1 or MD5 checksums. In Settings, change keyboard shortcuts and choose which commands appear in the context menu.
+- **Choose how to update.** Daily checks are the default and leave installation up to you. You can turn off automatic updates or download updates automatically and install them on exit.
+
+Download only `Wclar.exe` for a new installation. The identical `PaneScout.exe` keeps updates working for older installations.
+
+### 中文说明
+
+- **连接远程服务器**。打开「工具 → 远程连接」，选择 FTP、FTPS、SFTP（SSH）、WebDAV 或 S3。在双栏之间拖放文件即可上传或下载。连接资料保存在 Windows 凭据管理器中。
+- **目录对比与单向同步**。选中要同步的项目，或使用当前筛选结果。确认方向后，可只补缺失项，也可同时覆盖内容不同的文件。目标端独有的文件会保留，覆盖无法撤销。
+- **重试中断的传输**。重试时逐字节核对已有文件，跳过内容一致的项目。批量上传复用目录列表。更改连接设置后，排队中的旧任务会停止，避免把文件传到新地址。
+- **保护远程文件**。同步覆盖前重新核对目标文件。FTP 和 FTPS 的文件操作与浏览使用相同的登录目录。WebDAV 会显示子项失败原因。S3 文件夹改名先完成全部复制，再清理源目录。
+- **搜索正文与保存搜索**。按 Ctrl+Shift+F 在当前目录和子目录的纯文本文件中查找文字。按 Ctrl+S 保存搜索或筛选条件，下次在新标签页重新查找，查看最新结果。
+- **校验文件与自定义命令**。按 Ctrl+Shift+H 计算并比对 SHA-256、SHA-1 或 MD5。可在「设置 → 快捷键与右键菜单」修改快捷键，选择右键菜单显示哪些命令。
+- **选择更新方式**。默认每天自动检查更新，由你决定何时安装。也可关闭自动更新，或选择「自动下载，退出时安装」。
+
+首次下载只需选择 `Wclar.exe`。同一版本的 `PaneScout.exe` 内容完全相同，供旧版自动更新使用。
+
 ## v1.0.2
 
 **[Download / 下载 Wclar.exe · Windows x64](https://github.com/wangh00/Wclar/releases/download/v1.0.2/Wclar.exe)** · [Website / 官网](https://wclar.whyyzs.de/)

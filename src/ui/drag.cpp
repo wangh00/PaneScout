@@ -1,4 +1,5 @@
 #include "menu.h"
+#include "filesystem/remote.h"
 #include "filesystem/watch.h"
 #include <wrl.h>
 #include <roapi.h>
@@ -49,6 +50,10 @@ Destination hitTarget(Window& window,POINT point) {
 
 DWORD dragEffect(const vector<Path>& sources,const Path& target,DWORD keys,DWORD allowed) {
     if (target.empty() || sources.empty()) return DROPEFFECT_NONE;
+    if (isRemote(target) || isRemote(sources.front())) {
+        if (keys&(MK_SHIFT|MK_ALT)) return DROPEFFECT_NONE;
+        return isRemote(target)==isRemote(sources.front())?DROPEFFECT_NONE:allowed&DROPEFFECT_COPY;
+    }
     if (PathIsUNCW(target.c_str()) && !target.has_relative_path()) return DROPEFFECT_NONE;
     const bool ctrl=keys&MK_CONTROL,shift=keys&MK_SHIFT;
     if ((keys&MK_ALT) || (ctrl && shift)) return allowed&DROPEFFECT_LINK;
@@ -167,13 +172,15 @@ public:
         rightDrag=(keys&MK_RBUTTON)!=0;
         allowedEffects=*effect;
         FORMATETC format{CF_HDROP,nullptr,DVASPECT_CONTENT,-1,TYMED_HGLOBAL};
+        FORMATETC remote{remoteFormat(),nullptr,DVASPECT_CONTENT,-1,TYMED_HGLOBAL};
+        if (object->QueryGetData(&remote)==S_OK) format=remote;
         STGMEDIUM data{};
         if (SUCCEEDED(object->GetData(&format,&data))) {
             sources=droppedPaths(static_cast<HDROP>(data.hGlobal));
             ReleaseStgMedium(&data);
         }
         virtualFiles=sources.empty() && offersFiles(object);
-        canPin=(allowedEffects&(DROPEFFECT_LINK|DROPEFFECT_COPY)) && !sources.empty();
+        canPin=(allowedEffects&(DROPEFFECT_LINK|DROPEFFECT_COPY)) && !sources.empty() && !isRemote(sources.front());
         return DragOver(keys,point,effect);
     }
 
@@ -261,7 +268,7 @@ public:
                 popup.add(Copy,tr(Text::CopyHere),L"\uE8C8");
             if (dragEffect(sources,destination,MK_SHIFT,allowedEffects))
                 popup.add(Cut,tr(Text::MoveHere),L"\uE8DE");
-            if (allowedEffects&DROPEFFECT_LINK) popup.add(Shortcut,tr(Text::CreateShortcut),L"\uE71B");
+            if ((allowedEffects&DROPEFFECT_LINK) && !isRemote(destination)) popup.add(Shortcut,tr(Text::CreateShortcut),L"\uE71B");
             popup.divider();
             popup.add(0,tr(Text::Cancel),L"\uE711");
             window.dropSources=std::move(sources);

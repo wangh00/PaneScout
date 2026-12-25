@@ -4,6 +4,8 @@
 
 Use these shortcuts with the file list focused. Text fields keep their own editing shortcuts. 在文件列表中使用下列快捷键。输入框保留自己的编辑快捷键。
 
+The tables show default bindings. Change supported commands in **Settings → Shortcuts & context menu**. 下表列出默认快捷键。可在「设置 → 快捷键与右键菜单」中修改支持自定义的命令。
+
 | Keys | Action | 操作 |
 | --- | --- | --- |
 | Ctrl+, | Open language and view settings | 打开语言与视图设置 |
@@ -24,7 +26,9 @@ Use these shortcuts with the file list focused. Text fields keep their own editi
 | Ctrl+N | Open another window | 新建窗口 |
 | Tab | Switch panes in dual-pane mode | 在双栏之间切换 |
 | Ctrl+F / Ctrl+E / F3 | Focus the filter, press again for a subfolder search | 聚焦当前列表筛选框，再按一次搜索子目录 |
-| Ctrl+Shift+F | Search by conditions | 条件搜索 |
+| Ctrl+Shift+F | Search subfolders by name, properties or text contents | 按名称、属性或文件内容搜索子目录 |
+| Ctrl+S | Save the current search or filters | 保存当前搜索或筛选条件 |
+| Ctrl+Shift+H | Calculate and verify file checksums | 计算并比对文件哈希值 |
 | Ctrl+K / Ctrl+Shift+K | Indexed search in this folder / local fixed drives | 极速搜索当前目录 / 全部本地固定磁盘 |
 | F5 / Ctrl+R | Refresh or rebuild the active search index | 刷新或重建当前搜索索引 |
 | Ctrl+I | Invert selection | 反向选择 |

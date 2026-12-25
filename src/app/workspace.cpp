@@ -53,6 +53,89 @@ JsonObject writeView(const FolderView& view) {
     return value;
 }
 
+Tab readTab(const JsonObject& t) {
+    Tab saved(t.GetNamedString(L"path").c_str());
+    saved.pinned=t.GetNamedBoolean(L"pinned",false);
+    saved.filter=t.GetNamedString(L"filter").c_str();
+    readView(t,saved);
+    saved.fast=t.HasKey(L"expression");
+    if (saved.fast) {
+        saved.expression=t.GetNamedString(L"expression").c_str();
+        const int scope=int(t.GetNamedNumber(L"scope"));
+        if (scope==1 || (scope>='A' && scope<='Z')) saved.scope=scope;
+    }
+    saved.recursive=t.HasKey(L"query");
+    if (saved.recursive) {
+        const auto query=t.GetNamedArray(L"query");
+        saved.query={query.GetStringAt(0).c_str(),query.GetStringAt(1).c_str(),
+            Bytes(query.GetNumberAt(2)),Bytes(query.GetNumberAt(3)),unsigned(query.GetNumberAt(4))};
+        saved.query.content=t.GetNamedString(L"content",L"").c_str();
+    }
+    if (saved.searching()) {
+        const auto limit=t.GetNamedNumber(L"resultLimit",searchPage);
+        if (limit>=searchPage && limit<=INT_MAX) saved.resultLimit=size_t(limit);
+    }
+    for (const auto& value:t.GetNamedArray(L"filters",JsonArray())) {
+        const auto filter=value.GetArray();
+        const int column=int(filter.GetNumberAt(0)),option=int(filter.GetNumberAt(1));
+        constexpr int lastOption[]{5,6,INT_MAX,9,3,6,11,8,8,8,5,5,5,5,5,10,5,9,12};
+        if (column<0 || column>=columnCount || option<3 || option>lastOption[column]) continue;
+        saved.filters[column]={option,filter.GetStringAt(2).c_str()};
+    }
+    saved.top=t.GetNamedString(L"top",L"").c_str();
+    for (const auto& path:t.GetNamedArray(L"selection",JsonArray()))
+        saved.selection.emplace(path.GetString().c_str());
+    const DWORD serial=DWORD(t.GetNamedNumber(L"volume",0));
+    if (serial) saved.offline=std::make_shared<OfflineDrive>(Path(t.GetNamedString(L"root").c_str()),serial);
+    saved.viewLoaded=true;
+    return saved;
+}
+
+JsonObject writeTab(const Tab& tab) {
+    auto t=writeView(tab);
+    if (tab.pinned) t.SetNamedValue(L"pinned",JsonValue::CreateBooleanValue(true));
+    t.SetNamedValue(L"path",JsonValue::CreateStringValue(tab.path.c_str()));
+    t.SetNamedValue(L"filter",JsonValue::CreateStringValue(tab.filter));
+    if (tab.fast) {
+        t.SetNamedValue(L"expression",JsonValue::CreateStringValue(tab.expression));
+        t.SetNamedValue(L"scope",JsonValue::CreateNumberValue(tab.scope));
+    }
+    if (tab.recursive) {
+        JsonArray query;
+        query.Append(JsonValue::CreateStringValue(tab.query.name));
+        query.Append(JsonValue::CreateStringValue(tab.query.extensions));
+        query.Append(JsonValue::CreateNumberValue(double(tab.query.minimum)));
+        query.Append(JsonValue::CreateNumberValue(double(tab.query.maximum)));
+        query.Append(JsonValue::CreateNumberValue(tab.query.days));
+        t.SetNamedValue(L"query",query);
+        if (!tab.query.content.empty()) t.SetNamedValue(L"content",JsonValue::CreateStringValue(tab.query.content));
+    }
+    if (tab.searching() && tab.resultLimit>searchPage)
+        t.SetNamedValue(L"resultLimit",JsonValue::CreateNumberValue(double(tab.resultLimit)));
+    if (!tab.filters.empty()) {
+        JsonArray filters;
+        for (const auto& [column,rule]:tab.filters) {
+            JsonArray filter;
+            filter.Append(JsonValue::CreateNumberValue(column));
+            filter.Append(JsonValue::CreateNumberValue(rule.option));
+            filter.Append(JsonValue::CreateStringValue(rule.value));
+            filters.Append(filter);
+        }
+        t.SetNamedValue(L"filters",filters);
+    }
+    if (!tab.top.empty()) t.SetNamedValue(L"top",JsonValue::CreateStringValue(tab.top.c_str()));
+    if (!tab.selection.empty() && tab.selection.size()<=256) {
+        JsonArray selection;
+        for (const auto& path:tab.selection) selection.Append(JsonValue::CreateStringValue(path));
+        t.SetNamedValue(L"selection",selection);
+    }
+    if (tab.offline) {
+        t.SetNamedValue(L"volume",JsonValue::CreateNumberValue(tab.offline->serial));
+        t.SetNamedValue(L"root",JsonValue::CreateStringValue(tab.offline->root.c_str()));
+    }
+    return t;
+}
+
 Workspace readSpace(const JsonObject& object) {
     Workspace space;
     space.computer=object.GetNamedBoolean(L"computer",false);
@@ -61,43 +144,8 @@ Workspace readSpace(const JsonObject& object) {
     space.dual=object.GetNamedBoolean(L"dual");
     space.split=std::clamp(int(object.GetNamedNumber(L"split")),35,65);
     for (int i=0;i<2;++i) {
-        for (auto record:object.GetNamedArray(i?L"right":L"left")) {
-            const auto t=record.GetObject();
-            Tab saved(t.GetNamedString(L"path").c_str());
-            saved.pinned=t.GetNamedBoolean(L"pinned",false);
-            saved.filter=t.GetNamedString(L"filter").c_str();
-            readView(t,saved);
-            saved.fast=t.HasKey(L"expression");
-            if (saved.fast) {
-                saved.expression=t.GetNamedString(L"expression").c_str();
-                const int scope=int(t.GetNamedNumber(L"scope"));
-                if (scope==1 || (scope>='A' && scope<='Z')) saved.scope=scope;
-            }
-            saved.recursive=t.HasKey(L"query");
-            if (saved.recursive) {
-                const auto query=t.GetNamedArray(L"query");
-                saved.query={query.GetStringAt(0).c_str(),query.GetStringAt(1).c_str(),
-                    Bytes(query.GetNumberAt(2)),Bytes(query.GetNumberAt(3)),unsigned(query.GetNumberAt(4))};
-            }
-            if (saved.searching()) {
-                const auto limit=t.GetNamedNumber(L"resultLimit",searchPage);
-                if (limit>=searchPage && limit<=INT_MAX) saved.resultLimit=size_t(limit);
-            }
-            for (const auto& value:t.GetNamedArray(L"filters",JsonArray())) {
-                const auto filter=value.GetArray();
-                const int column=int(filter.GetNumberAt(0)),option=int(filter.GetNumberAt(1));
-                constexpr int lastOption[]{5,6,INT_MAX,9,3,6,11,8,8,8,5,5,5,5,5,10,5,9,12};
-                if (column<0 || column>=columnCount || option<3 || option>lastOption[column]) continue;
-                saved.filters[column]={option,filter.GetStringAt(2).c_str()};
-            }
-            saved.top=t.GetNamedString(L"top",L"").c_str();
-            for (const auto& path:t.GetNamedArray(L"selection",JsonArray()))
-                saved.selection.emplace(path.GetString().c_str());
-            const DWORD serial=DWORD(t.GetNamedNumber(L"volume",0));
-            if (serial) saved.offline=std::make_shared<OfflineDrive>(Path(t.GetNamedString(L"root").c_str()),serial);
-            saved.viewLoaded=true;
-            space.tabs[i].push_back(std::move(saved));
-        }
+        for (auto record:object.GetNamedArray(i?L"right":L"left"))
+            space.tabs[i].push_back(readTab(record.GetObject()));
         if (space.tabs[i].empty()) throw winrt::hresult_invalid_argument();
         space.index[i]=std::clamp(int(object.GetNamedNumber(i?L"rightIndex":L"leftIndex")),0,int(space.tabs[i].size())-1);
     }
@@ -113,49 +161,7 @@ JsonObject writeSpace(const Workspace& space) {
     object.SetNamedValue(L"split",JsonValue::CreateNumberValue(space.split));
     for (int i=0;i<2;++i) {
         JsonArray tabs;
-        for (const auto& tab:space.tabs[i]) {
-            auto t=writeView(tab);
-            if (tab.pinned) t.SetNamedValue(L"pinned",JsonValue::CreateBooleanValue(true));
-            t.SetNamedValue(L"path",JsonValue::CreateStringValue(tab.path.c_str()));
-            t.SetNamedValue(L"filter",JsonValue::CreateStringValue(tab.filter));
-            if (tab.fast) {
-                t.SetNamedValue(L"expression",JsonValue::CreateStringValue(tab.expression));
-                t.SetNamedValue(L"scope",JsonValue::CreateNumberValue(tab.scope));
-            }
-            if (tab.recursive) {
-                JsonArray query;
-                query.Append(JsonValue::CreateStringValue(tab.query.name));
-                query.Append(JsonValue::CreateStringValue(tab.query.extensions));
-                query.Append(JsonValue::CreateNumberValue(double(tab.query.minimum)));
-                query.Append(JsonValue::CreateNumberValue(double(tab.query.maximum)));
-                query.Append(JsonValue::CreateNumberValue(tab.query.days));
-                t.SetNamedValue(L"query",query);
-            }
-            if (tab.searching() && tab.resultLimit>searchPage)
-                t.SetNamedValue(L"resultLimit",JsonValue::CreateNumberValue(double(tab.resultLimit)));
-            if (!tab.filters.empty()) {
-                JsonArray filters;
-                for (const auto& [column,rule]:tab.filters) {
-                    JsonArray filter;
-                    filter.Append(JsonValue::CreateNumberValue(column));
-                    filter.Append(JsonValue::CreateNumberValue(rule.option));
-                    filter.Append(JsonValue::CreateStringValue(rule.value));
-                    filters.Append(filter);
-                }
-                t.SetNamedValue(L"filters",filters);
-            }
-            if (!tab.top.empty()) t.SetNamedValue(L"top",JsonValue::CreateStringValue(tab.top.c_str()));
-            if (!tab.selection.empty() && tab.selection.size()<=256) {
-                JsonArray selection;
-                for (const auto& path:tab.selection) selection.Append(JsonValue::CreateStringValue(path));
-                t.SetNamedValue(L"selection",selection);
-            }
-            if (tab.offline) {
-                t.SetNamedValue(L"volume",JsonValue::CreateNumberValue(tab.offline->serial));
-                t.SetNamedValue(L"root",JsonValue::CreateStringValue(tab.offline->root.c_str()));
-            }
-            tabs.Append(t);
-        }
+        for (const auto& tab:space.tabs[i]) tabs.Append(writeTab(tab));
         object.SetNamedValue(i?L"right":L"left",tabs);
         object.SetNamedValue(i?L"rightIndex":L"leftIndex",JsonValue::CreateNumberValue(space.index[i]));
     }
@@ -204,12 +210,14 @@ void readLists(const JsonObject& config,Window& window) {
         const auto object=item.GetObject();
         spaces.push_back(readSpace(object));
     }
+    const auto previous=std::move(window.views);
     window.views.clear();
     if (config.HasKey(L"views")) {
         for (const auto& pair:config.GetNamedObject(L"views"))
             readView(pair.Value().GetObject(),window.views[Path(pair.Key().c_str())]);
     }
     for (const auto& [path,view]:window.pendingViews) window.views[path]=view;
+    window.applyViews(previous);
     window.addresses.clear();
     for (const auto& entry:config.GetNamedArray(L"addresses",JsonArray())) {
         if (window.addresses.size()==16) break;
@@ -224,6 +232,11 @@ void readLists(const JsonObject& config,Window& window) {
         if (serial) window.pinIDs.emplace(fields.GetStringAt(0).c_str(),FileTag{0,serial,id,fields.GetBooleanAt(3)});
     }
     window.spaces=std::move(spaces);
+    window.searches.clear();
+    for (const auto& item:config.GetNamedArray(L"searches",JsonArray())) {
+        const auto saved=item.GetObject();
+        window.searches.emplace_back(saved.GetNamedString(L"name").c_str(),readTab(saved));
+    }
     auto tags=readTags(config);
     if (window.tags!=tags) {
         window.tags=std::move(tags);
@@ -380,6 +393,16 @@ void Window::loadSettings(bool refreshSettings) {
         theme=std::clamp(int(config.GetNamedNumber(L"theme",0)),0,2);
         reopenWindows=config.GetNamedBoolean(L"reopenWindows",false);
         checkItems=config.GetNamedBoolean(L"checkItems",false);
+        commands=defaultCommands;
+        const auto bindings=config.GetNamedObject(L"commands",JsonObject());
+        std::unordered_set<WORD> shortcuts;
+        for (auto& option:commands) {
+            const auto saved=bindings.GetNamedObject(option.name,JsonObject());
+            const auto key=saved.GetNamedNumber(L"key",option.key);
+            option.hidden=saved.GetNamedBoolean(L"hidden",false);
+            if (key>=0 && key<=65535 && key==WORD(key) && shortcutAllowed(WORD(key))) option.key=WORD(key);
+            if (option.key && !shortcuts.insert(option.key).second) option.key=0;
+        }
         if (!refreshSettings) return;
         if (oldTheme!=theme) applyTheme(theme);
         if (oldLanguage!=preference()) updateWindowsLanguage();
@@ -397,6 +420,29 @@ void Window::loadSettings(bool refreshSettings) {
         RedrawWindow(hwnd,nullptr,nullptr,RDW_INVALIDATE|RDW_ALLCHILDREN);
     } catch (const winrt::hresult_error&) {
         configError=tr(Text::SettingsRead)+file.wstring();
+    }
+}
+
+void Window::applyViews(const std::map<Path,FolderView,PathOrder>& previous) {
+    for (int side=0;side<2;++side) {
+        auto& p=panes[side];
+        for (auto& t:p.tabs) {
+            if (t.searching() || !t.viewLoaded || t.suspended) continue;
+            const auto found=views.find(t.path);
+            if (found==views.end() || found->second==static_cast<const FolderView&>(t)) continue;
+            const auto old=previous.find(t.path);
+            if (!pendingViews.contains(t.path) && old!=previous.end() && old->second==found->second) continue;
+            static_cast<FolderView&>(t)=found->second;
+            std::erase_if(t.filters,[&](const auto& filter) {
+                const auto column=filter.first;
+                if (!column) return false;
+                const int bit=column==4?pathColumnBit:1<<(column>=5?column-2:column-1);
+                return !(t.columns&bit);
+            });
+            if (&t!=&p.current() || tool!=Tool::Browse || (side && !dual)) continue;
+            p.width=0;
+            PostMessageW(hwnd,ViewChanged,side,0);
+        }
     }
 }
 
@@ -445,6 +491,17 @@ void Window::saveSettings(std::wstring_view key,const wstring& name,const std::f
             flag(L"compact",compact);
             flag(L"checkItems",checkItems);
             flag(L"reopenWindows",reopenWindows);
+            if (key==L"commands") {
+                auto choices=config.GetNamedObject(key,JsonObject());
+                for (const auto& option:commands) {
+                    if (!name.empty() && name!=option.name) continue;
+                    JsonObject saved;
+                    saved.SetNamedValue(L"key",JsonValue::CreateNumberValue(option.key));
+                    saved.SetNamedValue(L"hidden",JsonValue::CreateBooleanValue(option.hidden));
+                    choices.SetNamedValue(option.name,saved);
+                }
+                config.SetNamedValue(key,choices);
+            }
             if (key==L"addresses") {
                 JsonArray paths;
                 if (!name.empty()) {
@@ -537,6 +594,16 @@ void Window::saveSettings(std::wstring_view key,const wstring& name,const std::f
                 if (fresh) config.SetNamedValue(L"workspaces",list);
                 if (!fresh) mergeItem(config,list,key,name);
             }
+            if (key==L"searches") {
+                JsonArray list;
+                for (const auto& [title,search]:searches) {
+                    auto item=writeTab(search);
+                    item.SetNamedValue(L"name",JsonValue::CreateStringValue(title));
+                    list.Append(item);
+                }
+                if (!config.HasKey(key)) config.SetNamedValue(key,JsonArray());
+                mergeItem(config,list,key,name);
+            }
             if (changed) readLists(config,*this);
             const auto tmp=data/L"settings.tmp";
             std::ofstream output(tmp,std::ios::binary);
@@ -546,20 +613,23 @@ void Window::saveSettings(std::wstring_view key,const wstring& name,const std::f
                 return false;
             if (!changed && GetFileAttributesExW(file.c_str(),GetFileExInfoStandard,&info))
                 settingsModified=info.ftLastWriteTime;
-            pendingViews.clear();
             return true;
         } catch (const winrt::hresult_error&) {
             return false;
         }
     };
     if (!write()) return showError(hwnd,tr(Text::SettingsWrite)+data.wstring());
+    if (!pendingViews.empty()) {
+        applyViews(views);
+        pendingViews.clear();
+    }
+    notifySettings(hwnd);
     if (key==L"reopenWindows" && !reopenWindows) DeleteFileW((data/L"windows.json").c_str());
     if (key==L"views") return;
     if (key==L"pins" || key==L"pinPaths") {
         hits.clear();
         if (key==L"pins") scheduleTags();
     }
-    notifySettings(hwnd);
     InvalidateRect(hwnd,nullptr,FALSE);
 }
 
@@ -679,6 +749,35 @@ void Window::loadWindows() {
 }
 
 void Window::workspace(Command action,int index) {
+    if (action==LoadSearch) {
+        auto& p=pane();
+        p.tabs.push_back(searches[index].second);
+        return selectTab(int(p.tabs.size())-1);
+    }
+    if (action==RemoveSearch) {
+        const auto name=searches[index].first;
+        if (MessageBoxW(hwnd,tr(Text::RemoveSearchPrompt),name.c_str(),MB_YESNO|MB_DEFBUTTON2)!=IDYES) return;
+        searches.erase(searches.begin()+index);
+        return saveSettings(L"searches",name);
+    }
+    if (action==SaveSearch) {
+        const auto& current=tab();
+        const auto& term=current.query.name.empty()?current.query.content:current.query.name;
+        const auto& hint=current.recursive?term:current.filter;
+        const auto& title=current.fast?current.expression:hint;
+        const auto name=prompt(hwnd,tr(Text::SaveSearch),title.empty()?current.path.filename().native():title);
+        if (name.empty()) return;
+        const auto same=std::ranges::find_if(searches,[&](const auto& item){return item.first==name;});
+        if (same!=searches.end() && MessageBoxW(hwnd,tr(Text::UpdateSearch),name.c_str(),MB_YESNO)!=IDYES) return;
+        Tab saved(current.path);
+        static_cast<Location&>(saved)=current;
+        saved.selection.clear();
+        saved.top.clear();
+        saved.viewLoaded=true;
+        if (same!=searches.end()) same->second=std::move(saved);
+        if (same==searches.end()) searches.emplace_back(name,std::move(saved));
+        return saveSettings(L"searches",name);
+    }
     if (action==LoadSpace) {
         for (int i=0;i<2;++i) {
             panes[i].stop();

@@ -1,4 +1,5 @@
 #include "shell_menu.h"
+#include "filesystem/remote.h"
 #include <wrl/client.h>
 
 using Microsoft::WRL::ComPtr;
@@ -126,6 +127,7 @@ void Window::sidebarMenu(const Path& path,POINT screen,bool extended) {
 }
 
 void Window::shellMenu(POINT point,bool extended) {
+    if (isRemote(tab().path)) return menu(point,true);
     shellSession=ShellSession::start(*this,point,extended?ShellMode::Extended:ShellMode::Native,pane().selected());
 }
 

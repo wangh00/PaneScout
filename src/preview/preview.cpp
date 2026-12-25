@@ -74,45 +74,59 @@ bool Window::setWallpaper(const Path& file) {
     return true;
 }
 
-static wstring readText(const Entry& entry) {
-    std::ifstream file(entry.path(),std::ios::binary);
-    if (!file) return tr(Text::ReadError);
-    constexpr size_t limit=256*1024;
-    std::string raw(limit,0);
-    file.read(raw.data(),limit);
-    raw.resize(size_t(file.gcount()));
-    if (raw.empty()) return tr(Text::EmptyFile);
-    const bool truncated=entry.size>limit;
-    const bool le=raw.starts_with("\xff\xfe");
-    const bool be=raw.starts_with("\xfe\xff");
-    const bool utf8=raw.starts_with("\xef\xbb\xbf");
-    if (raw.starts_with("PK\x03\x04") || raw.starts_with("\xd0\xcf\x11\xe0") ||
+struct TextReader {
+    std::ifstream file;
+    Bytes remaining;
+    std::string raw;
+    wstring text;
+    bool first=true,wide=false,swap=false,utf8=false;
+    explicit TextReader(const Entry& entry):file(entry.path(),std::ios::binary),remaining(entry.size) {}
+    Text next();
+};
+
+Text TextReader::next() {
+    if (!file) return Text::ReadError;
+    raw.resize(size_t(std::min<Bytes>(remaining,256*1024)));
+    if (!file.read(raw.data(),raw.size())) return Text::ReadError;
+    if (raw.empty()) return Text::EmptyFile;
+    remaining-=raw.size();
+    const bool truncated=remaining!=0;
+    const bool le=first && raw.starts_with("\xff\xfe");
+    const bool be=first && raw.starts_with("\xfe\xff");
+    if (first) utf8=raw.starts_with("\xef\xbb\xbf");
+    if (first && (raw.starts_with("PK\x03\x04") || raw.starts_with("\xd0\xcf\x11\xe0") ||
         raw.starts_with("\x7f" "ELF") || raw.starts_with("Rar!\x1a\x07") ||
-        raw.starts_with("7z\xbc\xaf\x27\x1c")) return tr(Text::BinaryFile);
-    bool wide=le || be,swap=be;
-    if (!wide && raw.find('\0')!=std::string::npos) {
-        if (utf8 || raw.starts_with("MZ") || raw.size()%2) return tr(Text::BinaryFile);
+        raw.starts_with("7z\xbc\xaf\x27\x1c"))) return Text::BinaryFile;
+    if (le || be) {
+        wide=true;
+        swap=be;
+    }
+    if (first && !wide && raw.find('\0')!=std::string::npos) {
+        if (utf8 || raw.starts_with("MZ") || raw.size()%2) return Text::BinaryFile;
         const auto pairs=std::min(size_t(2048),raw.size()/2);
         size_t even=0,odd=0;
         for (size_t i=0;i<pairs*2;i+=2) {
             even+=raw[i]==0;
             odd+=raw[i+1]==0;
         }
-        if (std::max(even,odd)*4<pairs || std::min(even,odd)*10>std::max(even,odd)) return tr(Text::BinaryFile);
+        if (std::max(even,odd)*4<pairs || std::min(even,odd)*10>std::max(even,odd)) return Text::BinaryFile;
         wide=true;
         swap=even>odd;
     }
-    wstring text;
+    int carry=0;
     if (wide) {
         const size_t skip=le || be?2:0;
         text.resize((raw.size()-skip)/2);
         memcpy(text.data(),raw.data()+skip,text.size()*2);
         if (swap) for (auto& c:text) c=wchar_t(_byteswap_ushort(c));
-        if (truncated && !text.empty() && IS_HIGH_SURROGATE(text.back())) text.pop_back();
+        if (truncated && IS_HIGH_SURROGATE(text.back())) {
+            text.pop_back();
+            carry=2;
+        }
     }
     if (!wide) {
-        if (utf8) raw.erase(0,3);
-        if (raw.empty()) return tr(Text::EmptyFile);
+        if (first && utf8) raw.erase(0,3);
+        if (raw.empty()) return Text::EmptyFile;
         text.resize(raw.size());
         const auto decodeText=[&](UINT code,int length) {
             return MultiByteToWideChar(code,MB_ERR_INVALID_CHARS,raw.data(),length,text.data(),int(text.size()));
@@ -124,29 +138,67 @@ static wstring readText(const Entry& entry) {
             while (start>length-4 && (raw[start]&0xc0)==0x80) --start;
             const auto lead=BYTE(raw[start]);
             const int expected=lead>=0xf0?4:lead>=0xe0?3:lead>=0xc2?2:1;
-            if (start+expected>length) count=decodeText(CP_UTF8,start);
+            if (start+expected>length) {
+                count=decodeText(CP_UTF8,start);
+                if (count) carry=length-start;
+            }
         }
         const auto local=GetACP();
         if (!count && !utf8 && (local==950 || local==932 || local==949))
             count=decodeText(local,length);
         if (!count && !utf8) {
             count=decodeText(54936,length);
-            if (!count && truncated) count=decodeText(54936,length-1);
+            for (int tail=1;!count && truncated && tail<=3;++tail) {
+                count=decodeText(54936,length-tail);
+                if (count) carry=tail;
+            }
         }
         if (!count && !utf8) count=decodeText(local,length);
-        if (!count) return tr(Text::BinaryFile);
+        if (!count) return Text::BinaryFile;
         text.resize(count);
     }
-    if (text.empty()) return tr(Text::EmptyFile);
+    first=false;
+    if (carry) {
+        file.seekg(-carry,std::ios::cur);
+        remaining+=carry;
+    }
+    if (text.empty()) return Text::EmptyFile;
     size_t controls=0;
     for (const auto c:text) {
-        if (!c) return tr(Text::BinaryFile);
+        if (!c) return Text::BinaryFile;
         if ((c<32 && c!=L'\t' && c!=L'\r' && c!=L'\n' && c!=L'\f') || c==127) ++controls;
     }
-    if (controls*50>text.size()) return tr(Text::BinaryFile);
+    return controls*50>text.size()?Text::BinaryFile:Text::Completed;
+}
+
+bool containsText(const Entry& entry,const wstring& content,const Scan& scan,unsigned& skipped) {
+    if (entry.directory() || !entry.size) return false;
+    if (entry.attributes&(FILE_ATTRIBUTE_OFFLINE|FILE_ATTRIBUTE_REPARSE_POINT|
+                         FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS|FILE_ATTRIBUTE_RECALL_ON_OPEN)) {
+        ++skipped;
+        return false;
+    }
+    TextReader reader(entry);
+    wstring overlap;
+    while (reader.remaining && !scan.stopSearch && WaitForSingleObject(scan.cancelled,0)==WAIT_TIMEOUT) {
+        const auto status=reader.next();
+        if (status==Text::ReadError) ++skipped;
+        if (status!=Text::Completed) return false;
+        reader.text.insert(0,overlap);
+        if (StrStrIW(reader.text.c_str(),content.c_str())) return true;
+        if (reader.remaining)
+            overlap=reader.text.substr(reader.text.size()-std::min(reader.text.size(),content.size()-1));
+    }
+    return false;
+}
+
+static wstring readText(const Entry& entry) {
+    TextReader reader(entry);
+    const auto status=reader.next();
+    if (status!=Text::Completed) return tr(status);
     wstring lines;
-    if (entry.size>limit) lines=tr(Text::PreviewLimit);
-    for (auto c:text) {
+    if (reader.remaining) lines=tr(Text::PreviewLimit);
+    for (auto c:reader.text) {
         if (c==L'\n' && !lines.ends_with(L'\r')) lines+=L'\r';
         lines+=c;
     }

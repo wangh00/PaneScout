@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title data-en="Wclar — A lightweight dual-pane file manager for Windows">Wclar — 轻量双栏 Windows 文件管理器</title>
-  <meta name="description" content="Wclar 是轻量便携的 Windows 双栏文件管理器。按属性筛选文件，按所在目录分组查看搜索结果，浏览压缩包并按需解压，还能跨窗口撤销操作。Wclar is a portable dual-pane file manager for Windows. Filter by file properties, group results by folder, browse archives and undo changes across windows.">
+  <meta name="description" content="Wclar 是单文件便携的 Windows 双栏文件管理器。搜索文件正文，保存搜索，对比并单向同步本地和远程目录。Wclar is a portable dual-pane Windows file manager. Search text files, compare folders and sync over FTP, FTPS, SFTP, WebDAV or S3.">
   <link rel="icon" href="Wclar.ico">
   <link rel="stylesheet" href="style.css">
   <script src="site.js" defer></script>
@@ -47,7 +47,7 @@
     <section class="hero">
       <div class="intro">
         <h1>Wclar</h1>
-        <p data-en="A lightweight Windows file manager with dual panes and multiple windows.">轻量 Windows 文件管理器，支持双栏与多窗口</p>
+        <p data-en="A dual-pane Windows file manager for local and remote files.">在 Windows 双栏中管理本地和远程文件</p>
         <div class="actions">
           <a class="pill primary" href="{{asset_url}}"><svg><use href="#windows"/></svg><span data-en="Download for Windows">下载 Windows 版</span></a>
           <a class="pill glass" href="https://github.com/wangh00/Wclar"><svg><use href="#github"/></svg>GitHub<svg class="arrow"><use href="#external"/></svg></a>
@@ -77,13 +77,24 @@
           <button data-shot="home" aria-pressed="false"><svg><use href="#computer"/></svg><span data-en="Single pane">单栏浏览</span></button>
         </div>
         <div class="descriptions" aria-live="polite">
-          <p data-en="Drag tabs between panes or windows. Press Ctrl+Shift+C to copy selected files to the other pane.">把标签页拖到另一栏或另一个窗口。按 Ctrl+Shift+C 把选中的文件复制到对侧。</p>
+          <p data-en="Press Ctrl+Shift+C to copy files to the other pane. Choose Compare folders to review differences before syncing.">按 Ctrl+Shift+C 复制到对侧。需要同步时，先用「目录对比」查看两边的差异。</p>
           <p hidden data-en="Click a color to see tagged items from different folders. Select several and right-click to copy, move or rename them together.">点击侧栏颜色，集中查看不同目录里的文件和文件夹。多选后右键即可批量复制、移动或改名。</p>
           <p hidden data-en="Press Ctrl+K and type ext:pdf tag:blue to find PDFs with a blue tag. Group by Location to see which folders they came from.">按 Ctrl+K，输入 ext:pdf tag:blue 找到带蓝色标签的 PDF。按「所在目录」分组，就能看出它们分别存在哪些文件夹里。</p>
           <p hidden data-en="See the largest files by type. Two windows analyzing the same folder share one scan.">按类型找出最占空间的文件。两个窗口同时分析同一目录，只需扫描一次。</p>
           <p hidden data-en="Press Space to view images and text, flip through PDFs or play supported audio and video.">按空格预览图片和文本、翻阅 PDF，或播放系统支持的音视频。</p>
           <p hidden data-en="Click Quick access to customize the sidebar, or drag a folder onto the heading to pin it.">点击「快速访问」自定义侧栏，也可以把文件夹拖到标题上直接固定。</p>
         </div>
+      </div>
+    </section>
+    <section class="remote content">
+      <div>
+        <h2 data-en="Your PC on the left. Your server on the right.">左边是电脑，右边是服务器</h2>
+        <p data-en="Open Tools → Remote connections and choose FTP, FTPS, SFTP over SSH, WebDAV or S3. Drag a folder across to upload or download it.">打开「工具 → 远程连接」，选择 FTP、FTPS、SFTP（SSH）、WebDAV 或 S3。把文件夹拖到另一栏，即可上传或下载。</p>
+        <p data-en="Updating a backup? Choose Compare folders → Sync. Pick a direction and add just the missing files, or replace files that differ. Files unique to the destination stay there.">更新备份时，点击「目录对比 → 同步」。选好方向后，可以只补缺失项，也可以覆盖内容不同的文件。只在目标端存在的文件会保留。</p>
+      </div>
+      <div>
+        <img lang="zh-CN" src="remote-zh.png" width="567" height="557" loading="lazy" alt="Wclar 添加远程连接窗口，已选择 SFTP（SSH）并填写工作室 NAS 的示例地址">
+        <img lang="en" src="remote-en.png" width="567" height="557" loading="lazy" alt="Wclar’s Add connection dialog with SFTP (SSH) selected and a sample NAS address">
       </div>
     </section>
     <section class="demo content">
@@ -114,6 +125,19 @@
         <details open>
           <summary data-en="How do I get started?">下载后怎么用？</summary>
           <p data-en="Double-click {{asset_name}} to start. No installation or account is required. Windows 10 22H2 or Windows 11 on x64 is recommended. We target Windows 10 1607 and later, including LTSC 2019 and 2021. Testing on these older releases is pending.">双击 {{asset_name}} 即可运行，无需安装或登录。推荐 Windows 10 22H2 或 Windows 11 x64。最低兼容目标为 Windows 10 1607 x64，重点适配 LTSC 2019 和 2021，这三个版本仍需实机验证。</p>
+        </details>
+        <details>
+          <summary data-en="Which connection should I use for my NAS?">连接局域网里的 NAS，该选哪个协议？</summary>
+          <p data-en="If Windows already opens the share, enter a path such as \\nas\photos in the address bar or open the mapped drive. For file transfers over SSH, enable SFTP on the NAS and enter its address in Remote connections, for example sftp://nas.local:22/.">如果 Windows 已能访问共享文件夹，在地址栏输入 \\nas\photos 这样的 SMB 路径，或打开已映射的网络驱动器。要通过 SSH 传文件，请先在 NAS 上启用 SFTP，然后在「远程连接」中选择 SFTP，填写类似 sftp://nas.local:22/ 的地址。</p>
+          <p data-en="Windows Credential Manager stores your saved connections. Removing a connection leaves the server files intact. Deleting a remote file bypasses the Recycle Bin.">连接资料保存在 Windows 凭据管理器中。移除连接会保留服务器文件。直接删除远程文件则不经过回收站。</p>
+        </details>
+        <details>
+          <summary data-en="How do I find a phrase and save the search?">怎么查找文件正文并保存搜索？</summary>
+          <p data-en="Press Ctrl+Shift+F and enter a phrase in Contents. To search plain text logs, try connection timeout and set the extensions to log,txt. Press Ctrl+S to save the search. Reopen it from Saved searches to see current matches in a new tab.">按 Ctrl+Shift+F，在「文件内容」输入一段文字。比如排查日志时，输入「连接超时」，扩展名填 log,txt。按 Ctrl+S 保存搜索，下次从「已保存的搜索」打开，在新标签页查看最新结果。</p>
+        </details>
+        <details>
+          <summary data-en="How can I check a download?">怎么校验下载的文件？</summary>
+          <p data-en="Select the file and press Ctrl+Shift+H. Paste the checksum from the publisher to compare it with the file. Wclar recognizes SHA-256, SHA-1 and MD5.">选中文件，按 Ctrl+Shift+H，粘贴发布方提供的哈希值即可比对。支持自动识别 SHA-256、SHA-1 和 MD5。</p>
         </details>
         <details>
           <summary data-en="How do I pin and organize folders?">怎么固定常用文件夹？</summary>
@@ -192,7 +216,7 @@
         </details>
         <details>
           <summary data-en="How do I update Wclar?">在哪里查看版本和更新软件？</summary>
-          <p data-en="Find your version beside Settings. From v0.9.0, Wclar checks daily by default. A red dot marks new releases. Open Settings → Software update to read the notes, download and restart, or opt into installation on exit. Close other windows before installing. Wclar verifies the signed update manifest and the downloaded file.">左下角「设置」旁显示当前版本。v0.9.0 起默认每天检查一次，发现新版时显示红点。在「设置 → 软件更新」里查看更新说明、下载并重启，也可开启退出时安装。安装前请先关闭其他窗口。程序会验证更新清单签名和下载文件。</p>
+          <p data-en="Open Settings → Software update. By default, Wclar checks daily and shows a red dot when a release is available. You decide when to install. You can also turn off automatic updates or download automatically and install on exit without restarting.">打开「设置 → 软件更新」。默认每天自动检查，有新版时显示红点，由你决定何时安装。也可关闭自动更新，或选择「自动下载，退出时安装」，退出安装后不会自动重启。</p>
           <img class="appearance" src="updates.png" loading="lazy" width="432" height="512" alt="Wclar 软件更新 · Software update">
         </details>
         <details>

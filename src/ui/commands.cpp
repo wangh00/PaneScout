@@ -2,6 +2,35 @@
 #include <cstring>
 #include <winnetwk.h>
 #include "menu.h"
+#include "filesystem/remote.h"
+
+constexpr int savedSearchBase=1000000;
+
+wstring shortcutName(WORD key) {
+    if (!key) return {};
+    wstring text;
+    if (HIBYTE(key)&HOTKEYF_CONTROL) text+=L"Ctrl+";
+    if (HIBYTE(key)&HOTKEYF_ALT) text+=L"Alt+";
+    if (HIBYTE(key)&HOTKEYF_SHIFT) text+=L"Shift+";
+    const int code=LOBYTE(key);
+    if (code==VK_RETURN) return text+L"Enter";
+    if (code>=VK_F1 && code<=VK_F12) return text+L"F"+to_wstring(code-VK_F1+1);
+    return text+wchar_t(code);
+}
+
+bool shortcutAllowed(WORD key) {
+    if (!key || key==MAKEWORD(VK_RETURN,HOTKEYF_ALT)) return true;
+    const wchar_t code=LOBYTE(key);
+    const auto mods=HIBYTE(key);
+    if (mods>7) return false;
+    if (code>=VK_F1 && code<=VK_F12)
+        return code!=VK_F3 && code!=VK_F4 && code!=VK_F5 && code!=VK_F6 && code!=VK_F10 && code!=VK_F11;
+    if (code<'A' || code>'Z' || !(mods&(HOTKEYF_CONTROL|HOTKEYF_ALT))) return false;
+    if (mods==HOTKEYF_CONTROL) return !wcschr(L"ACDEFLNRTVWXYZ",code);
+    if (mods==(HOTKEYF_CONTROL|HOTKEYF_SHIFT)) return !wcschr(L"CEKMTZ",code);
+    if (mods==HOTKEYF_ALT && code=='D') return false;
+    return true;
+}
 
 vector<Path> droppedPaths(HDROP drop) {
     vector<Path> items;
@@ -11,6 +40,14 @@ vector<Path> droppedPaths(HDROP drop) {
         DragQueryFileW(drop,i,path.data(),UINT(path.size()));
         path.pop_back();
         items.emplace_back(path);
+        if (isRemote(items.back())) {
+            const auto root=remoteRoot(items.back());
+            if (!validName(root.filename().native()) || root==items.back()) return {};
+            for (const auto& part:items.back().lexically_relative(root))
+                if (!validName(part.native())) return {};
+            if (remoteRoot(items.front())!=root) return {};
+        }
+        if (isRemote(items.front())!=isRemote(items.back())) return {};
     }
     return items;
 }
@@ -59,15 +96,7 @@ void Window::updateCutClipboard() {
     syncCutPaths();
 }
 
-bool clipboard(HWND owner,Command action,const vector<Path>& sources,DWORD expected) {
-    if (expected && GetClipboardSequenceNumber()!=expected) return true;
-    if (expected && sources.empty()) {
-        if (!OpenClipboard(owner)) return false;
-        if (GetClipboardSequenceNumber()==expected) EmptyClipboard();
-        CloseClipboard();
-        return true;
-    }
-    const bool text=action==CopyPath;
+HGLOBAL selectionData(const vector<Path>& sources,bool text) {
     wstring paths;
     for (const auto& path:sources) {
         paths+=path.wstring();
@@ -81,8 +110,7 @@ bool clipboard(HWND owner,Command action,const vector<Path>& sources,DWORD expec
     const auto block=static_cast<BYTE*>(GlobalLock(memory));
     if (!block) {
         GlobalFree(memory);
-        showError(owner,tr(Text::ClipboardMemory));
-        return false;
+        return nullptr;
     }
     if (!text) {
         auto header=reinterpret_cast<DROPFILES*>(block);
@@ -91,6 +119,23 @@ bool clipboard(HWND owner,Command action,const vector<Path>& sources,DWORD expec
     }
     memcpy(block+offset,paths.c_str(),size);
     GlobalUnlock(memory);
+    return memory;
+}
+
+bool clipboard(HWND owner,Command action,const vector<Path>& sources,DWORD expected) {
+    if (expected && GetClipboardSequenceNumber()!=expected) return true;
+    if (expected && sources.empty()) {
+        if (!OpenClipboard(owner)) return false;
+        if (GetClipboardSequenceNumber()==expected) EmptyClipboard();
+        CloseClipboard();
+        return true;
+    }
+    const bool text=action==CopyPath;
+    const auto memory=selectionData(sources,text);
+    if (!memory) {
+        showError(owner,tr(Text::ClipboardMemory));
+        return false;
+    }
     if (!OpenClipboard(owner)) {
         GlobalFree(memory);
         if (!expected) showError(owner,tr(Text::ClipboardBusy));
@@ -102,7 +147,8 @@ bool clipboard(HWND owner,Command action,const vector<Path>& sources,DWORD expec
         return true;
     }
     EmptyClipboard();
-    if (!SetClipboardData(text?CF_UNICODETEXT:CF_HDROP,memory)) {
+    const auto format=text?CF_UNICODETEXT:isRemote(sources.front())?remoteFormat():CF_HDROP;
+    if (!SetClipboardData(format,memory)) {
         GlobalFree(memory);
         CloseClipboard();
         showError(owner,tr(Text::ClipboardError));
@@ -253,6 +299,33 @@ void Window::quickMenu(const Path& path,POINT point) {
 }
 
 void Window::menu(POINT point,bool context) {
+    if (isRemote(tab().path)) {
+        Popup menu;
+        const auto count=ListView_GetSelectedCount(pane().list);
+        if (count) {
+            if (count==1 && pane().visible[ListView_GetNextItem(pane().list,-1,LVNI_SELECTED)]->directory())
+                menu.add(Open,tr(Text::Open),L"\uE8E5");
+            menu.add(RemoteDownload,tr(Text::RemoteDownload),L"\uE896");
+            if (dual) menu.add(CopyAcross,tr(Text::CopyAcross),L"\uE8C8",L"Ctrl+Shift+C");
+            menu.add(Copy,tr(Text::Copy),L"\uE8C8",L"Ctrl+C");
+            if (count==1) {
+                const auto& option=*std::ranges::find(commands,Rename,&CommandOption::action);
+                if (!context || !option.hidden) menu.add(Rename,tr(Text::Rename),L"\uE8AC",shortcutName(option.key).c_str());
+            }
+            menu.add(PermanentDelete,tr(Text::DeleteForever),L"\uE74D",L"Delete");
+            menu.divider();
+        }
+        menu.add(RemoteUpload,tr(Text::RemoteUpload),L"\uE898");
+        menu.add(Paste,tr(Text::Paste),L"\uE77F",L"Ctrl+V");
+        for (const auto& option:commands)
+            if ((option.action==NewFile || option.action==NewFolder) && (!context || !option.hidden))
+                menu.add(option.action,tr(option.label),L"\uE710",shortcutName(option.key).c_str());
+        menu.add(Refresh,tr(Text::Refresh),L"\uE72C",L"F5");
+        menu.add(600+int(Tool::Compare),tr(Text::Compare),L"\uE8AB");
+        menu.add(RemoteConnections,tr(Text::RemoteConnections),L"\uE968");
+        menu.add(Settings,tr(Text::Settings),L"\uE713",L"Ctrl+,");
+        return openMenu(std::move(menu),point,More);
+    }
     if (context && GetKeyState(VK_SHIFT)<0) return shellMenu(point,true);
     Popup popup;
     auto paths=context?pane().selected():vector<Path>{};
@@ -266,7 +339,7 @@ void Window::menu(POINT point,bool context) {
             apps.add(ChooseApp,tr(Text::OtherApp),L"\uE8A7");
             apps.add(OpenWith,tr(Text::BrowseApps),L"\uE8B7");
         }
-        popup.add(Preview,tr(Text::QuickPreview),L"\uE8A1",L"Space",preview);
+        popup.add(Preview,tr(Text::QuickPreview),L"\uE8A1",L"",preview);
         popup.add(Reveal,tr(Text::Reveal),L"\uE838");
         tagChoices(popup.group(tr(Text::Tags),L"\uE8EC"),paths);
         const auto& first=*pane().visible[ListView_GetNextItem(pane().list,-1,LVNI_SELECTED)];
@@ -277,6 +350,8 @@ void Window::menu(POINT point,bool context) {
             edit.add(EditRating,tr(Text::Rating),L"");
         }
         popup.add(ShareFiles,tr(Text::ShareFiles),L"\uE72D");
+        if (!first.directory() || (count>1 && !pane().selected(true).empty()))
+            popup.add(FileHashes,tr(Text::FileHashes),L"\uE950");
         if (first.directory() && count==1)
             popup.add(Pin,tr(pinAt(paths.front())==pins.end()?Text::PinDrive:Text::UnpinDrive),L"\uE840");
         if (first.directory() && !tab().searching() && sizeMode!=SizeMode::Off) {
@@ -299,8 +374,8 @@ void Window::menu(POINT point,bool context) {
         popup.add(Paste,tr(Text::Paste),L"\uE77F",L"Ctrl+V");
         const bool pathsAvailable=IsClipboardFormatAvailable(CF_HDROP);
         popup.rows.back().disabled=!pathsAvailable && !IsClipboardFormatAvailable(RegisterClipboardFormatW(CFSTR_FILEDESCRIPTORW)) &&
-                                  !IsClipboardFormatAvailable(RegisterClipboardFormatW(CFSTR_SHELLIDLIST));
-        popup.add(PasteLink,tr(Text::PasteLink),L"",L"Ctrl+Shift+V");
+                                  !IsClipboardFormatAvailable(RegisterClipboardFormatW(CFSTR_SHELLIDLIST)) && !IsClipboardFormatAvailable(remoteFormat());
+        popup.add(PasteLink,tr(Text::PasteLink),L"");
         popup.rows.back().disabled=!pathsAvailable;
     }
     if (selected) {
@@ -310,14 +385,14 @@ void Window::menu(POINT point,bool context) {
             popup.add(MoveAcross,tr(Text::MoveAcross),L"\uE8DE",L"Ctrl+Shift+M");
         }
         if (context) {
-            popup.add(Rename,tr(Text::Rename),L"\uE8AC",L"F2");
+            popup.add(Rename,tr(Text::Rename),L"\uE8AC");
             popup.add(Recycle,tr(Text::Recycle),L"\uE74D",L"Delete");
         }
-        popup.add(Properties,tr(Text::Properties),L"\uE946",L"Alt+Enter");
+        popup.add(Properties,tr(Text::Properties),L"\uE946");
         popup.divider();
     }
     auto& create=selected && context?popup.group(tr(Text::New),L"\uE710"):popup;
-    create.add(NewFolder,tr(Text::NewFolder),L"\uE8F4",L"Ctrl+Shift+N");
+    create.add(NewFolder,tr(Text::NewFolder),L"\uE8F4");
     create.add(NewFile,tr(Text::NewFile),L"\uE7C3");
     create.add(Templates,tr(Text::Templates),L"\uE8A5");
     const bool canReplay=!historyBusy();
@@ -333,9 +408,19 @@ void Window::menu(POINT point,bool context) {
     popup.add(Refresh,tr(Text::Refresh),L"\uE72C",L"F5");
     auto& find=selected && context?popup.group(tr(Text::Search),L"\uE721"):popup;
     find.add(ListOnly,tr(Text::ListOnly),L"\uE71C",L"Ctrl+F");
-    find.add(Search,tr(Text::FindRecursive),L"\uE8B7",L"Ctrl+Shift+F");
-    find.add(Fast,tr(Text::QuickSearch),L"\uE721",L"Ctrl+K",tab().fast);
+    find.add(Search,tr(Text::FindRecursive),L"\uE8B7");
+    find.add(Fast,tr(Text::QuickSearch),L"\uE721",L"",tab().fast);
     if (tab().fast) find.add(Scope,tr(Text::SearchScope),L"\uE71C");
+    if (tab().canSaveSearch()) find.add(SaveSearch,tr(Text::SaveSearch),L"\uE74E");
+    if (!searches.empty()) {
+        auto& saved=find.group(tr(Text::SavedSearches),L"\uE721");
+        for (size_t i=0;i<searches.size();++i)
+            saved.add(savedSearchBase+UINT(i)*2,searches[i].first,L"\uE721");
+        saved.divider();
+        auto& remove=saved.group(tr(Text::RemoveSearch),L"\uE74D");
+        for (size_t i=0;i<searches.size();++i)
+            remove.add(savedSearchBase+UINT(i)*2+1,searches[i].first,L"\uE74D");
+    }
     popup.divider();
     popup.add(NewWindow,tr(Text::NewWindow),L"\uE78B",L"Ctrl+N");
     auto& view=popup.group(tr(Text::View),L"\uE890");
@@ -368,9 +453,9 @@ void Window::menu(POINT point,bool context) {
         preset.add(ViewVideos,tr(Text::Videos),L"\uE8B2");
     }
     view.add(CheckItems,tr(Text::CheckItems),L"\uE73A",L"",checkItems);
-    view.add(InvertSelection,tr(Text::Invert),L"\uE8B3",L"Ctrl+I");
+    view.add(InvertSelection,tr(Text::Invert),L"\uE8B3");
     view.add(SelectNone,tr(Text::SelectNone),L"\uE711");
-    view.add(InfoPane,tr(Text::InfoPane),L"\uE946",L"Alt+Shift+P",preview && infoPane);
+    view.add(InfoPane,tr(Text::InfoPane),L"\uE946",L"",preview && infoPane);
     view.divider();
     view.add(Hidden,tr(Text::ShowHidden),L"\uE7B3",L"",hidden&HiddenFiles);
     view.add(ShowProtected,tr(Text::ShowProtected),L"\uE7B3",L"",hidden&ProtectedFiles);
@@ -378,6 +463,7 @@ void Window::menu(POINT point,bool context) {
     view.add(Extensions,tr(Text::ShowExtensions),L"\uE8A5",L"",extensions);
     view.add(Compact,tr(Text::Compact),L"\uE8FD",L"",compact);
     auto& tools=popup.group(tr(Text::Tools),L"\uE90F");
+    tools.add(RemoteConnections,tr(Text::RemoteConnections),L"\uE968");
     tools.add(600+int(Tool::Computer),tr(Text::Computer),L"\uE7F4");
     tools.add(600+int(Tool::Compare),tr(Text::Compare),L"\uE8AB");
     tools.add(600+int(Tool::Space),tr(Text::Space),L"\uEB05");
@@ -397,10 +483,30 @@ void Window::menu(POINT point,bool context) {
             remove.add(UINT(10000+i),spaces[i].name,L"\uE74D");
     }
     popup.add(Settings,tr(Text::Settings),L"\uE713",L"Ctrl+,");
+    const auto customize=[&](auto& self,Popup& menu)->void {
+        bool divider=true;
+        for (auto row=menu.rows.begin();row!=menu.rows.end();) {
+            const auto option=std::ranges::find(commands,Command(row->id),&CommandOption::action);
+            const bool hiddenItem=context && option!=commands.end() && option->hidden;
+            if (hiddenItem || (divider && row->title.empty())) {
+                row=menu.rows.erase(row);
+                continue;
+            }
+            if (option!=commands.end()) row->shortcut=shortcutName(option->key);
+            if (row->id==Preview && row->shortcut.empty()) row->shortcut=L"Space";
+            if (!row->rows.empty()) self(self,*row);
+            divider=row->title.empty();
+            ++row;
+        }
+        if (!menu.rows.empty() && menu.rows.back().title.empty()) menu.rows.pop_back();
+    };
+    customize(customize,popup);
     openMenu(std::move(popup),point,More,std::move(paths));
 }
 
 void Window::chooseMenu(Command source,int result,POINT point) {
+    if (source==RemoteConnections) return connections(result);
+    if (source==SyncFolders) return toolCommand(SyncFolders,result);
     if (source==QueueMenu) {
         if (result==1) {
             ListView_DeleteAllItems(log);
@@ -425,6 +531,7 @@ void Window::chooseMenu(Command source,int result,POINT point) {
         return command(result>100?Forward:Back,result%100);
     }
     if (source==NetworkPlaces) {
+        if (result==50001) return connections();
         if (result==50000) {
             const auto control=knownFolder(FOLDERID_System)/L"control.exe";
             if (INT_PTR(ShellExecuteW(hwnd,L"open",control.c_str(),L"/name Microsoft.CredentialManager",nullptr,SW_SHOWNORMAL))<=32)
@@ -477,6 +584,7 @@ void Window::chooseMenu(Command source,int result,POINT point) {
     if (result>=int(tagMenuBase) && result<=int(tagMenuBase)+allTags)
         return changeTags(result-tagMenuBase);
     if (result==ShellMenu) return shellMenu(point,false);
+    if (result>=savedSearchBase) return workspace(result%2?RemoveSearch:LoadSearch,(result-savedSearchBase)/2);
     if (result>=10000) return workspace(RemoveSpace,result-10000);
     if (result>=1000) return workspace(LoadSpace,result-1000);
     if (result>=601 && result<=600+int(Tool::Computer)) return showTool(Tool(result-600));
@@ -505,9 +613,10 @@ void Window::scopeMenu() {
 }
 
 void Window::paste(const Path& destination,bool link) {
-    if (!link && !IsClipboardFormatAvailable(CF_HDROP)) return virtualPaste(destination);
+    const auto format=!link && IsClipboardFormatAvailable(remoteFormat())?remoteFormat():CF_HDROP;
+    if (!link && !IsClipboardFormatAvailable(format)) return virtualPaste(destination);
     if (!OpenClipboard(hwnd)) return showError(hwnd,tr(Text::ClipboardBusy));
-    auto files=static_cast<HDROP>(GetClipboardData(CF_HDROP));
+    auto files=static_cast<HDROP>(GetClipboardData(format));
     const bool move=clipboardMove();
     const auto sources=files?droppedPaths(files):vector<Path>{};
     const auto sequence=GetClipboardSequenceNumber();
@@ -527,6 +636,8 @@ void Window::paste(const Path& destination,bool link) {
 }
 
 void Window::command(Command action,int index) {
+    if (action==RemoteConnections) return connections();
+    if (tool==Tool::Browse && isRemote(tab().path) && remoteCommand(action)) return;
     if (action==Back || action==Forward || action==CloseTab || action==LoadSpace) networkRequest.reset();
     if (action==ListOnly) {
         if (tab().searching()) navigate(tab().path);
@@ -570,7 +681,10 @@ void Window::command(Command action,int index) {
         }
         const auto add=[&](UINT id,const Location& loc,LPCWSTR icon) {
             auto title=loc.path.native();
-            if (loc.searching()) title=(loc.fast?loc.expression:loc.query.name)+L"  ·  "+title;
+            if (loc.searching()) {
+                const auto& query=loc.query.name.empty()?loc.query.content:loc.query.name;
+                title=(loc.fast?loc.expression:query)+L"  ·  "+title;
+            }
             popup.add(id,title,icon,L"",id==0);
             popup.rows.back().disabled=!id || bool(loc.offline);
         };
@@ -615,9 +729,11 @@ void Window::command(Command action,int index) {
         POINT point;
         GetCursorPos(&point);
         Popup popup;
-        popup.add(NewFolder,tr(Text::NewFolder),L"\uE8B7",L"Ctrl+Shift+N");
-        popup.add(NewFile,tr(Text::NewFile),L"\uE7C3");
-        popup.add(Templates,tr(Text::Templates),L"\uE8A5");
+        for (const auto& option:commands) {
+            if (option.action==NewFolder || option.action==NewFile)
+                popup.add(option.action,tr(option.label),option.action==NewFolder?L"\uE8B7":L"\uE7C3",shortcutName(option.key).c_str());
+        }
+        if (!isRemote(tab().path)) popup.add(Templates,tr(Text::Templates),L"\uE8A5");
         return openMenu(std::move(popup),point,More);
     }
     if (action==PortableDevices || action==NetworkPage) return openShell({},action);
@@ -736,7 +852,7 @@ void Window::command(Command action,int index) {
         return;
     }
     if (action==PasteLink) return paste(tab().path,true);
-    if (action>=ShowTool && action<=ToggleTags) return toolCommand(action,index);
+    if ((action>=ShowTool && action<=ToggleTags) || action==SyncFolders) return toolCommand(action,index);
     if (action==PermanentDelete && tool==Tool::Browse) {
         auto paths=pane().selected();
         if (paths.empty() || transfer) return;
@@ -817,6 +933,7 @@ void Window::command(Command action,int index) {
         break;
     case SwitchTab: if (index<int(p.tabs.size())) selectTab(index); return;
     case Pin: return togglePin(t.path);
+    case SaveSearch:
     case SaveSpace:
     case LoadSpace: workspace(action,index);return;
     case Back:
@@ -1008,8 +1125,9 @@ void Window::command(Command action,int index) {
             if (!folders.empty()) selectTab(int(p.tabs.size())-int(folders.size()));
             return;
         }
-        const auto paths=p.selected();
+        auto paths=p.selected(action==FileHashes);
         if (paths.empty()) return;
+        if (action==FileHashes) return fileHashes(std::move(paths));
         const auto& first=paths.front();
         if (action==ShareFiles) return shareFiles(paths);
         if (action>=EditTitle && action<=EditRating) return editProperty(first,action);
@@ -1083,6 +1201,22 @@ bool Window::key(MSG& msg) {
     }
     const bool ctrl=GetKeyState(VK_CONTROL)<0, shift=GetKeyState(VK_SHIFT)<0, alt=GetKeyState(VK_MENU)<0;
     const auto key=msg.wParam;
+    if (tool==Tool::Browse && msg.hwnd==pane().list && !sidebarFocus) {
+        const auto chord=MAKEWORD(key,(ctrl?HOTKEYF_CONTROL:0)|(shift?HOTKEYF_SHIFT:0)|(alt?HOTKEYF_ALT:0));
+        const auto option=std::ranges::find(commands,chord,&CommandOption::key);
+        if (option!=commands.end()) {
+            const auto action=option->action;
+            if (action==SaveSearch && !tab().canSaveSearch()) return true;
+            if (action==Fast && tab().fast) {
+                SetFocus(pane().filter);
+                SendMessageW(pane().filter,EM_SETSEL,0,-1);
+                return true;
+            }
+            command(action);
+            return true;
+        }
+        if (std::ranges::find(defaultCommands,chord,&CommandOption::key)!=defaultCommands.end()) return true;
+    }
     if (key==VK_ESCAPE && networkRequest) {
         networkRequest.reset();
         InvalidateRect(hwnd,nullptr,FALSE);
@@ -1186,6 +1320,10 @@ bool Window::key(MSG& msg) {
         return false;
     }
     if (alt && !ctrl && shift && key=='P') {command(InfoPane);return true;}
+    if (ctrl && !alt && !shift && key=='S' && tab().canSaveSearch()) {
+        command(SaveSearch);
+        return true;
+    }
     if (msg.hwnd==p.list && (key==VK_APPS || (shift && key==VK_F10))) {
         const int index=ListView_GetNextItem(p.list,-1,LVNI_SELECTED);
         POINT point{px(32),px(36)};

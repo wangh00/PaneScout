@@ -581,7 +581,7 @@ void Window::button(HDC dc,RECT r,Command cmd,int side,int index,const wstring& 
     const int inset=int(px(2)*pulse+.5f);
     InflateRect(&r,-inset,-inset);
     const bool toolAction=cmd==OpenTagged || cmd==EditTags || cmd==RemoveTag || cmd==SpaceDrill || cmd==PickRoot || cmd==PickRight || cmd==RefreshDrives || cmd==ScanAgain || cmd==CancelScan ||
-        (cmd>=BinRestore && cmd<=ShellRefresh) || cmd==SpaceUp || cmd==SpaceSkipped || cmd==LocateItem || cmd==LocateRight;
+        (cmd>=BinRestore && cmd<=ShellRefresh) || cmd==SpaceUp || cmd==SpaceSkipped || cmd==LocateItem || cmd==LocateRight || cmd==SyncFolders;
     const bool utility=cmd==ShowTool && index>0;
     const bool sideItem=cmd==RecyclePage || cmd==ShowTag || cmd==DriveOpen || cmd==TreeOpen || cmd==Place || cmd==LoadSpace || cmd==SaveSpace || utility;
     if (primary && enabled) glass(dc,r,Material::Primary);

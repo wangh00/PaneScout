@@ -1,5 +1,6 @@
 #include "shell_menu.h"
 #include "glass.h"
+#include "filesystem/remote.h"
 #include <windowsx.h>
 #include <objidl.h>
 #include <gdiplus.h>
@@ -555,11 +556,24 @@ void Window::dragSelection(int side) {
     const auto paths=pane().selected();
     if (paths.empty()) return;
     ComPtr<IDataObject> dataObject;
-    const auto hr=bindSelection(paths,BHID_DataObject,IID_PPV_ARGS(&dataObject));
+    const bool remote=isRemote(paths.front());
+    const auto hr=remote?SHCreateDataObject(nullptr,0,nullptr,nullptr,IID_PPV_ARGS(&dataObject)):
+                         bindSelection(paths,BHID_DataObject,IID_PPV_ARGS(&dataObject));
     if (FAILED(hr)) return showError(hwnd,errorText(hr));
+    if (remote) {
+        FORMATETC format{remoteFormat(),nullptr,DVASPECT_CONTENT,-1,TYMED_HGLOBAL};
+        STGMEDIUM medium{TYMED_HGLOBAL};
+        medium.hGlobal=selectionData(paths,false);
+        if (!medium.hGlobal) return showError(hwnd,tr(Text::ClipboardMemory));
+        const auto result=dataObject->SetData(&format,&medium,TRUE);
+        if (FAILED(result)) {
+            ReleaseStgMedium(&medium);
+            return showError(hwnd,errorText(result));
+        }
+    }
     DWORD effect=0;
     ++shellWorkers;
-    SHDoDragDrop(hwnd,dataObject.Get(),nullptr,DROPEFFECT_COPY|DROPEFFECT_MOVE|DROPEFFECT_LINK,&effect);
+    SHDoDragDrop(hwnd,dataObject.Get(),nullptr,remote?DROPEFFECT_COPY:DROPEFFECT_COPY|DROPEFFECT_MOVE|DROPEFFECT_LINK,&effect);
     --shellWorkers;
     if (closing) PostMessageW(hwnd,WM_CLOSE,0,0);
     if (effect==DROPEFFECT_MOVE) {

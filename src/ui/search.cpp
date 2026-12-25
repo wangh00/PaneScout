@@ -8,7 +8,7 @@
 
 namespace {
 constexpr int presets[]{0,1,7,30};
-constexpr int fields[]{ID_NAME,ID_TYPES,ID_MIN,ID_MAX,ID_DAYS};
+constexpr int fields[]{ID_NAME,ID_TYPES,ID_MIN,ID_MAX,ID_DAYS,ID_QUERY_CONTENT};
 constexpr Text regions[]{Text::SideBar,Text::TopBar,Text::MainArea};
 
 wstring skipReason(const SkippedPath& item) {
@@ -237,13 +237,15 @@ struct DialogPanel {
     QuickList* quick=nullptr;
     bool sizes=false;
     bool updatePage=false;
+    bool customize=false;
+    int commandRow=0;
     bool appearance=false,styleChanged=false;
     HWND dialog{};
     DialogShade shade;
     HDC background{};
     HBITMAP bitmap{};
     RECT frame{};
-    RECT inputs[5]{};
+    RECT inputs[std::size(fields)]{};
     double start=0;
     float visibility=1,closeFrom=1;
     int result=0;
@@ -281,7 +283,7 @@ struct DialogPanel {
     }
 
     void setup() {
-        const int width=px(skipped?720:query?520:432),height=px(skipped?488:query?390:512);
+        const int width=px(skipped?720:query?520:432),height=px(skipped?488:query?442:512);
         frame=centerDialog(dialog,width,height);
         SetWindowRgn(dialog,CreateRoundRectRgn(0,0,width+1,height+1,px(44),px(44)),FALSE);
         const auto dc=GetDC(dialog);
@@ -353,11 +355,20 @@ struct DialogPanel {
             const int rows[]{ID_SYSTEM,ID_SIMPLIFIED,ID_TRADITIONAL,ID_ENGLISH,
                              ID_HIDDEN,ID_PROTECTED,ID_EXTENSIONS,ID_COMPACT,ID_REOPEN};
             for (int i=0;i<int(std::size(rows));++i) {
-                const int top=80+i*32+(i>=4?28:0);
-                button(rows[i],box(22,top,410,top+31));
+                const int top=80+i*29+(i>=4?28:0);
+                button(rows[i],box(22,top,410,top+28));
             }
             button(ID_QUERY_CLOSE,box(377,15,410,48));
-            button(ID_APPEARANCE,box(22,404,212,441));
+            button(ID_CUSTOMIZE,box(22,374,410,411));
+            button(ID_APPEARANCE,box(22,416,212,453));
+            const auto list=GetDlgItem(dialog,ID_COMMAND_LIST);
+            SendMessageW(list,LB_SETITEMHEIGHT,0,px(34));
+            MoveWindow(list,px(22),px(76),px(388),px(34)*7,FALSE);
+            button(ID_SHORTCUT,box(22,350,294,384));
+            SendDlgItemMessageW(dialog,ID_SHORTCUT,WM_SETFONT,reinterpret_cast<WPARAM>(owner.font),FALSE);
+            button(ID_BIND,box(302,348,410,386));
+            button(ID_CONTEXT,box(22,396,410,434));
+            button(ID_RESET_KEYS,box(220,458,410,496));
             button(ID_WALLPAPER,box(22,103,212,142));
             button(ID_CLEAR_WALL,box(220,103,410,142));
             for (int i=0;i<3;++i) button(ID_THEME_SYSTEM+i,box(22+131*i,330,148+131*i,364));
@@ -375,9 +386,10 @@ struct DialogPanel {
             button(ID_UPDATES,box(22,458,212,496));
             button(ID_UPDATE_NOTES,box(32,124,400,214));
             SendDlgItemMessageW(dialog,ID_UPDATE_NOTES,WM_SETFONT,reinterpret_cast<WPARAM>(owner.captionFont),FALSE);
-            button(ID_UPDATE_AUTO,box(22,230,410,267));
-            button(ID_UPDATE_EXIT,box(22,269,410,306));
-            button(ID_UPDATE_ROUTE,box(22,308,410,345));
+            for (int id=ID_UPDATE_OFF;id<=ID_UPDATE_ROUTE;++id) {
+                const int top=226+(id-ID_UPDATE_OFF)*32;
+                button(id,box(22,top,410,top+31));
+            }
             button(ID_UPDATE_HISTORY,box(22,355,212,392));
             button(ID_UPDATE_CHECK,box(220,355,410,392));
             button(ID_UPDATE_SKIP,box(22,399,212,436));
@@ -405,6 +417,7 @@ struct DialogPanel {
         label(background,box(27,148,112,188),tr(Text::Extension),owner.font,ink);
         label(background,box(27,200,112,240),tr(Text::FileSize),owner.font,ink);
         label(background,box(27,252,112,292),tr(Text::Modified),owner.font,ink);
+        label(background,box(27,304,112,344),tr(Text::FileContent),owner.font,ink);
         label(background,box(286,200,324,240),tr(Text::RangeTo),owner.captionFont,muted,DT_CENTER);
         const auto field=[&](int id,RECT r,LPCWSTR hint,int left,int right) {
             inputs[id-ID_NAME]=r;
@@ -426,17 +439,19 @@ struct DialogPanel {
         field(ID_DAYS,box(397,252,496,292),tr(Text::Custom),9,39);
         label(background,box(455,252,489,292),tr(Text::Days),owner.captionFont,muted,DT_RIGHT);
         owner.glass(background,box(116,252,387,292),Material::Input);
-        fill(background,{px(24),px(315),px(496),px(315)+1},RGB(218,221,225));
+        field(ID_QUERY_CONTENT,box(116,304,496,344),tr(Text::ContentHint),14,14);
+        fill(background,{px(24),px(367),px(496),px(367)+1},RGB(218,221,225));
         button(ID_TIME_ALL,box(119,255,174,289));
         button(ID_TIME_DAY,box(174,255,241,289));
         button(ID_TIME_WEEK,box(241,255,308,289));
         button(ID_TIME_MONTH,box(308,255,384,289));
         button(ID_QUERY_CLOSE,box(463,15,496,48));
-        button(ID_QUERY_RESET,box(20,331,104,371));
-        button(IDCANCEL,box(282,331,374,371));
-        button(IDOK,box(384,331,496,371));
+        button(ID_QUERY_RESET,box(20,383,104,423));
+        button(IDCANCEL,box(282,383,374,423));
+        button(IDOK,box(384,383,496,423));
         SetDlgItemTextW(dialog,ID_NAME,query->name.c_str());
         SetDlgItemTextW(dialog,ID_TYPES,query->extensions.c_str());
+        SetDlgItemTextW(dialog,ID_QUERY_CONTENT,query->content.c_str());
         if (query->minimum) SetDlgItemInt(dialog,ID_MIN,UINT(query->minimum/1024),FALSE);
         if (query->maximum) SetDlgItemInt(dialog,ID_MAX,UINT(query->maximum/1024),FALSE);
         if (query->days) SetDlgItemInt(dialog,ID_DAYS,query->days,FALSE);
@@ -447,6 +462,11 @@ struct DialogPanel {
         MoveWindow(GetDlgItem(dialog,id),r.left,r.top,r.right-r.left,r.bottom-r.top,FALSE);
     }
 
+    int selectedUpdateMode() const {
+        if (!updates.automatic) return ID_UPDATE_OFF;
+        return updates.onExit?ID_UPDATE_EXIT:ID_UPDATE_AUTO;
+    }
+
     void updateControls() {
         const bool available=updates.latest.size!=0;
         const bool busy=updates.busy;
@@ -454,6 +474,7 @@ struct DialogPanel {
         for (int id=ID_UPDATE_CHECK;id<=ID_UPDATE_NOTES;++id)
             ShowWindow(GetDlgItem(dialog,id),updatePage && (id<ID_UPDATE_SKIP || available)?SW_SHOWNA:SW_HIDE);
         if (!updatePage) return;
+        SetDlgItemTextW(dialog,ID_UPDATE_OFF,tr(Text::UpdateOff));
         SetDlgItemTextW(dialog,ID_UPDATE_AUTO,tr(Text::UpdateAuto));
         SetDlgItemTextW(dialog,ID_UPDATE_EXIT,tr(Text::UpdateExit));
         SetDlgItemTextW(dialog,ID_UPDATE_ROUTE,tr(Text::UpdateRoute));
@@ -462,9 +483,8 @@ struct DialogPanel {
         SetDlgItemTextW(dialog,ID_UPDATE_LATER,tr(Text::UpdateLater));
         SetDlgItemTextW(dialog,ID_UPDATE_CHECK,tr(busy?Text::Cancel:Text::UpdateCheck));
         SetDlgItemTextW(dialog,ID_UPDATE_ACTION,tr(updates.ready?Text::UpdateRestart:Text::UpdateDownload));
-        for (const auto id:{ID_UPDATE_AUTO,ID_UPDATE_CHECK})
+        for (int id=ID_UPDATE_CHECK;id<=ID_UPDATE_EXIT;++id)
             EnableWindow(GetDlgItem(dialog,id),cacheWriter);
-        EnableWindow(GetDlgItem(dialog,ID_UPDATE_EXIT),cacheWriter && updates.automatic);
         for (const auto id:{ID_UPDATE_ROUTE,ID_UPDATE_SKIP,ID_UPDATE_LATER,ID_UPDATE_ACTION})
             EnableWindow(GetDlgItem(dialog,id),cacheWriter && !busy);
         if (available) {
@@ -476,7 +496,7 @@ struct DialogPanel {
 
     void paintUpdate(HDC dc) {
         label(dc,box(210,15,362,46),L"Wclar  "+wstring(currentVersion()),owner.captionFont,muted,DT_RIGHT);
-        auto status=cacheWriter?updates.status:Text::UpdateBusy;
+        auto status=cacheWriter?updates.status:Text::UpdateOther;
         if (status==Text::UpdateFound || status==Text::UpdateReady) {
             if (updates.later>std::time(nullptr)) status=Text::UpdateLaterStatus;
             if (updates.skipped==updates.latest.version) status=Text::UpdateSkipped;
@@ -511,12 +531,12 @@ struct DialogPanel {
             if (updates.busy) return updates.cancel();
             return updates.run(false,true);
         }
-        if (id==ID_UPDATE_AUTO) {
-            updates.automatic=!updates.automatic;
-            if (!updates.automatic) updates.onExit=false;
+        if (id>=ID_UPDATE_OFF && id<=ID_UPDATE_EXIT) {
+            if (id==selectedUpdateMode()) return;
+            updates.automatic=id!=ID_UPDATE_OFF;
+            updates.onExit=id==ID_UPDATE_EXIT;
         }
         if (id==ID_UPDATE_ROUTE) updates.route=(updates.route+1)%3;
-        if (id==ID_UPDATE_EXIT) updates.onExit=!updates.onExit;
         if (id==ID_UPDATE_SKIP || id==ID_UPDATE_LATER) {
             updates.skipped=id==ID_UPDATE_SKIP?updates.latest.version:L"";
             updates.later=id==ID_UPDATE_LATER?std::time(nullptr)+86400:0;
@@ -533,15 +553,61 @@ struct DialogPanel {
             return;
         }
         updates.save();
-        if (id==ID_UPDATE_EXIT && updates.onExit && !updates.busy && updates.notify() && !updates.ready)
+        if (id==ID_UPDATE_EXIT && !updates.busy && updates.notify() && !updates.ready)
             updates.run(true,false);
     }
 
+    void selectCommand() {
+        commandRow=int(SendDlgItemMessageW(dialog,ID_COMMAND_LIST,LB_GETCURSEL,0,0));
+        SendDlgItemMessageW(dialog,ID_SHORTCUT,HKM_SETHOTKEY,owner.commands[commandRow].key,0);
+        InvalidateRect(GetDlgItem(dialog,ID_CONTEXT),nullptr,FALSE);
+    }
+
+    void editCommand(int id) {
+        if (id==ID_RESET_KEYS) {
+            if (MessageBoxW(dialog,tr(Text::ResetCommandsPrompt),tr(Text::Customize),MB_YESNO|MB_DEFBUTTON2)!=IDYES) return;
+            owner.commands=defaultCommands;
+            owner.saveSettings(L"commands");
+            selectCommand();
+            InvalidateRect(GetDlgItem(dialog,ID_COMMAND_LIST),nullptr,FALSE);
+            return;
+        }
+        auto& option=owner.commands[commandRow];
+        if (id==ID_CONTEXT) option.hidden=!option.hidden;
+        if (id==ID_BIND) {
+            const WORD key=WORD(SendDlgItemMessageW(dialog,ID_SHORTCUT,HKM_GETHOTKEY,0,0))&0x07ff;
+            if (!shortcutAllowed(key)) return showError(dialog,tr(Text::ReservedKey));
+            const auto other=std::ranges::find(owner.commands,key,&CommandOption::key);
+            if (key && other!=owner.commands.end() && other->action!=option.action)
+                return showError(dialog,wstring(tr(Text::KeyInUse))+tr(other->label));
+            option.key=key;
+        }
+        owner.saveSettings(L"commands",option.name);
+        InvalidateRect(GetDlgItem(dialog,ID_COMMAND_LIST),nullptr,FALSE);
+        InvalidateRect(GetDlgItem(dialog,ID_CONTEXT),nullptr,FALSE);
+    }
+
     void updateSettings() {
-        const bool main=!sizes && !appearance && !updatePage;
+        const bool main=!sizes && !appearance && !updatePage && !customize;
         SetWindowTextW(dialog,tr(updatePage?Text::Updates:appearance?Text::Appearance:sizes?Text::FolderSizes:Text::Settings));
+        ShowWindow(GetDlgItem(dialog,ID_CUSTOMIZE),main?SW_SHOWNA:SW_HIDE);
+        SetDlgItemTextW(dialog,ID_CUSTOMIZE,tr(Text::Customize));
+        for (int id=ID_COMMAND_LIST;id<=ID_RESET_KEYS;++id)
+            ShowWindow(GetDlgItem(dialog,id),customize?SW_SHOWNA:SW_HIDE);
+        if (customize) {
+            SetWindowTextW(dialog,tr(Text::Customize));
+            SetDlgItemTextW(dialog,ID_BIND,tr(Text::Apply));
+            SetDlgItemTextW(dialog,ID_CONTEXT,tr(Text::ShowInMenu));
+            SetDlgItemTextW(dialog,ID_RESET_KEYS,tr(Text::ResetCommands));
+            const auto list=GetDlgItem(dialog,ID_COMMAND_LIST);
+            SendMessageW(list,LB_RESETCONTENT,0,0);
+            for (const auto& option:owner.commands)
+                SendMessageW(list,LB_ADDSTRING,0,reinterpret_cast<LPARAM>(tr(option.label)));
+            SendMessageW(list,LB_SETCURSEL,commandRow,0);
+            selectCommand();
+        }
         ShowWindow(GetDlgItem(dialog,ID_UPDATES),main?SW_SHOWNA:SW_HIDE);
-        ShowWindow(GetDlgItem(dialog,IDOK),updatePage?SW_HIDE:SW_SHOWNA);
+        ShowWindow(GetDlgItem(dialog,IDOK),updatePage || customize?SW_HIDE:SW_SHOWNA);
         updateControls();
         ShowWindow(GetDlgItem(dialog,ID_PROTECTED),main?SW_SHOWNA:SW_HIDE);
         ShowWindow(GetDlgItem(dialog,ID_REOPEN),main?SW_SHOWNA:SW_HIDE);
@@ -549,8 +615,8 @@ struct DialogPanel {
             ShowWindow(GetDlgItem(dialog,id),main?SW_SHOWNA:SW_HIDE);
         for (int id=ID_SMART;id<=ID_CLEAR_SIZE;++id)
             ShowWindow(GetDlgItem(dialog,id),sizes?SW_SHOWNA:SW_HIDE);
-        button(ID_SIZE_PAGE,box(main?220:22,404,410,441));
-        if (updatePage) button(ID_SIZE_PAGE,box(22,458,212,496));
+        button(ID_SIZE_PAGE,main?box(220,416,410,453):box(22,404,410,441));
+        if (updatePage || customize) button(ID_SIZE_PAGE,box(22,458,212,496));
         ShowWindow(GetDlgItem(dialog,ID_APPEARANCE),main?SW_SHOWNA:SW_HIDE);
         for (int id=ID_WALLPAPER;id<=ID_RESET_STYLE;++id)
             ShowWindow(GetDlgItem(dialog,id),appearance?SW_SHOWNA:SW_HIDE);
@@ -587,6 +653,8 @@ struct DialogPanel {
     }
 
     void choose(int id) {
+        if (id==ID_CUSTOMIZE) customize=true;
+        if (id>=ID_BIND && id<=ID_RESET_KEYS) return editCommand(id);
         if (id>=ID_THEME_SYSTEM && id<=ID_THEME_DARK) {
             applyTheme(id-ID_THEME_SYSTEM);
             owner.saveSettings(L"theme");
@@ -598,7 +666,8 @@ struct DialogPanel {
             appearance=true;
         }
         if (id==ID_SIZE_PAGE) {
-            sizes=!sizes && !appearance && !updatePage;
+            sizes=!sizes && !appearance && !updatePage && !customize;
+            customize=false;
             updatePage=false;
             appearance=false;
             EnableWindow(GetDlgItem(dialog,ID_CLEAR_SIZE),TRUE);
@@ -654,6 +723,7 @@ struct DialogPanel {
             owner.saveSettings(L"reopenWindows");
         }
         updateSettings();
+        if (id==ID_CUSTOMIZE) SetFocus(GetDlgItem(dialog,ID_COMMAND_LIST));
         if (id==ID_APPEARANCE) SetFocus(GetDlgItem(dialog,ID_WALLPAPER));
         if (id==ID_UPDATES) SetFocus(GetDlgItem(dialog,ID_UPDATE_CHECK));
     }
@@ -705,6 +775,20 @@ struct DialogPanel {
         label(dc,{r.right-px(38),r.top,r.right-px(6),r.bottom},checked?L"\uE73D":L"\uE739",owner.icons,checked?ink:muted,DT_CENTER);
     }
 
+    void drawCommand(const DRAWITEMSTRUCT& draw) {
+        if (draw.itemID==UINT(-1)) return;
+        const auto& option=owner.commands[draw.itemID];
+        const auto dc=draw.hDC;
+        auto r=draw.rcItem;
+        BitBlt(dc,0,r.top,r.right,r.bottom-r.top,background,px(22),px(76)+r.top,SRCCOPY);
+        SetBkMode(dc,TRANSPARENT);
+        if (draw.itemState&ODS_SELECTED) owner.glass(dc,r,Material::Active);
+        if ((draw.itemState&ODS_FOCUS) && !(draw.itemState&ODS_NOFOCUSRECT)) owner.glass(dc,r,Material::Focus);
+        if (!option.hidden) label(dc,{0,r.top,px(30),r.bottom},L"\uE73E",owner.symbolSmall,ink,DT_CENTER);
+        label(dc,{px(32),r.top,r.right-px(130),r.bottom},tr(option.label),owner.font,ink);
+        label(dc,{r.right-px(130),r.top,r.right-px(12),r.bottom},shortcutName(option.key),owner.captionFont,muted,DT_RIGHT);
+    }
+
     void drawButton(const DRAWITEMSTRUCT& draw) {
         const auto dc=draw.hDC;
         const int id=draw.CtlID;
@@ -745,8 +829,8 @@ struct DialogPanel {
             return;
         }
         if (!quick && !query && id!=IDOK) {
-            const bool checked=id==int(preference())+ID_SIMPLIFIED ||
-                (id==ID_UPDATE_AUTO && updates.automatic) || (id==ID_UPDATE_EXIT && updates.onExit) ||
+            const bool checked=id==int(preference())+ID_SIMPLIFIED || id==selectedUpdateMode() ||
+                (id==ID_CONTEXT && !owner.commands[commandRow].hidden) ||
                 (id==ID_HIDDEN && (owner.hidden&1)) || (id==ID_PROTECTED && (owner.hidden&2)) || (id==ID_EXTENSIONS && owner.extensions) ||
                 (id==ID_REOPEN && owner.reopenWindows) || (id==ID_COMPACT && owner.compact) || id==ID_SMART+int(owner.sizeMode) ||
                 (id==ID_SIZE_HDD && owner.sizeHdd) || (id==ID_SIZE_NETWORK && owner.sizeNetwork);
@@ -759,9 +843,9 @@ struct DialogPanel {
                 label(dc,{r.left,r.top,r.right-px(34),r.bottom},routes[updates.route],owner.captionFont,muted,DT_RIGHT);
                 label(dc,{r.right-px(32),r.top,r.right-px(8),r.bottom},L"\uE8AB",owner.symbolSmall,muted,DT_CENTER);
             }
-            if (id==ID_SIZE_PAGE || id==ID_APPEARANCE || id==ID_UPDATES) {
+            if (id==ID_SIZE_PAGE || id==ID_APPEARANCE || id==ID_UPDATES || id==ID_CUSTOMIZE) {
                 owner.glass(dc,r,Material::Input);
-                label(dc,{r.right-px(42),r.top,r.right-px(10),r.bottom},sizes || appearance || updatePage?L"\uE76B":L"\uE76C",owner.symbolSmall,ink,DT_CENTER);
+                label(dc,{r.right-px(42),r.top,r.right-px(10),r.bottom},sizes || appearance || updatePage || customize?L"\uE76B":L"\uE76C",owner.symbolSmall,ink,DT_CENTER);
                 if (id==ID_UPDATES && updates.notify())
                     label(dc,{r.right-px(60),r.top,r.right-px(38),r.bottom},L"●",owner.symbolSmall,RGB(225,56,53),DT_CENTER);
                 r.right-=px(36);
@@ -772,7 +856,7 @@ struct DialogPanel {
                 label(dc,r,controlText(draw.hwndItem),owner.font,activeTheme?white:ink,DT_CENTER);
                 return;
             }
-            if (id==ID_WALLPAPER || id==ID_CLEAR_WALL || id==ID_RESET_STYLE) {
+            if (id==ID_WALLPAPER || id==ID_CLEAR_WALL || id==ID_RESET_STYLE || id==ID_BIND || id==ID_RESET_KEYS) {
                 owner.glass(dc,r,Material::Input);
                 label(dc,r,controlText(draw.hwndItem),owner.font,draw.itemState&ODS_DISABLED?muted:ink,DT_CENTER);
                 return;
@@ -827,6 +911,7 @@ struct DialogPanel {
         Query next;
         next.name=controlText(GetDlgItem(dialog,ID_NAME));
         next.extensions=controlText(GetDlgItem(dialog,ID_TYPES));
+        next.content=controlText(GetDlgItem(dialog,ID_QUERY_CONTENT));
         const auto reject=[&](int id,LPCWSTR reason) {
             error=reason;
             SetFocus(GetDlgItem(dialog,id));
@@ -959,16 +1044,20 @@ INT_PTR CALLBACK panelProc(HWND dialog,UINT msg,WPARAM w,LPARAM l) {
             }
         }
         if (sheet.updatePage) sheet.paintUpdate(dc);
-        if (!sheet.quick && !sheet.query && !sheet.sizes && !sheet.appearance && !sheet.updatePage) {
+        if (sheet.customize) {
+            label(dc,sheet.box(28,47,406,74),tr(Text::MenuHint),sheet.owner.captionFont,muted);
+            label(dc,sheet.box(28,316,406,347),tr(Text::ShortcutHint),sheet.owner.captionFont,muted);
+        }
+        if (!sheet.quick && !sheet.query && !sheet.sizes && !sheet.appearance && !sheet.updatePage && !sheet.customize) {
             label(dc,sheet.box(29,53,410,83),tr(Text::Language),sheet.owner.captionFont,muted);
-            label(dc,sheet.box(29,208,410,236),tr(Text::View),sheet.owner.captionFont,muted);
+            label(dc,sheet.box(29,196,410,224),tr(Text::View),sheet.owner.captionFont,muted);
         }
         const int id=GetDlgCtrlID(GetFocus());
-        if (id>=ID_NAME && id<=ID_DAYS)
+        if (id>=ID_NAME && id<=ID_QUERY_CONTENT)
             sheet.owner.glass(dc,sheet.inputs[id-ID_NAME],Material::Focus);
         if (sheet.error) {
             SetBkMode(dc,TRANSPARENT);
-            label(dc,sheet.box(26,292,494,315),sheet.error,sheet.owner.captionFont,RGB(172,46,36),DT_RIGHT);
+            label(dc,sheet.box(26,344,494,367),sheet.error,sheet.owner.captionFont,RGB(172,46,36),DT_RIGHT);
         }
         EndPaint(dialog,&ps);
         return TRUE;
@@ -983,6 +1072,10 @@ INT_PTR CALLBACK panelProc(HWND dialog,UINT msg,WPARAM w,LPARAM l) {
         return FALSE;
     }
     case WM_DRAWITEM:
+        if (w==ID_COMMAND_LIST) {
+            sheet.drawCommand(*reinterpret_cast<DRAWITEMSTRUCT*>(l));
+            return TRUE;
+        }
         if (sheet.quick && w==ID_ROWS) {
             sheet.drawPlace(*reinterpret_cast<DRAWITEMSTRUCT*>(l));
             return TRUE;
@@ -998,7 +1091,15 @@ INT_PTR CALLBACK panelProc(HWND dialog,UINT msg,WPARAM w,LPARAM l) {
     case WM_COMMAND: {
         if (sheet.result) return TRUE;
         const int id=LOWORD(w);
+        if (id==ID_COMMAND_LIST && HIWORD(w)==LBN_SELCHANGE) {
+            sheet.selectCommand();
+            return TRUE;
+        }
         if (id==IDOK) {
+            if (sheet.customize) {
+                sheet.editCommand(ID_BIND);
+                return TRUE;
+            }
             if (sheet.quick) {
                 auto& view=*sheet.quick;
                 for (size_t i=0;i<view.paths.size();++i) {

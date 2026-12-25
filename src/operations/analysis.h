@@ -15,6 +15,7 @@ struct ToolRow {
     Difference difference=Difference::Equal;
     SizeState state=SizeState::Complete;
     unsigned links=0;
+    FILETIME modified{},otherModified{};
 
     bool directory() const { return (attributes&FILE_ATTRIBUTE_DIRECTORY)!=0; }
 };
@@ -82,6 +83,8 @@ struct SpaceBatch {
 struct Analysis {
     Tool tool;
     Path root, right;
+    Bytes remoteRevision=0;
+    std::unordered_map<Path,std::string> remoteTags;
     unsigned hidden=0;
     std::atomic_bool cancelled=false, ready=false;
     std::atomic_size_t scanned=0, checked=0;

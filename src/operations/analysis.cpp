@@ -1,4 +1,5 @@
 #include "analysis.h"
+#include "filesystem/remote.h"
 #include <unordered_map>
 
 using SpaceItem=std::shared_ptr<const SpaceFile>;
@@ -233,14 +234,24 @@ DWORD readFolder(Analysis& job,const Path& folder,size_t& skipped,Visit visit,Sp
 }
 
 template<class Visit>
-void enumerate(Analysis& job,const Path& root,Visit visit) {
+void enumerate(Analysis& job,const Path& root,Remote* remote,Visit visit) {
     vector<Path> stack{root};
     while (!stack.empty() && !job.cancelled) {
         auto folder=std::move(stack.back());
         stack.pop_back();
-        const auto error=readFolder(job,folder,job.skipped,[&](LPCWSTR name,Bytes size,DWORD flags,FILETIME) {
+        if (isRemote(folder)) {
+            for (const auto& row:remote->list(folder)) {
+                if (visibilityOf(row.attributes)&~job.hidden) continue;
+                ++job.scanned;
+                if (!row.etag.empty()) job.remoteTags.emplace(row.path(),row.etag);
+                visit(row.path(),row.size,row.attributes,row.modified);
+                if (row.directory()) stack.push_back(row.path());
+            }
+            continue;
+        }
+        const auto error=readFolder(job,folder,job.skipped,[&](LPCWSTR name,Bytes size,DWORD flags,FILETIME modified) {
             auto path=folder/name;
-            visit(path,size,flags);
+            visit(path,size,flags,modified);
             if (flags&FILE_ATTRIBUTE_DIRECTORY) stack.push_back(std::move(path));
         });
         if (!error) continue;
@@ -342,27 +353,43 @@ void measureSpace(Analysis& job) {
 }
 
 void compareTrees(Analysis& job,vector<BYTE>& buffers) {
+    const bool remoteLeft=isRemote(job.root);
+    std::unique_ptr<Remote> remote;
+    if (remoteLeft || isRemote(job.right)) {
+        remote=std::make_unique<Remote>(remoteLeft?job.root:job.right,[&]{return !job.cancelled;});
+        job.remoteRevision=remote->revision();
+    }
     std::unordered_map<wstring,size_t> left;
-    enumerate(job,job.root,[&](const Path& path,Bytes size,DWORD flags) {
+    enumerate(job,job.root,remote.get(),[&](const Path& path,Bytes size,DWORD flags,FILETIME modified) {
         left.emplace(lower(path.lexically_relative(job.root).wstring()),job.rows.size());
         job.rows.push_back({path,{},size,0,flags,0,Difference::Left});
+        job.rows.back().modified=modified;
     });
     if (!job.issue.empty() || job.cancelled) return;
-    enumerate(job,job.right,[&](const Path& path,Bytes size,DWORD flags) {
+    enumerate(job,job.right,remote.get(),[&](const Path& path,Bytes size,DWORD flags,FILETIME modified) {
         const auto it=left.find(lower(path.lexically_relative(job.right).wstring()));
         if (it==left.end()) {
             job.rows.push_back({{},path,0,size,flags,0,Difference::Right});
+            job.rows.back().otherModified=modified;
             return;
         }
         auto& row=job.rows[it->second];
         left.erase(it);
         row.other=path;
+        row.otherModified=modified;
         row.second=size;
         row.difference=Difference::Type;
         if (row.directory()!=bool(flags&FILE_ATTRIBUTE_DIRECTORY)) return;
         row.difference=Difference::Equal;
         if (row.directory()) return;
         ++job.checked;
+        if (remote && row.size==size) {
+            Reader local(remoteLeft?path:row.path,size);
+            row.difference=Difference::Unreadable;
+            if (local.file!=INVALID_HANDLE_VALUE)
+                row.difference=remote->matches(remoteLeft?row.path:path,local.file,size)?Difference::Equal:Difference::Content;
+            return;
+        }
         row.difference=row.size!=size ? Difference::Content : compareFiles(row.path,path,size,job,buffers);
     });
     if (job.cancelled || !job.issue.empty()) return;
@@ -479,7 +506,11 @@ void Analysis::run() {
     }
     if (tool==Tool::Compare) {
         vector<BYTE> buffers(blockSize*2);
-        compareTrees(*this,buffers);
+        try {
+            compareTrees(*this,buffers);
+        } catch (const RemoteError& error) {
+            issue=error.message;
+        }
     }
     if (cancelled || !issue.empty()) rows.clear();
     ready=true;

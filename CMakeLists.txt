@@ -1,6 +1,54 @@
 cmake_minimum_required(VERSION 3.24)
-project(Wclar VERSION 1.0.2 LANGUAGES CXX RC)
+project(Wclar VERSION 1.0.3 LANGUAGES C CXX RC)
 include(resources/locales/catalog.cmake)
+include(FetchContent)
+function(remote_libraries)
+    set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+    if(CMAKE_C_COMPILER_ID STREQUAL "MSVC")
+        string(REPLACE "/O2" "/O1 /Oi" CMAKE_C_FLAGS_RELEASE "${CMAKE_C_FLAGS_RELEASE}")
+        string(REPLACE "/Ob2" "/Ob1" CMAKE_C_FLAGS_RELEASE "${CMAKE_C_FLAGS_RELEASE}")
+        string(APPEND CMAKE_C_FLAGS_RELEASE " /GL /Gy /Gw")
+    endif()
+    set(CMAKE_POLICY_DEFAULT_CMP0077 NEW)
+    set(CMAKE_POLICY_DEFAULT_CMP0091 NEW)
+    set(BUILD_SHARED_LIBS OFF)
+    set(BUILD_TESTING OFF)
+    set(BUILD_EXAMPLES OFF)
+    set(CRYPTO_BACKEND WinCNG CACHE STRING "")
+    set(ENABLE_ECDSA_WINCNG ON)
+    FetchContent_Populate(ssh
+        URL https://libssh2.org/download/libssh2-1.11.1.tar.gz
+        URL_HASH SHA256=d9ec76cbe34db98eec3539fe2c899d26b0c837cb3eb466a56b0f109cabf658f7)
+    add_subdirectory("${ssh_SOURCE_DIR}" "${ssh_BINARY_DIR}" EXCLUDE_FROM_ALL)
+    set(LIBSSH2_INCLUDE_DIR "${ssh_SOURCE_DIR}/include")
+    set(LIBSSH2_LIBRARY libssh2_static)
+    set(CURL_USE_SCHANNEL ON)
+    set(CURL_STATIC_CRT ON)
+    set(CURL_DISABLE_INSTALL ON)
+    set(BUILD_CURL_EXE OFF)
+    set(BUILD_LIBCURL_DOCS OFF)
+    set(ENABLE_CURL_MANUAL OFF)
+    set(CURL_USE_LIBPSL OFF)
+    set(CURL_ZLIB OFF CACHE STRING "")
+    set(CURL_ZSTD OFF CACHE STRING "")
+    set(CURL_BROTLI OFF CACHE STRING "")
+    set(USE_NGHTTP2 OFF)
+    set(USE_LIBIDN2 OFF)
+    set(ENABLE_UNIX_SOCKETS OFF)
+    foreach(feature
+            DICT FILE GOPHER IMAP IPFS LDAP LDAPS MQTT POP3 RTSP SMB SMTP TELNET TFTP WEBSOCKETS
+            ALTSVC BINDLOCAL COOKIES DOH GETOPTIONS HEADERS_API HSTS MIME NETRC
+            PROGRESS_METER SHUFFLE_DNS VERBOSE_STRINGS)
+        set(CURL_DISABLE_${feature} ON)
+    endforeach()
+    FetchContent_Populate(curl
+        URL https://curl.se/download/curl-8.24.0.tar.xz
+        URL_HASH SHA256=fc2186817a3966cc99567da5d7284bcd5ed0538d654a634f666ebeeeebe4b174)
+    add_subdirectory("${curl_SOURCE_DIR}" "${curl_BINARY_DIR}" EXCLUDE_FROM_ALL)
+    configure_file("${ssh_SOURCE_DIR}/COPYING" "${CMAKE_CURRENT_BINARY_DIR}/libssh2-license.txt" COPYONLY)
+    configure_file("${curl_SOURCE_DIR}/COPYING" "${CMAKE_CURRENT_BINARY_DIR}/curl-license.txt" COPYONLY)
+endfunction()
+remote_libraries()
 set(query_sources
     src/filesystem/directory.cpp
     src/search/query.cpp
@@ -18,6 +66,8 @@ set(speed_sources
     src/search/ntfs.cpp
 )
 set(compact_sources
+    src/filesystem/remote.cpp
+    src/ui/connections.cpp
     src/app/language.cpp
     src/app/main.cpp
     src/app/update.cpp
@@ -34,6 +84,7 @@ set(compact_sources
     src/ui/space.cpp
     src/operations/archivers.cpp
     src/operations/transfer.cpp
+    src/operations/remote_transfer.cpp
     src/operations/archive.cpp
     src/operations/rename.cpp
     src/preview/preview.cpp
@@ -68,5 +119,5 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
     target_link_options(Wclar PRIVATE "$<$<CONFIG:Release>:/LTCG;/OPT:REF;/OPT:ICF,5>")
 endif()
 set_property(TARGET Wclar PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
-target_link_libraries(Wclar PRIVATE winsqlite3 propsys comctl32 shell32 shlwapi ole32 uuid uxtheme windowscodecs runtimeobject gdiplus dwmapi winhttp bcrypt crypt32)
+target_link_libraries(Wclar PRIVATE libcurl_static xmllite winsqlite3 propsys comctl32 shell32 shlwapi ole32 uuid uxtheme windowscodecs runtimeobject gdiplus dwmapi winhttp bcrypt crypt32)
 install(TARGETS Wclar RUNTIME DESTINATION .)

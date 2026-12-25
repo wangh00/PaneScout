@@ -72,6 +72,7 @@ struct Query {
     wstring name, extensions;
     Bytes minimum = 0, maximum = 0;
     unsigned days = 0;
+    wstring content;
 };
 
 struct MediaInfo {
@@ -179,6 +180,7 @@ struct SearchPage {
     void consider(Entry& entry);
 };
 
+bool containsText(const Entry& entry,const wstring& content,const Scan& scan,unsigned& skipped);
 bool sortRows(vector<const Entry*>& rows, int column, bool descending, HANDLE cancelled, bool mixFolders=false,
               const MediaValues* media=nullptr);
 wstring attributeText(DWORD flags);

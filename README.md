@@ -42,6 +42,24 @@ Open **Settings → Appearance** to adjust the sidebar and top bar independently
 - In **This PC → Network → Network locations**, add `\\server` or `\\server\share` to Quick access. Press **Alt+Up** at a share root to browse its server. **Esc** cancels a pending address lookup.
 - Choose **View → Folder template** for general items, pictures, music or videos. Pictures show dimensions, music shows duration and videos show both. Subfolders of the Windows media folders inherit the corresponding media folder view unless they have a saved view of their own.
 
+### Remote connections
+
+Choose **Tools → Remote connections → Add connection** in the sidebar, enter a name, protocol and server URL, then select **Save and connect**. Windows Credential Manager stores the connection for the current user. Use the same menu to reopen, edit or remove a connection. Removing a connection leaves server files intact.
+
+| Protocol | Example URL | Sign-in |
+| --- | --- | --- |
+| FTP | `ftp://host:21/files` | Username and password over an unencrypted connection |
+| FTPS | `ftp://host:21` or `ftps://host:990` | Select FTPS for explicit or implicit TLS respectively. A PEM CA certificate is optional |
+| SFTP | `sftp://host:22/home/user` | Password or private key. Verify the SSH host fingerprint on first use. Tested with RSA PEM keys |
+| WebDAV | `https://host/dav` | Username and password or app password |
+| S3 | `https://s3.us-east-1.amazonaws.com/bucket` | Include the bucket in the URL and enter the region, access key ID and secret access key |
+
+Open one local and one remote folder in dual-pane mode. Drag items between panes or press **Ctrl+Shift+C** to copy files and folders. Right-click to upload, download, create, rename or permanently delete items. Double-click a file to choose its download folder. Use the task list to pause, cancel or retry failed copies.
+
+Ordinary copies keep existing files. On retry, Wclar compares existing files byte for byte and skips identical copies. If you edit a connection, submit pending jobs for that connection again. To replace changed files, use **Compare folders → Sync** and confirm the direction and number of replacements. Comparing equal-sized files reads the remote contents.
+
+Remote names must be valid on Windows. S3 uses single PUT uploads. Folder renames copy all objects before removing the originals. If cleanup fails, check both locations. Remote deletion bypasses the Recycle Bin.
+
 ### Color tags
 
 Right-click one or more files or folders and choose a color from **Tags**. Repeat to add another color or toggle a selected color off. Click a color or **All tags** in the sidebar to open tagged items or reveal their locations. Removing a tag leaves the file intact.
@@ -71,7 +89,7 @@ Use the drop-down arrows in column headers to combine filters. Under **View → 
 | What you know | Shortcut | Search scope |
 | --- | --- | --- |
 | The file is in this list | **Ctrl+F** | Filter visible entries |
-| You know the size or approximate date | **Ctrl+Shift+F** | Search this folder and its subfolders by name, extension, size and modification time |
+| You remember some text, a size or a date | **Ctrl+Shift+F** | Search this folder and its subfolders by contents, name, extension, size and modification time |
 | You know part of the name | **Ctrl+K** | Index this folder and its subfolders |
 | You forgot which drive it is on | **Ctrl+Shift+K** | Index local fixed drives |
 
@@ -80,6 +98,10 @@ Use the drop-down arrows in column headers to combine filters. Under **View → 
 Indexed search matches **names**, including initials of common Chinese characters. The first scan builds a local index. Later searches reuse it. Wclar can read the NTFS master file table and USN journal when the volume and permissions allow it. It can also enumerate directories. **F5** rebuilds the active index.
 
 Indexed and recursive searches apply column filters to all matches before showing the first 10,000 in the selected sort order. **Load more** shows another 10,000 and reuses cached matches when available. Saving the workspace also saves how many results you loaded.
+
+**Search file contents.** Press **Ctrl+Shift+F** and enter a phrase in **Contents**. Try `connection timeout` with extensions `log,txt`. Wclar reads plain text in chunks, ignores case and skips links and online-only files. It does not index file contents. Press **Esc** to stop.
+
+**Save a search.** Press **Ctrl+S** after searching or filtering. Choose **More actions → Saved searches** to rerun it in a new tab with the original scope and filters. Save under the same name to update it. Removing a search keeps your files.
 
 | Query | Matches |
 | --- | --- |
@@ -102,8 +124,10 @@ Use **Ctrl+Shift+F** to combine fields. Choose the last 1, 7 or 30 days, or ente
 
 ## Organize a project
 
+- **Verify files.** Select one or more files and press **Ctrl+Shift+H**. Paste a reference checksum to compare it with the selected file. Wclar recognizes SHA-256, SHA-1 and MD5 by length.
+- **Customize commands.** In **Settings → Shortcuts & context menu**, select a command and press a new key combination or Backspace, then click **Apply**. Hiding a command from the context menu keeps its shortcut active.
 - **Organize files across folders.** Open a color in the sidebar, select the items you need and right-click to copy, move or rename them. Press **Delete** in a color view to remove just that tag. In **All tags**, it clears all colors from the selection.
-- **Check a backup.** Directory comparison pairs entries by relative path and compares equal-sized files byte by byte. Review missing or changed items before copying.
+- **Compare and sync folders.** Open a folder in each pane and choose **Compare folders**. Wclar pairs entries by relative path and compares equal-sized files byte by byte. Select items or leave the selection empty to use the filtered results. Click **Sync**, choose a direction and decide whether to add missing items only or also replace changed files. Review the destination and counts before confirming. Replacements use the source version and cannot be undone. Wclar keeps destination-only items and skips type conflicts.
 - **Review files.** Press **Space** to preview images, text and PDFs or play supported audio and video. Press **F2** to rename one item in place or review a batch rename.
 - **Keep your place.** Open a folder from indexed search and press **Alt+Left** to return to the same query, selection and scroll position. Middle-click a folder to open it in a new tab instead.
 - **Undo and redo.** Windows in the same process share up to 32 reversible actions. Wclar asks before replaying an action from another window. If an overwrite, merge or permanent deletion cannot be undone, Wclar asks before undoing an earlier action. Retrying a partial undo only affects unfinished items.
@@ -122,7 +146,7 @@ Use **Ctrl+Shift+F** to combine fields. Choose the last 1, 7 or 30 days, or ente
 
 The version beside **Settings** identifies the running build. Starting with v0.9.0, Wclar can update itself. Users of v0.8.1 and earlier need to replace the EXE once.
 
-Open **Settings → Software update** to check for releases, read the notes, download and restart. By default, Wclar checks daily and marks Settings with a red dot when an update is available. Skip a release, defer the reminder or enable **Download and install on exit** to update without reopening the app. No background service is required.
+Open **Settings → Software update** to choose **Turn off automatic updates**, **Check for updates daily** or **Download automatically, install on exit**. By default, Wclar checks daily and marks Settings with a red dot when an update is available. You decide when to install. Installing on exit leaves Wclar closed. You can check manually in all three modes.
 
 Wclar checks the website first, then GitHub. Downloads go directly to GitHub unless you select the third-party gh-proxy.com route. The built-in public key verifies the signed manifest before the app checks the EXE size and SHA-256. The cache and previous executable stay in `%USERPROFILE%\.wclar\Updates`. Use manual updates when running elevated or from a read-only directory.
 
@@ -133,6 +157,8 @@ Wclar stores settings, tags, workspaces, search indexes, folder size caches and 
 On first launch Wclar imports settings, pins, tags, workspaces, saved windows, update preferences and rename recovery records from `%USERPROFILE%\.panescout`. It reuses compatible index snapshots and folder size data where possible. The old settings stay in place. Existing `.wclar` profiles take precedence. For v0.8.1 or earlier, keep the old `Data` directory next to the new executable for first launch.
 
 ## Build
+
+The first build downloads pinned libcurl and libssh2 source archives. CMake verifies their SHA-256 checksums and links both libraries statically. Only Wclar.exe is needed at runtime.
 
 Install Visual Studio 2022 Build Tools with Desktop development with C++, a Windows SDK, CMake 3.24+ and Ninja. From the repository root run `.\scripts\build.cmd`. It builds the x64 Release executable at `dist\Wclar.exe`. Build intermediates stay in `.cache\`.
 

@@ -1,10 +1,15 @@
 #include "glass.h"
 #include "menu.h"
+#include "filesystem/remote.h"
 #include <windowsx.h>
 
 void Window::beginRename(int side,int row) {
     auto& p=panes[side];
     const auto path=p.visible[row]->path();
+    if (isRemote(path)) {
+        focus(side);
+        return command(Rename);
+    }
     inlineName={path};
     if (!identity(path,inlineName.volume,inlineName.id)) {
         showError(hwnd,tr(Text::IdentityError)+path.native());
@@ -37,6 +42,10 @@ void Window::finishRename(int side,LPCWSTR name,int next) {
 void Window::crumbMenu(int side,int index) {
     auto& p=panes[side];
     const auto parent=p.crumbs[index].second;
+    if (isRemote(parent) || parent==L"remote:") {
+        focus(side);
+        return navigate(parent);
+    }
     if (PathIsUNCW(parent.c_str()) && !parent.has_relative_path()) {
         focus(side);
         return openLocation(parent);

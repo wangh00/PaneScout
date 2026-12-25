@@ -31,6 +31,6 @@ page = page.replace("{{sha256}}", exe["digest"].removeprefix("sha256:"))
 for filename in ("style.css", "site.js", "ribbon.svg"):
     shutil.copyfile(site / filename, output / filename)
 for filename in ("dual-pane.png", "tags.png", "search.png", "preview.png", "home.png", "appearance.png",
-                 "space.png", "updates.png", "archive-zh.png", "archive-en.png"):
+                 "space.png", "updates.png", "archive-zh.png", "archive-en.png", "remote-zh.png", "remote-en.png"):
     shutil.copyfile(root / "docs" / "images" / filename, output / filename)
 shutil.copyfile(root / "resources" / "icons" / "Wclar.ico", output / "Wclar.ico")

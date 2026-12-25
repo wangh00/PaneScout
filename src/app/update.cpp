@@ -236,13 +236,8 @@ void CALLBACK poll(HWND,UINT,UINT_PTR timer,DWORD) {
 }
 }
 
-void Updates::start() {
-    directory=Window::data/L"Updates";
-    CreateDirectoryW(directory.c_str(),nullptr);
-    manifest=directory/L"update.json";
-    package=directory/L"Wclar.new.exe";
-    helper=directory/L"Wclar.previous.exe";
-    const auto bytes=readFile(directory/L"options.json",4096);
+void Updates::readOptions() {
+    const auto bytes=readFile(Window::data/L"Updates"/L"options.json",4096);
     if (!bytes.empty()) {
         try {
             const auto settings=JsonObject::Parse(winrt::to_hstring(bytes));
@@ -256,6 +251,15 @@ void Updates::start() {
             status=Text::UpdateWrite;
         }
     }
+}
+
+void Updates::start() {
+    directory=Window::data/L"Updates";
+    CreateDirectoryW(directory.c_str(),nullptr);
+    manifest=directory/L"update.json";
+    package=directory/L"Wclar.new.exe";
+    helper=directory/L"Wclar.previous.exe";
+    readOptions();
     const auto cached=readFile(manifest,maxManifest);
     if (!cached.empty()) {
         latest=parse(cached);
@@ -286,7 +290,9 @@ void Updates::save() {
     options.SetNamedValue(L"checked",JsonValue::CreateNumberValue(double(checked)));
     options.SetNamedValue(L"later",JsonValue::CreateNumberValue(double(later)));
     options.SetNamedValue(L"skip",JsonValue::CreateStringValue(skipped));
-    if (!store(directory/L"options.json",winrt::to_string(options.Stringify()))) status=Text::UpdateWrite;
+    const bool saved=store(directory/L"options.json",winrt::to_string(options.Stringify()));
+    if (!saved) status=Text::UpdateWrite;
+    if (saved) notifySettings(nullptr);
     refresh();
 }
 

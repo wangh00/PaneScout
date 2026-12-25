@@ -1,4 +1,7 @@
 #include "glass.h"
+#include "menu.h"
+#include "filesystem/watch.h"
+#include "filesystem/remote.h"
 #include <wrl.h>
 #include <unordered_map>
 
@@ -51,7 +54,14 @@ void Window::hint(Command action) {
     case Cut: tip=tr(Text::CutTip); break;
     case Copy: tip=tr(Text::CopyTip); break;
     case Paste: tip=tr(Text::PasteTip); break;
-    case Rename: tip=tr(Text::RenameTip); break;
+    case Rename:
+    case Fast:
+    case Search: {
+        const auto& option=*std::ranges::find(commands,action,&CommandOption::action);
+        tip=tr(option.label);
+        if (option.key) tip+=L"  "+shortcutName(option.key);
+        break;
+    }
     case Recycle: tip=tr(Text::RecycleTip); break;
     case EditQuickAccess: tip=tr(Text::EditQuickAccess); break;
     case Settings: tip=wstring(tr(Text::Settings))+L"  Ctrl+,"; break;
@@ -61,8 +71,6 @@ void Window::hint(Command action) {
     case Dual: tip=tr(Text::Split); break;
     case Tasks: tip=tr(Text::FileTasks); break;
     case QueueMenu: tip=tr(Text::QueueMenu); break;
-    case Fast: tip=tr(Text::FastTip); break;
-    case Search: tip=tr(Text::SearchTip); break;
     case Pin: tip=tr(Text::PinTip); break;
     case History: tip=wstring(tr(Text::AddressHistory))+L"  Alt+↓"; break;
     case PickRoot: tip=report->root.native(); break;
@@ -78,7 +86,9 @@ void Window::showTool(Tool next) {
     if (next==Tool::Compare) {
         right=dual?panes[1].current().path:chooseFolder(hwnd,tr(Text::RightPrompt));
         if (right.empty()) return;
+        if (isRemote(panes[0].current().path) && isRemote(right)) return showError(hwnd,tr(Text::RemoteLocal));
     }
+    if (next==Tool::Space && isRemote(tab().path)) return showError(hwnd,tr(Text::RemoteUnsupported));
     if (tool==Tool::Shell) closeShell();
     if (tool==Tool::Browse) {
         for (int i=0;i<=int(dual);++i) {
@@ -298,7 +308,11 @@ void Window::drawTool(HDC dc) {
     const bool tagged=tool==Tool::Tags;
     const bool colored=tagged && tagFilter!=allTags;
     if (colored) tagDot(dc,left+px(140),px(29),px(18),tagFilter);
-    label(dc,{left+px(colored?158:130),0,edge-px(116),px(58)},tr(tagged?tagNames[tagFilter]:titles[int(tool)]),titleFont,ink);
+    const bool compare=tool==Tool::Compare;
+    const bool compactHeader=compare && width<px(650);
+    const int scanWidth=px(compactHeader?40:108);
+    const int titleRight=edge-scanWidth-px(compare?110:8);
+    label(dc,{left+px(colored?158:130),0,titleRight,px(58)},tr(tagged?tagNames[tagFilter]:titles[int(tool)]),titleFont,ink);
     if (tool==Tool::Computer) {
         button(dc,{edge-px(108),px(10),edge,px(48)},RefreshDrives,active,0,L"\uE72C",tr(Text::Refresh));
         return drawComputer(dc);
@@ -306,11 +320,11 @@ void Window::drawTool(HDC dc) {
     const auto& job=*report;
     const auto selected=ListView_GetSelectedCount(results);
     const auto scanLabel=tagged?tr(Text::Refresh):tr(Text::Rescan);
-    button(dc,{edge-px(108),px(10),edge,px(48)},scanning?CancelScan:ScanAgain,active,0,
-           scanning?L"\uE711":L"\uE72C",scanning?tr(Text::Stop):scanLabel);
+    const auto scanTitle=scanning?tr(Text::Stop):scanLabel;
+    button(dc,{edge-scanWidth,px(10),edge,px(48)},scanning?CancelScan:ScanAgain,active,0,
+           scanning?L"\uE711":L"\uE72C",compactHeader?L"":scanTitle);
     int y=px(66);
     if (!tagged) {
-        const bool compare=tool==Tool::Compare;
         const int mid=left+width/2;
         const int pathEnd=compare?mid-px(4):right;
         button(dc,{left,y,pathEnd,y+px(38)},PickRoot,active,0,L"\uE8B7",
@@ -331,6 +345,8 @@ void Window::drawTool(HDC dc) {
         action(RemoveTag,tr(colored?Text::RemoveTag:Text::ClearTags),118,selected);
     }
     if (tool==Tool::Compare) {
+        button(dc,{titleRight+px(8),px(10),edge-scanWidth-px(8),px(48)},SyncFolders,active,0,L"\uE895",
+               tr(Text::SyncFolders),false,ready && job.differences && !rowIndex.empty());
         const bool wide=width>=px(640);
         const int slot=px(wide?86:67);
         glass(dc,{x,y,x+slot*5,y+px(34)},Material::Input);
@@ -626,7 +642,95 @@ void Window::updateTagPaths(const Changes& changes,bool reverse) {
     if (tool==Tool::Tags) beginReport(tab().path);
 }
 
+Job planSync(const Analysis& report,const vector<size_t>& rows,bool toRight,bool replace) {
+    Job job{Copy,{},toRight?report.right:report.root};
+    job.remoteRevision=report.remoteRevision;
+    job.sync=std::make_shared<FolderSync>();
+    auto& plan=*job.sync;
+    plan.root=toRight?report.root:report.right;
+    const auto missing=toRight?Difference::Left:Difference::Right;
+    std::unordered_set<wstring> conflicts;
+    for (const auto& row:report.rows) {
+        if (row.difference==Difference::Type)
+            conflicts.insert(lower((toRight?row.path:row.other).native()));
+    }
+    for (const auto i:rows) {
+        const auto& row=report.rows[i];
+        const bool changed=row.difference==Difference::Content;
+        if (row.difference!=missing && !(replace && changed)) continue;
+        const auto& source=toRight?row.path:row.other;
+        if (!conflicts.empty()) {
+            auto parent=source.parent_path();
+            while (parent.has_relative_path() && parent!=plan.root && !conflicts.contains(lower(parent.native())))
+                parent=parent.parent_path();
+            if (parent!=plan.root && parent.has_relative_path()) continue;
+        }
+        const auto size=toRight?row.size:row.second;
+        job.sources.push_back(source);
+        plan.items.push_back({size,toRight?row.second:row.size,toRight?row.modified:row.otherModified,
+                              toRight?row.otherModified:row.modified,row.directory(),changed});
+        if (changed && report.remoteRevision) {
+            const auto tag=report.remoteTags.find(isRemote(row.path)?row.path:row.other);
+            if (tag!=report.remoteTags.end()) plan.items.back().remoteTag=tag->second;
+        }
+        plan.bytes+=size;
+        if (changed) ++plan.replacements;
+    }
+    return job;
+}
+
 void Window::toolCommand(Command action,int index) {
+    if (action==SyncFolders) {
+        if (tool!=Tool::Compare || scanning || report->cancelled || !report->issue.empty()) return;
+        if (!index) {
+            Popup menu;
+            menu.add(1,tr(Text::FillRight),L"\uE72A");
+            menu.add(2,tr(Text::SyncRight),L"\uE72A");
+            menu.divider();
+            menu.add(3,tr(Text::FillLeft),L"\uE72B");
+            menu.add(4,tr(Text::SyncLeft),L"\uE72B");
+            POINT point;
+            GetCursorPos(&point);
+            return openMenu(std::move(menu),point,SyncFolders);
+        }
+        if (under(report->root,report->right) || under(report->right,report->root))
+            return showError(hwnd,tr(Text::SyncOverlap));
+        const bool toRight=index<=2;
+        const bool replace=index==2 || index==4;
+        const bool selected=ListView_GetSelectedCount(results)!=0;
+        vector<size_t> chosen;
+        if (selected) {
+            for (int i=ListView_GetNextItem(results,-1,LVNI_SELECTED);i>=0;) {
+                const auto& row=report->rows[rowIndex[i]];
+                chosen.push_back(rowIndex[i]);
+                const auto& path=toRight?row.path:row.other;
+                if (row.directory() && !path.empty()) {
+                    while (i+1<int(rowIndex.size())) {
+                        const auto& next=report->rows[rowIndex[i+1]];
+                        if (!under(toRight?next.path:next.other,path)) break;
+                        chosen.push_back(rowIndex[++i]);
+                    }
+                }
+                i=ListView_GetNextItem(results,i,LVNI_SELECTED);
+            }
+        }
+        auto job=planSync(*report,selected?chosen:rowIndex,toRight,replace);
+        if (job.sources.empty()) {
+            MessageBoxW(hwnd,tr(Text::SyncEmpty),tr(Text::SyncFolders),MB_OK|MB_ICONINFORMATION);
+            return;
+        }
+        const auto& plan=*job.sync;
+        wstring message=tr(selected?Text::SyncSelection:Text::SyncVisible);
+        message+=L"\n\n"+plan.root.native()+L"\n→ "+job.target.native()+L"\n\n";
+        message+=tr(Text::SyncNew)+to_wstring(job.sources.size()-plan.replacements)+L"    "+
+            tr(Text::SyncReplace)+to_wstring(plan.replacements)+L"    "+formatSize(plan.bytes);
+        if (plan.replacements) message+=L"\n"+wstring(tr(Text::SyncOverwrite));
+        message+=L"\n\n"+wstring(tr(Text::SyncKeep));
+        if (MessageBoxW(hwnd,message.c_str(),tr(Text::SyncFolders),MB_YESNO|MB_DEFBUTTON2|MB_ICONQUESTION)!=IDYES) return;
+        tasks=true;
+        showTool(Tool::Browse);
+        return queue(std::move(job));
+    }
     if (action==ShowTag) {
         scheduleTags();
         tagFilter=index;

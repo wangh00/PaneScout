@@ -1,7 +1,164 @@
-#include "window.h"
+#include "glass.h"
+#include "ids.h"
+#include <bcrypt.h>
+#include <thread>
 #include <propkey.h>
 #include <propsys.h>
 #include <propvarutil.h>
+
+namespace {
+constexpr DWORD digestSizes[]{32,20,16};
+
+struct FileDigest {
+    wstring values[3];
+    DWORD error{};
+
+    DWORD calculate(const Path& path,vector<BYTE>& buffer,std::stop_token stop,std::atomic_int& percent) {
+        const auto file=CreateFileW(path.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_FLAG_SEQUENTIAL_SCAN,nullptr);
+        if (file==INVALID_HANDLE_VALUE) return GetLastError();
+        std::unique_ptr<void,decltype(&CloseHandle)> handle(file,CloseHandle);
+        LARGE_INTEGER size;
+        if (!GetFileSizeEx(file,&size)) return GetLastError();
+        struct Hash {
+            BCRYPT_HASH_HANDLE value{};
+            ~Hash() { if (value) BCryptDestroyHash(value); }
+        } hashes[3];
+        const BCRYPT_ALG_HANDLE algorithms[]{BCRYPT_SHA256_ALG_HANDLE,BCRYPT_SHA1_ALG_HANDLE,BCRYPT_MD5_ALG_HANDLE};
+        for (int i=0;i<3;++i)
+            if (BCryptCreateHash(algorithms[i],&hashes[i].value,nullptr,0,nullptr,0,0)<0) return ERROR_NOT_SUPPORTED;
+        LONGLONG read=0;
+        while (!stop.stop_requested()) {
+            DWORD bytes;
+            if (!ReadFile(file,buffer.data(),DWORD(buffer.size()),&bytes,nullptr)) return GetLastError();
+            if (!bytes) break;
+            for (auto& hash:hashes)
+                if (BCryptHashData(hash.value,buffer.data(),bytes,0)<0) return ERROR_INVALID_DATA;
+            read+=bytes;
+            percent=int(read*100/size.QuadPart);
+        }
+        if (stop.stop_requested()) return ERROR_CANCELLED;
+        constexpr wchar_t hex[]=L"0123456789ABCDEF";
+        for (int i=0;i<3;++i) {
+            BYTE digest[32];
+            if (BCryptFinishHash(hashes[i].value,digest,digestSizes[i],0)<0) return ERROR_INVALID_DATA;
+            for (DWORD j=0;j<digestSizes[i];++j) {
+                values[i]+=hex[digest[j]>>4];
+                values[i]+=hex[digest[j]&15];
+            }
+        }
+        return 0;
+    }
+};
+
+struct HashDialog {
+    vector<Path> paths;
+    vector<FileDigest> results;
+    DialogShade shade;
+    std::atomic_size_t finished{};
+    std::atomic_int percent{};
+    size_t displayed{};
+    std::jthread worker;
+
+    void refresh(HWND dialog) {
+        const auto row=size_t(SendDlgItemMessageW(dialog,ID_ROWS,CB_GETCURSEL,0,0));
+        const auto algorithm=int(SendDlgItemMessageW(dialog,ID_ALGORITHM,CB_GETCURSEL,0,0));
+        const bool pending=row>=finished.load();
+        const bool ready=!pending && !results[row].error;
+        EnableWindow(GetDlgItem(dialog,ID_COPY_HASH),ready);
+        SetDlgItemTextW(dialog,ID_DIGEST,ready?results[row].values[algorithm].c_str():L"");
+        if (!ready) {
+            const auto status=pending?wstring(tr(Text::CalculatingHash)):errorText(results[row].error);
+            SetDlgItemTextW(dialog,ID_HASH_STATUS,status.c_str());
+            return;
+        }
+        auto expected=controlText(GetDlgItem(dialog,ID_EXPECTED));
+        std::erase_if(expected,[](wchar_t c){return iswspace(c);});
+        if (expected.empty()) {
+            SetDlgItemTextW(dialog,ID_HASH_STATUS,L"");
+            return;
+        }
+        const auto& digest=results[row].values[algorithm];
+        const bool valid=expected.size()==digest.size() && wcsspn(expected.c_str(),L"0123456789abcdefABCDEF")==digest.size();
+        const auto status=!valid?Text::InvalidHash:_wcsicmp(expected.c_str(),digest.c_str())?Text::HashMismatch:Text::HashMatch;
+        SetDlgItemTextW(dialog,ID_HASH_STATUS,tr(status));
+    }
+
+    static INT_PTR CALLBACK procedure(HWND dialog,UINT msg,WPARAM w,LPARAM l) {
+        if (msg==WM_INITDIALOG) {
+            SetWindowLongPtrW(dialog,DWLP_USER,l);
+            auto& sheet=*reinterpret_cast<HashDialog*>(l);
+            sheet.shade.open(dialog);
+            SetWindowTextW(dialog,tr(Text::FileHashes));
+            SetDlgItemTextW(dialog,ID_HINT,tr(Text::ExpectedHash));
+            SetDlgItemTextW(dialog,ID_COPY_HASH,tr(Text::Copy));
+            SetDlgItemTextW(dialog,IDCANCEL,tr(Text::Close));
+            for (const auto& path:sheet.paths)
+                SendDlgItemMessageW(dialog,ID_ROWS,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(path.c_str()));
+            for (auto name:{L"SHA-256",L"SHA-1",L"MD5"})
+                SendDlgItemMessageW(dialog,ID_ALGORITHM,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(name));
+            for (int id:{ID_ROWS,ID_ALGORITHM}) SendDlgItemMessageW(dialog,id,CB_SETCURSEL,0,0);
+            sheet.results.resize(sheet.paths.size());
+            sheet.refresh(dialog);
+            sheet.worker=std::jthread([&sheet](std::stop_token stop) {
+                vector<BYTE> buffer(512*1024);
+                for (size_t i=0;i<sheet.paths.size() && !stop.stop_requested();++i) {
+                    auto& result=sheet.results[i];
+                    result.error=result.calculate(sheet.paths[i],buffer,stop,sheet.percent);
+                    sheet.percent=0;
+                    ++sheet.finished;
+                }
+            });
+            SetTimer(dialog,1,80,nullptr);
+            SetFocus(GetDlgItem(dialog,ID_EXPECTED));
+            return FALSE;
+        }
+        if (msg!=WM_COMMAND && msg!=WM_TIMER) return FALSE;
+        auto& sheet=*reinterpret_cast<HashDialog*>(GetWindowLongPtrW(dialog,DWLP_USER));
+        if (msg==WM_TIMER) {
+            const auto count=sheet.finished.load();
+            const auto total=sheet.paths.size();
+            SendDlgItemMessageW(dialog,ID_HASH_PROGRESS,PBM_SETPOS,(count*100+sheet.percent)/total,0);
+            if (count!=sheet.displayed) {
+                sheet.displayed=count;
+                sheet.refresh(dialog);
+            }
+            if (count==total) KillTimer(dialog,1);
+            return TRUE;
+        }
+        const int id=LOWORD(w);
+        if (id==IDCANCEL || id==IDOK) {
+            sheet.worker.request_stop();
+            CancelSynchronousIo(sheet.worker.native_handle());
+            EndDialog(dialog,0);
+            return TRUE;
+        }
+        if (id==ID_COPY_HASH) {
+            SendDlgItemMessageW(dialog,ID_DIGEST,EM_SETSEL,0,-1);
+            SendDlgItemMessageW(dialog,ID_DIGEST,WM_COPY,0,0);
+            return TRUE;
+        }
+        if (id==ID_EXPECTED && HIWORD(w)==EN_CHANGE) {
+            const auto expected=controlText(GetDlgItem(dialog,ID_EXPECTED));
+            const auto length=std::ranges::count_if(expected,[](wchar_t c){return !iswspace(c);});
+            for (int i=0;i<3;++i)
+                if (length==2*digestSizes[i]) SendDlgItemMessageW(dialog,ID_ALGORITHM,CB_SETCURSEL,i,0);
+            sheet.refresh(dialog);
+            return TRUE;
+        }
+        if ((id==ID_ROWS || id==ID_ALGORITHM) && HIWORD(w)==CBN_SELCHANGE) {
+            sheet.refresh(dialog);
+            return TRUE;
+        }
+        return FALSE;
+    }
+};
+}
+
+void Window::fileHashes(vector<Path> paths) {
+    HashDialog sheet;
+    sheet.paths=std::move(paths);
+    DialogBoxParamW(GetModuleHandleW(nullptr),MAKEINTRESOURCEW(ID_HASH_DIALOG),hwnd,HashDialog::procedure,reinterpret_cast<LPARAM>(&sheet));
+}
 
 void MediaInfo::read(const Path& path,DWORD flags) {
     if (flags&(FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_OFFLINE|FILE_ATTRIBUTE_RECALL_ON_OPEN|

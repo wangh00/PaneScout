@@ -168,6 +168,7 @@ void readDirectory(HWND window, int side, std::shared_ptr<Scan> scan, Path root,
     size_t scanned = 0;
     unsigned skipped = 0;
     size_t limit = 100;
+    auto nextProgress=GetTickCount64()+200;
     batch.items.reserve(limit);
     const auto flush = [&] {
         batch.scanned = scanned;
@@ -205,7 +206,10 @@ void readDirectory(HWND window, int side, std::shared_ptr<Scan> scan, Path root,
             if (!wcscmp(data.cFileName, L".") || !wcscmp(data.cFileName, L"..")) continue;
             if (visibilityOf(data.dwFileAttributes)&~hidden) continue;
             ++scanned;
-            if (recursive && scanned % 2048 == 0 && !flush()) return;
+            if (recursive && (scanned%2048==0 || (!query.content.empty() && GetTickCount64()>=nextProgress))) {
+                if (!flush()) return;
+                nextProgress=GetTickCount64()+200;
+            }
             Entry entry{data.cFileName, folder, data.ftLastWriteTime,
                         (Bytes(data.nFileSizeHigh) << 32) | data.nFileSizeLow, data.dwFileAttributes,data.ftCreationTime};
             if (!recursive && page.filterProperties) {
@@ -220,6 +224,7 @@ void readDirectory(HWND window, int side, std::shared_ptr<Scan> scan, Path root,
                 if (!extensions.empty() && (entry.directory() || !extensions.contains(lower(entry.extension())))) continue;
                 if (entry.size < query.minimum || (query.maximum && entry.size > query.maximum)) continue;
                 if (ticks(entry.modified) < earliest) continue;
+                if (!query.content.empty() && !containsText(entry,query.content,*scan,skipped)) continue;
                 if (!page.accepts(entry)) continue;
                 if (rows.size()+batch.items.size()==capacity) {
                     if (!batch.items.empty() && !flush()) return;
