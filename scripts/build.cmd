@@ -2,9 +2,8 @@
 setlocal
 cd /d "%~dp0.."
 set "BUILD_DIR=.cache\build"
-chcp 65001 >nul
-echo("%CD%"| findstr /r /c:"[^ -~]" >nul || goto build
 rem MSVC's CMake compiler probe can abort in a non-ASCII source directory.
+powershell.exe -NoProfile -NonInteractive -Command "if ($PWD.Path -match '[^\x00-\x7f]') { exit 1 }" && goto build
 for %%D in (W V U T S R Q P O N M L K J I H G F) do if not exist %%D:\ (
     subst %%D: "%CD%" && (
         set "BUILD_DIR=.cache\%%Dbuild"
@@ -24,6 +23,7 @@ subst %BUILD_DRIVE% /d
 exit /b 1
 
 :build
+echo Building Wclar in "%CD%\%BUILD_DIR%"
 set "VSCMD_START_DIR=%CD%"
 if not exist .cache mkdir .cache
 set "TEMP=%CD%\.cache"
@@ -38,6 +38,7 @@ if not defined VSROOT (
 )
 call "%VSROOT%\Common7\Tools\VsDevCmd.bat" -no_logo -arch=x64 || exit /b 1
 chcp 65001 >nul
+cmake --version || exit /b 1
 cmake -S . -B "%BUILD_DIR%" -G Ninja -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl -DCMAKE_BUILD_TYPE=Release || exit /b 1
 cmake --build "%BUILD_DIR%" || exit /b 1
 cmake --install "%BUILD_DIR%" --prefix dist || exit /b 1
