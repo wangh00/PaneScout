@@ -1,4 +1,6 @@
-#include "ui/window.h"
+#include "ui/glass.h"
+#include "ui/menu.h"
+#include <cmath>
 #include <wincodec.h>
 #include <mfplay.h>
 #include <winrt/Windows.Data.Pdf.h>
@@ -21,7 +23,7 @@ struct PreviewQueue {
 using PreviewTarget=std::weak_ptr<PreviewData>;
 
 static HRESULT decode(const Path& path,int width,int height,PreviewData& result,PreviewTarget& target,
-                      REFWICPixelFormatGUID format=GUID_WICPixelFormat32bppBGR) {
+                      REFWICPixelFormatGUID format=GUID_WICPixelFormat32bppBGR,bool original=false) {
     ComPtr<IWICImagingFactory> factory;
     HRESULT hr=CoCreateInstance(CLSID_WICImagingFactory,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&factory));
     if (FAILED(hr)) return hr;
@@ -41,7 +43,10 @@ static HRESULT decode(const Path& path,int width,int height,PreviewData& result,
     UINT w,h;
     hr=frame->GetSize(&w,&h);
     if (FAILED(hr) || !w || !h) return E_FAIL;
-    const double ratio=std::min({1.,double(std::min(2048,width))/w,double(std::min(2048,height))/h});
+    result.sourceWidth=int(w);
+    result.sourceHeight=int(h);
+    const double ratio=original?std::min(1.,4096./std::max(w,h)):
+        std::min({1.,double(std::min(2048,width))/w,double(std::min(2048,height))/h});
     const UINT outW=std::max(1u,UINT(w*ratio)), outH=std::max(1u,UINT(h*ratio));
     ComPtr<IWICBitmapScaler> scaler;
     hr=factory->CreateBitmapScaler(&scaler);
@@ -80,11 +85,12 @@ struct TextReader {
     std::string raw;
     wstring text;
     bool first=true,wide=false,swap=false,utf8=false;
-    explicit TextReader(const Entry& entry):file(entry.path(),std::ios::binary),remaining(entry.size) {}
-    Text next();
+    TextReader(const Path& path,Bytes size):file(path,std::ios::binary),remaining(size) {}
+    explicit TextReader(const Entry& entry):TextReader(entry.path(),entry.size) {}
+    Text next(UINT encoding=0);
 };
 
-Text TextReader::next() {
+Text TextReader::next(UINT encoding) {
     if (!file) return Text::ReadError;
     raw.resize(size_t(std::min<Bytes>(remaining,256*1024)));
     if (!file.read(raw.data(),raw.size())) return Text::ReadError;
@@ -97,11 +103,11 @@ Text TextReader::next() {
     if (first && (raw.starts_with("PK\x03\x04") || raw.starts_with("\xd0\xcf\x11\xe0") ||
         raw.starts_with("\x7f" "ELF") || raw.starts_with("Rar!\x1a\x07") ||
         raw.starts_with("7z\xbc\xaf\x27\x1c"))) return Text::BinaryFile;
-    if (le || be) {
+    if (encoding==1200 || encoding==1201 || (!encoding && (le || be))) {
         wide=true;
-        swap=be;
+        swap=encoding?encoding==1201:be;
     }
-    if (first && !wide && raw.find('\0')!=std::string::npos) {
+    if (first && !wide && !encoding && raw.find('\0')!=std::string::npos) {
         if (utf8 || raw.starts_with("MZ") || raw.size()%2) return Text::BinaryFile;
         const auto pairs=std::min(size_t(2048),raw.size()/2);
         size_t even=0,odd=0;
@@ -132,7 +138,11 @@ Text TextReader::next() {
             return MultiByteToWideChar(code,MB_ERR_INVALID_CHARS,raw.data(),length,text.data(),int(text.size()));
         };
         const int length=int(raw.size());
-        int count=decodeText(CP_UTF8,length);
+        int count=decodeText(encoding?encoding:CP_UTF8,length);
+        if (encoding && !count && truncated) {
+            for (int tail=1;!count && tail<=3;++tail) count=decodeText(encoding,length-tail);
+        }
+        if (encoding && !count) return Text::ReadError;
         if (!count && truncated) {
             int start=length-1;
             while (start>length-4 && (raw[start]&0xc0)==0x80) --start;
@@ -171,6 +181,36 @@ Text TextReader::next() {
     return controls*50>text.size()?Text::BinaryFile:Text::Completed;
 }
 
+Text TextComparison::read(int side,const Path& path,const std::atomic_bool& cancelled) {
+    WIN32_FILE_ATTRIBUTE_DATA info{};
+    if (!GetFileAttributesExW(path.c_str(),GetFileExInfoStandard,&info) || (info.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY))
+        return Text::ReadError;
+    if (info.dwFileAttributes&(FILE_ATTRIBUTE_OFFLINE|FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS|FILE_ATTRIBUTE_RECALL_ON_OPEN))
+        return Text::DownloadFirst;
+    const Bytes size=(Bytes(info.nFileSizeHigh)<<32)+info.nFileSizeLow;
+    if (size>8*1024*1024) return Text::DiffLimit;
+    TextReader reader(path,size);
+    if (!reader.file) return Text::ReadError;
+    auto& value=content[side];
+    while (reader.remaining && !cancelled) {
+        const auto status=reader.next();
+        if (status==Text::EmptyFile) break;
+        if (status==Text::BinaryFile || (reader.wide && size%2)) return Text::DiffBinary;
+        if (status!=Text::Completed) return status;
+        value+=reader.text;
+    }
+    if (cancelled || value.empty()) return Text::Completed;
+    size_t start=0;
+    for (size_t i=0;i<=value.size();++i) {
+        if (i!=value.size() && value[i]!=L'\r' && value[i]!=L'\n') continue;
+        if (lines[side].size()>=200000) return Text::DiffLimit;
+        lines[side].emplace_back(value.data()+start,i-start);
+        if (i+1<value.size() && value[i]==L'\r' && value[i+1]==L'\n') ++i;
+        start=i+1;
+    }
+    return Text::Completed;
+}
+
 bool containsText(const Entry& entry,const wstring& content,const Scan& scan,unsigned& skipped) {
     if (entry.directory() || !entry.size) return false;
     if (entry.attributes&(FILE_ATTRIBUTE_OFFLINE|FILE_ATTRIBUTE_REPARSE_POINT|
@@ -192,9 +232,9 @@ bool containsText(const Entry& entry,const wstring& content,const Scan& scan,uns
     return false;
 }
 
-static wstring readText(const Entry& entry) {
+static wstring readText(const Entry& entry,UINT encoding) {
     TextReader reader(entry);
-    const auto status=reader.next();
+    const auto status=reader.next(encoding);
     if (status!=Text::Completed) return tr(status);
     wstring lines;
     if (reader.remaining) lines=tr(Text::PreviewLimit);
@@ -282,7 +322,7 @@ void Window::checkMedia() {
     }
 }
 
-static void loadPreview(HWND hwnd,PreviewTarget target,const Entry& item,int width,int height,unsigned page,bool showInfo,unsigned tags) {
+static void loadPreview(HWND hwnd,PreviewTarget target,const Entry& item,int width,int height,unsigned page,bool showInfo,unsigned tags,UINT encoding,bool original) {
     if (target.expired()) return;
     PreviewData result;
     if (showInfo) result.text=fileDetails(item,tags);
@@ -295,7 +335,7 @@ static void loadPreview(HWND hwnd,PreviewTarget target,const Entry& item,int wid
         result.media=PathMatchSpecW(ext.c_str(),L".mp4;.mov;.avi;.wmv;.mkv;.webm;.m4v;.mp3;.m4a;.wav;.wma;.flac;.aac;.ogg");
         if (ext==L".pdf") renderPdf(item.path(),width,height,page,result,target);
         if (image) {
-            const auto status=decode(item.path(),width,height,result,target);
+            const auto status=decode(item.path(),width,height,result,target,GUID_WICPixelFormat32bppBGR,original);
             if (FAILED(status)) result.text=tr(Text::DecodeError)+errorText(status);
         }
         if (result.media || (image && result.pixels.empty())) {
@@ -318,7 +358,10 @@ static void loadPreview(HWND hwnd,PreviewTarget target,const Entry& item,int wid
                 result.text.clear();
             }
         }
-        if (!image && !result.media && ext!=L".pdf") result.text=readText(item);
+        if (!image && !result.media && ext!=L".pdf") {
+            result.textFile=true;
+            result.text=readText(item,encoding);
+        }
     }
     const auto data=target.lock();
     if (!data) return;
@@ -326,6 +369,9 @@ static void loadPreview(HWND hwnd,PreviewTarget target,const Entry& item,int wid
     data->text=std::move(result.text);
     data->pixels=std::move(result.pixels);
     data->media=result.media;
+    data->textFile=result.textFile;
+    data->sourceWidth=result.sourceWidth;
+    data->sourceHeight=result.sourceHeight;
     data->page=result.page;
     data->pages=result.pages;
     data->width=result.width;
@@ -338,6 +384,12 @@ void Window::schedulePreview() {
     KillTimer(hwnd,20);
     stopMedia();
     previewPage=0;
+    quarterTurns=0;
+    imageScale=0;
+    highResolution=false;
+    pan={};
+    codePage=0;
+    lineStarts.clear();
     imageMotion={};
     if (detail && preview && !infoPane && animate) {
         std::lock_guard guard(detail->lock);
@@ -368,8 +420,8 @@ void Window::showPreview() {
         const auto height=previewRect.bottom-px(181);
         std::lock_guard guard(previews->lock);
         previews->next=[window=hwnd,target=PreviewTarget(detail),item,width,height,page=previewPage,
-                         info=infoPane,tags=infoPane?tagMask(item.path()):0] {
-            loadPreview(window,target,item,width,height,page,info,tags);
+                         info=infoPane,tags=infoPane?tagMask(item.path()):0,encoding=codePage,original=highResolution] {
+            loadPreview(window,target,item,width,height,page,info,tags,encoding,original);
         };
         if (!previews->running) {
             previews->running=true;
@@ -389,4 +441,150 @@ void Window::showPreview() {
         }
     }
     InvalidateRect(hwnd,nullptr,FALSE);
+}
+
+static LRESULT CALLBACK previewProcedure(HWND edit,UINT msg,WPARAM w,LPARAM l,UINT_PTR id,DWORD_PTR param) {
+    if (msg==WM_NCDESTROY) RemoveWindowSubclass(edit,previewProcedure,id);
+    const auto result=DefSubclassProc(edit,msg,w,l);
+    auto& window=*reinterpret_cast<Window*>(param);
+    if (window.lineStarts.empty()) return result;
+    if (msg==WM_VSCROLL || msg==WM_MOUSEWHEEL || msg==WM_KEYDOWN || msg==EM_SCROLLCARET) {
+        RECT margin;
+        GetClientRect(edit,&margin);
+        margin.right=window.px(54);
+        InvalidateRect(edit,&margin,TRUE);
+    }
+    if (msg!=WM_PAINT) return result;
+    RECT area;
+    GetClientRect(edit,&area);
+    const auto dc=GetDC(edit);
+    const auto previous=SelectObject(dc,window.mono);
+    TEXTMETRICW metrics;
+    GetTextMetricsW(dc,&metrics);
+    const int height=metrics.tmHeight;
+    const int first=int(SendMessageW(edit,EM_GETFIRSTVISIBLELINE,0,0));
+    auto& starts=window.lineStarts;
+    const int index=int(SendMessageW(edit,EM_LINEINDEX,first,0));
+    auto it=std::lower_bound(starts.begin(),starts.end(),index);
+    fill(dc,{0,0,window.px(51),area.bottom},white);
+    for (int row=first;it!=starts.end() && (row-first)*height<area.bottom;++row) {
+        const auto start=SendMessageW(edit,EM_LINEINDEX,row,0);
+        if (start<0) break;
+        if (*it!=start) continue;
+        const int y=(row-first)*height;
+        label(dc,{0,y,window.px(48),y+height},to_wstring(it-starts.begin()+1),window.mono,muted,DT_RIGHT);
+        ++it;
+    }
+    SelectObject(dc,previous);
+    ReleaseDC(edit,dc);
+    return result;
+}
+
+void Window::setupTextView() {
+    const DWORD style=WS_CHILD|ES_MULTILINE|ES_READONLY|WS_VSCROLL|ES_AUTOVSCROLL;
+    previewText=CreateWindowExW(0,WC_EDITW,L"",style|(wrapText?0:WS_HSCROLL|ES_AUTOHSCROLL),
+                                0,0,0,0,hwnd,reinterpret_cast<HMENU>(240),GetModuleHandleW(nullptr),nullptr);
+    SetWindowSubclass(previewText,previewProcedure,1,DWORD_PTR(this));
+}
+
+void Window::updatePreviewText() {
+    lineStarts.clear();
+    if (numberLines && detail->textFile) {
+        lineStarts.push_back(0);
+        for (int i=0;i<int(detail->text.size());++i)
+            if (detail->text[i]==L'\n') lineStarts.push_back(i+1);
+    }
+    SendMessageW(previewText,EM_SETMARGINS,EC_LEFTMARGIN,lineStarts.empty()?0:px(54));
+    SetWindowTextW(previewText,detail->text.c_str());
+}
+
+void Window::zoomPreview(double factor,POINT cursor) {
+    if (!detail) return;
+    std::unique_lock guard(detail->lock);
+    if (!detail->ready || detail->pixels.empty() || detail->media || detail->pages) return;
+    const double before=imageScale?imageScale:fitScale;
+    imageScale=factor?std::clamp(before*factor,fitScale*0.5,16.):1.;
+    const auto x=cursor.x-(previewRect.left+previewRect.right)/2;
+    const auto y=cursor.y-(px(170)+previewRect.bottom-px(46))/2;
+    pan={LONG(x-(x-pan.x)*imageScale/before),LONG(y-(y-pan.y)*imageScale/before)};
+    if (!factor) pan={};
+    const bool load=!highResolution && imageScale*detail->sourceWidth>detail->width+1;
+    guard.unlock();
+    if (load) {
+        highResolution=true;
+        previousImage=detail;
+        return showPreview();
+    }
+    InvalidateRect(hwnd,&previewRect,FALSE);
+}
+
+void Window::previewAction(Command action,int index) {
+    if (!detail) return;
+    std::unique_lock guard(detail->lock);
+    if (!detail->ready) return;
+    guard.unlock();
+    if (action==OriginalImage) return zoomPreview(0,{});
+    if (action==FitImage || action==RotateImage) {
+        if (action==FitImage) imageScale=0;
+        if (action==RotateImage) quarterTurns=(quarterTurns+1)%4;
+        pan={};
+        InvalidateRect(hwnd,&previewRect,FALSE);
+        return;
+    }
+    if (!detail->textFile) return;
+    constexpr UINT encodings[]{0,CP_UTF8,54936,950,1200,1201};
+    if (action==TextOptions && !index) {
+        Popup menu;
+        menu.add(WrapPreview,tr(Text::WordWrap),L"",L"",wrapText);
+        menu.add(NumberPreview,tr(Text::LineNums),L"",L"",numberLines);
+        menu.add(FindPreview,tr(Text::FindNextText),L"\uE721",L"F3");
+        auto& encoding=menu.group(tr(Text::Encoding),L"\uE8C1");
+        LPCWSTR names[]{tr(Text::AutoCode),L"UTF-8",L"GB18030",L"Big5",L"UTF-16 LE",L"UTF-16 BE"};
+        for (int i=0;i<int(std::size(encodings));++i)
+            encoding.add(i+1,names[i],L"",L"",codePage==encodings[i]);
+        POINT cursor;
+        GetCursorPos(&cursor);
+        return openMenu(std::move(menu),cursor,TextOptions);
+    }
+    if (action==TextOptions && index<=int(std::size(encodings))) {
+        codePage=encodings[index-1];
+        return showPreview();
+    }
+    if (action==TextOptions) action=Command(index);
+    if (action==WrapPreview || action==NumberPreview) {
+        const auto firstLine=SendMessageW(previewText,EM_GETFIRSTVISIBLELINE,0,0);
+        const auto first=SendMessageW(previewText,EM_LINEINDEX,firstLine,0);
+        if (action==WrapPreview) {
+            wrapText=!wrapText;
+            const auto old=previewText;
+            setupTextView();
+            SendMessageW(previewText,WM_SETFONT,WPARAM(mono),FALSE);
+            layout();
+            ShowWindow(previewText,SW_SHOWNA);
+            SetFocus(previewText);
+            DestroyWindow(old);
+        }
+        if (action==NumberPreview) numberLines=!numberLines;
+        updatePreviewText();
+        SendMessageW(previewText,EM_LINESCROLL,0,SendMessageW(previewText,EM_LINEFROMCHAR,first,0));
+        ShowWindow(previewText,SW_SHOWNA);
+        SetFocus(previewText);
+        return;
+    }
+    if (action!=FindPreview) return;
+    if (!index || previewFind.empty()) {
+        const auto current=detail;
+        const auto term=prompt(hwnd,tr(Text::Find),previewFind);
+        if (term.empty() || detail!=current) return;
+        previewFind=term;
+    }
+    DWORD end=0;
+    SendMessageW(previewText,EM_GETSEL,0,LPARAM(&end));
+    const auto text=detail->text.c_str();
+    auto match=StrStrIW(text+end,previewFind.c_str());
+    if (!match) match=StrStrIW(text,previewFind.c_str());
+    if (!match) return showError(hwnd,tr(Text::NoMatch));
+    SetFocus(previewText);
+    SendMessageW(previewText,EM_SETSEL,match-text,match-text+previewFind.size());
+    SendMessageW(previewText,EM_SCROLLCARET,0,0);
 }

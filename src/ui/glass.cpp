@@ -105,7 +105,7 @@ RECT centerDialog(HWND dialog,int width,int height) {
 void DialogShade::open(HWND dialog,float opacity) {
     owner=GetWindow(dialog,GW_OWNER);
     if (!(GetWindowLongPtrW(dialog,GWL_EXSTYLE)&WS_EX_LAYERED)) {
-        const auto window=reinterpret_cast<Window*>(GetWindowLongPtrW(owner,GWLP_USERDATA));
+        const auto window=reinterpret_cast<Window*>(GetWindowLongPtrW(GetAncestor(owner,GA_ROOTOWNER),GWLP_USERDATA));
         EnumChildWindows(dialog,[](HWND control,LPARAM font) -> BOOL {
             SendMessageW(control,WM_SETFONT,font,FALSE);
             return TRUE;
@@ -534,6 +534,15 @@ static void drawSymbol(HDC dc,RECT box,Command cmd,int index,COLORREF color,int 
         if (cmd==Preview) {
             g.DrawLine(&pen,5,8,9,8);
             g.DrawLine(&pen,5,12,8,12);
+        }
+        return;
+    }
+    if (index==int(Tool::TextDiff)) {
+        g.DrawRectangle(&pen,2,3,16,14);
+        g.DrawLine(&pen,10,3,10,17);
+        for (int y:{7,10,13}) {
+            g.DrawLine(&pen,5,y,7,y);
+            if (y!=10) g.DrawLine(&pen,13,y,15,y);
         }
         return;
     }

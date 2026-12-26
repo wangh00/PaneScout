@@ -108,10 +108,10 @@ dialog.onclick = event => {
 };
 
 const files = [
-  { zh: "项目合同.pdf", initials: "xmht", en: "Launch plan.pdf", folder: "Studio", day: "today", tag: "blue" },
-  { zh: "项目合同草稿.docx", initials: "xmhtcg", en: "Launch plan draft.docx", folder: "Studio", day: "yesterday", tag: "orange" },
-  { zh: "品牌手册.pdf", initials: "ppsc", en: "Brand guide.pdf", folder: "Delivery", day: "today", tag: "green" },
-  { zh: "年度预算.xlsx", initials: "ndys", en: "Annual budget.xlsx", folder: "Delivery", day: "yesterday", tag: "blue" },
+  { zh: "项目合同.pdf", initials: "xmht", pinyin: "xiangmuhetong", en: "Launch plan.pdf", folder: "Studio", day: "today", tag: "blue" },
+  { zh: "项目合同草稿.docx", initials: "xmhtcg", pinyin: "xiangmuhetongcaogao", en: "Launch plan draft.docx", folder: "Studio", day: "yesterday", tag: "orange" },
+  { zh: "品牌手册.pdf", initials: "ppsc", pinyin: "pinpaishouce", en: "Brand guide.pdf", folder: "Delivery", day: "today", tag: "green" },
+  { zh: "年度预算.xlsx", initials: "ndys", pinyin: "nianduyusuan", en: "Annual budget.xlsx", folder: "Delivery", day: "yesterday", tag: "blue" },
 ];
 
 const tagNames = { blue: "蓝色", orange: "橙色", green: "绿色" };
@@ -131,7 +131,8 @@ function filterFiles() {
       if (term.startsWith("dm:")) return term.slice(3) === file.day;
       const exclude = term.startsWith("!");
       const keyword = exclude ? term.slice(1) : term;
-      const found = name.toLowerCase().includes(keyword) || (!english && file.initials.includes(keyword));
+      const found = name.toLowerCase().includes(keyword) ||
+        (!english && (file.initials.includes(keyword) || file.pinyin.includes(keyword)));
       return exclude ? !found : found;
     });
     if (!matches) continue;

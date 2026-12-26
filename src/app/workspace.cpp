@@ -3,6 +3,7 @@
 #include <winrt/Windows.Foundation.Collections.h>
 #include <winrt/Windows.Data.Json.h>
 #include <fstream>
+#include "ids.h"
 
 using namespace winrt::Windows::Data::Json;
 
@@ -69,6 +70,7 @@ Tab readTab(const JsonObject& t) {
         const auto query=t.GetNamedArray(L"query");
         saved.query={query.GetStringAt(0).c_str(),query.GetStringAt(1).c_str(),
             Bytes(query.GetNumberAt(2)),Bytes(query.GetNumberAt(3)),unsigned(query.GetNumberAt(4))};
+        saved.query.flat=t.GetNamedBoolean(L"flat",false);
         saved.query.content=t.GetNamedString(L"content",L"").c_str();
     }
     if (saved.searching()) {
@@ -101,6 +103,7 @@ JsonObject writeTab(const Tab& tab) {
         t.SetNamedValue(L"scope",JsonValue::CreateNumberValue(tab.scope));
     }
     if (tab.recursive) {
+        if (tab.query.flat) t.SetNamedValue(L"flat",JsonValue::CreateBooleanValue(true));
         JsonArray query;
         query.Append(JsonValue::CreateStringValue(tab.query.name));
         query.Append(JsonValue::CreateStringValue(tab.query.extensions));
@@ -394,6 +397,20 @@ void Window::loadSettings(bool refreshSettings) {
         extensions=config.GetNamedBoolean(L"extensions");
         compact=config.GetNamedBoolean(L"compact");
         theme=std::clamp(int(config.GetNamedNumber(L"theme",0)),0,2);
+        const auto presets=[&](LPCWSTR key,Presets& items,size_t fields) {
+            items.clear();
+            for (const auto& item:config.GetNamedObject(key,JsonObject())) {
+                const auto values=item.Value().GetArray();
+                if (values.Size()!=fields) continue;
+                auto& rule=items[item.Key().c_str()];
+                for (const auto& value:values) rule.emplace_back(value.GetString().c_str());
+            }
+        };
+        presets(L"renameRules",renameRules,12);
+        presets(L"compareRules",compareRules,4);
+        notifyTransfers=config.GetNamedBoolean(L"notifyTransfers",false);
+        startSpace=config.GetNamedString(L"startupSpace",L"").c_str();
+        newTabPath=config.GetNamedString(L"newTabPath",L"").c_str();
         reopenWindows=config.GetNamedBoolean(L"reopenWindows",false);
         checkItems=config.GetNamedBoolean(L"checkItems",false);
         commands=defaultCommands;
@@ -494,6 +511,21 @@ void Window::saveSettings(std::wstring_view key,const wstring& name,const std::f
             flag(L"compact",compact);
             flag(L"checkItems",checkItems);
             flag(L"reopenWindows",reopenWindows);
+            flag(L"notifyTransfers",notifyTransfers);
+            if (key==L"startupSpace") config.SetNamedValue(key,JsonValue::CreateStringValue(startSpace));
+            if (key==L"newTabPath") config.SetNamedValue(key,JsonValue::CreateStringValue(newTabPath.c_str()));
+            if (key==L"renameRules" || key==L"compareRules") {
+                auto items=config.GetNamedObject(key,JsonObject());
+                const auto& rules=key==L"renameRules"?renameRules:compareRules;
+                const auto match=rules.find(name);
+                if (match!=rules.end()) {
+                    JsonArray values;
+                    for (const auto& value:match->second) values.Append(JsonValue::CreateStringValue(value));
+                    items.SetNamedValue(name,values);
+                }
+                if (match==rules.end() && items.HasKey(name)) items.Remove(name);
+                config.SetNamedValue(key,items);
+            }
             if (key==L"commands") {
                 auto choices=config.GetNamedObject(key,JsonObject());
                 for (const auto& option:commands) {
@@ -695,6 +727,7 @@ bool Window::restoreSession() {
 }
 
 void Window::applyWorkspace(Workspace space) {
+    paired=false;
     dual=space.dual;
     active=dual?space.active:0;
     split=space.split;
@@ -753,6 +786,68 @@ void Window::loadWindows() {
     }
 }
 
+void Window::preset(HWND dialog,int action,bool rename) {
+    auto& rules=rename?renameRules:compareRules;
+    const auto combo=GetDlgItem(dialog,ID_RULES);
+    const auto key=rename?L"renameRules":L"compareRules";
+    const auto title=controlText(combo);
+    const int selection=int(SendMessageW(combo,CB_GETCURSEL,0,0));
+    const int mode=rename?ID_CASE:ID_COMPARE_MODE;
+    const int fields[]{ID_FROM,ID_TO,ID_PREFIX,ID_SUFFIX,ID_START,ID_DIGITS,ID_DROP_CHARS,ID_NEW_EXT,
+                       ID_DATE,ID_NUMBER,ID_REGEX,ID_CASE,ID_COMPARE_LEFT,ID_COMPARE_RIGHT,ID_COMPARE_SKIP,ID_COMPARE_MODE};
+    const int first=rename?0:12,last=rename?12:16;
+    if (action==ID_RULES) {
+        EnableWindow(GetDlgItem(dialog,ID_RULE_DELETE),selection>0);
+        if (selection<=0) return;
+        const auto& rule=rules.at(title);
+        for (int i=first;i<last;++i) {
+            const auto& value=rule[i-first];
+            const auto id=fields[i];
+            if (id==mode) {
+                SendDlgItemMessageW(dialog,id,CB_SETCURSEL,_wtoi(value.c_str()),0);
+                continue;
+            }
+            if (i>=8 && i<=10) {
+                CheckDlgButton(dialog,id,value==L"1"?BST_CHECKED:BST_UNCHECKED);
+                continue;
+            }
+            SetDlgItemTextW(dialog,id,value.c_str());
+        }
+        return;
+    }
+    if (action==ID_RULE_DELETE) {
+        if (MessageBoxW(dialog,title.c_str(),tr(Text::RuleRemove),MB_YESNO|MB_DEFBUTTON2)!=IDYES) return;
+        rules.erase(title);
+        saveSettings(key,title);
+    }
+    wstring saved;
+    if (action==ID_RULE_SAVE) {
+        saved=prompt(dialog,tr(Text::RuleName),selection>0?title:L"");
+        if (saved.empty()) return;
+        if (rules.contains(saved) && MessageBoxW(dialog,tr(Text::RuleReplace),saved.c_str(),MB_YESNO)!=IDYES) return;
+        auto& rule=rules[saved];
+        rule.clear();
+        for (int i=first;i<last;++i) {
+            const int id=fields[i];
+            if (id==mode) rule.push_back(to_wstring(SendDlgItemMessageW(dialog,id,CB_GETCURSEL,0,0)));
+            if (i>=8 && i<=10) rule.push_back(to_wstring(IsDlgButtonChecked(dialog,id)));
+            if (i<8 || (i>=12 && id!=mode)) rule.push_back(controlText(GetDlgItem(dialog,id)));
+        }
+        saveSettings(key,saved);
+    }
+    SetDlgItemTextW(dialog,ID_RULE_SAVE,tr(Text::RuleSave));
+    SetDlgItemTextW(dialog,ID_RULE_DELETE,tr(Text::RuleRemove));
+    SendMessageW(combo,CB_RESETCONTENT,0,0);
+    SendMessageW(combo,CB_ADDSTRING,0,LPARAM(tr(Text::RuleSelect)));
+    int selected=0;
+    for (const auto& [name,values]:rules) {
+        const int row=int(SendMessageW(combo,CB_ADDSTRING,0,LPARAM(name.c_str())));
+        if (name==saved) selected=row;
+    }
+    SendMessageW(combo,CB_SETCURSEL,selected,0);
+    EnableWindow(GetDlgItem(dialog,ID_RULE_DELETE),selected>0);
+}
+
 void Window::workspace(Command action,int index) {
     if (action==LoadSearch) {
         auto& p=pane();
@@ -797,6 +892,10 @@ void Window::workspace(Command action,int index) {
     if (action==RemoveSpace) {
         const auto name=spaces[index].name;
         spaces.erase(spaces.begin()+index);
+        if (name==startSpace) {
+            startSpace.clear();
+            saveSettings(L"startupSpace");
+        }
         scroll=0;
         return saveSettings(L"workspaces",name);
     }

@@ -5,7 +5,7 @@
 
 namespace {
 struct FileHeader {
-    uint32_t version=0x4d464d05;
+    uint32_t version=0x4d464d07;
     DWORD serial;
     Bytes journal;
     LONGLONG cursor;
@@ -68,7 +68,11 @@ bool load(const Path& file,Catalog& index,bool volumeAccess,bool& migrated) {
     };
     FileHeader header;
     if (!read(&header,1)) return false;
-    migrated=header.version==0x4d464d04;
+    const bool legacyHidden=header.version==0x4d464d04;
+    const bool legacyLength=legacyHidden || header.version==0x4d464d05;
+    migrated=legacyLength || header.version==0x4d464d06;
+    struct LegacyItem { IndexedName item; uint32_t length; };
+    const auto recordSize=legacyLength?sizeof(LegacyItem):sizeof(IndexedName);
     if ((!migrated && header.version!=FileHeader{}.version) || header.serial!=index.serial ||
         (header.mft && !volumeAccess) || header.rootLength!=index.root.native().size() ||
         !header.folders || header.folders>left/sizeof(GroupHeader)) return false;
@@ -80,27 +84,48 @@ bool load(const Path& file,Catalog& index,bool volumeAccess,bool& migrated) {
     for (uint32_t i=0;i<header.folders;++i) {
         GroupHeader group;
         if (!read(&group,1) || group.length>32767 ||
-            group.items*sizeof(IndexedName)+group.characters*2ULL>Bytes(left)) return false;
+            group.items*recordSize+group.characters*2ULL>Bytes(left) || group.items>group.characters ||
+            group.characters>group.items*255ULL) return false;
         wstring directory(group.length,0);
         if (!read(directory.data(),group.length) || directory.find(L'\0')!=wstring::npos) return false;
         FolderIndex folder{directory,group.id,group.hidden};
         if (!under(folder.path,index.root) || folder.path.lexically_normal()!=folder.path) return false;
         folder.items.resize(group.items);
         folder.names.resize(group.characters);
-        if (!read(folder.items.data(),group.items) || !read(folder.names.data(),group.characters)) return false;
+        if (legacyLength) {
+            vector<LegacyItem> records(group.items);
+            if (!read(records.data(),group.items)) return false;
+            for (size_t n=0;n<records.size();++n) {
+                const auto end=n+1<records.size()?records[n+1].item.offset:group.characters;
+                if (Bytes(records[n].item.offset)+records[n].length!=end) return false;
+                folder.items[n]=records[n].item;
+            }
+        }
+        if (!legacyLength && !read(folder.items.data(),group.items)) return false;
+        if (!folder.items.empty() && folder.items.front().offset) return false;
+        if (!read(folder.names.data(),group.characters)) return false;
         for (const auto& item:folder.items) {
-            folder.nameMask|=item.mask;
-            if (!item.length || item.length>255 || Bytes(item.offset)+item.length>group.characters) return false;
+            const auto end=&item==&folder.items.back()?group.characters:(&item+1)->offset;
+            if (end<=item.offset || end>group.characters || end-item.offset>255) return false;
             const auto name=folder.name(item);
+            if (!migrated) folder.nameMask|=item.mask;
             if (name==L"." || name==L".." || name.find_first_of(L"\\/:",0,4)!=name.npos) return false;
-            if (migrated && (item.attributes&FILE_ATTRIBUTE_DIRECTORY) && (item.attributes&FILE_ATTRIBUTE_HIDDEN))
+            if (legacyHidden && (item.attributes&FILE_ATTRIBUTE_DIRECTORY) && (item.attributes&FILE_ATTRIBUTE_HIDDEN))
                 hiddenFolders.emplace(folder.path/name,visibilityOf(item.attributes));
+        }
+        if (migrated) {
+            FolderIndex updated{folder.path,folder.id,folder.hidden};
+            updated.items.reserve(group.items);
+            updated.names.reserve(group.characters);
+            for (const auto& item:folder.items)
+                updated.add(folder.name(item),item.attributes,item.size,item.modified);
+            folder=std::move(updated);
         }
         count+=folder.items.size();
         folders.push_back(std::move(folder));
     }
     if (left!=0) return false;
-    if (migrated) {
+    if (legacyHidden) {
         // 旧索引只记下是否经过隐藏目录，使用已有目录项还原沿途各级的属性。
         for (auto& folder:folders) {
             if (!folder.hidden) continue;
@@ -335,9 +360,7 @@ static void collectFolderTotals(const Catalog& index,const SearchRequest& reques
     for (const auto& folder:index.folders) {
         if (folder.path==index.root || (folder.hidden&~request.hidden)) continue;
         const std::wstring_view path=folder.path.native();
-        const auto child=path.substr(0,path.find(L'\\',start));
-        if (totals.size()>=4096 && !totals.contains(child)) continue;
-        auto& bytes=totals[child];
+        Bytes bytes=0;
         for (const auto& item:folder.items) {
             if ((++checked&2047)==0 && request.scan->stopSearch) return;
             if (visibilityOf(item.attributes)&~request.hidden) continue;
@@ -347,7 +370,18 @@ static void collectFolderTotals(const Catalog& index,const SearchRequest& reques
                 bytes=ULLONG_MAX;
                 break;
             }
-            if (bytes!=ULLONG_MAX && !(item.attributes&FILE_ATTRIBUTE_DIRECTORY)) bytes+=item.size;
+            if (!(item.attributes&FILE_ATTRIBUTE_DIRECTORY)) bytes+=item.size;
+        }
+        for (auto pos=start;;++pos) {
+            pos=path.find(L'\\',pos);
+            const auto child=path.substr(0,pos);
+            const bool top=child.find(L'\\',start)==wstring::npos;
+            if (totals.size()<(top?8192u:4096u) || totals.contains(child)) {
+                auto& sum=totals[child];
+                if (bytes==ULLONG_MAX) sum=ULLONG_MAX;
+                if (sum!=ULLONG_MAX) sum+=bytes;
+            }
+            if (pos==wstring::npos || (totals.size()>=4096 && !totals.contains(child))) break;
         }
     }
     batch.includeHidden=request.hidden;
@@ -373,6 +407,7 @@ void FastSearch::run(bool rebuild) {
     auto lastResults=GetTickCount64();
     auto lastPulse=GetTickCount64();
     vector<Client> targets;
+    NarrowSearch previous;
     const auto deliver=[&](const Client& client,bool results,const Catalog* completed,unsigned& collected,bool paging) {
         const auto& current=client.request;
         if (current.scan->stopSearch) return;
@@ -388,7 +423,7 @@ void FastSearch::run(bool rebuild) {
             }
             // Only an idle worker can reuse positions. Index updates publish a fresh search.
             batch=paging && more && scan.matches ? scan.matches->page(current,stopping)
-                : findNames(catalogs,current,stopping,client.pending?&client:nullptr);
+                : findNames(catalogs,current,stopping,client.pending?&client:nullptr,paging?&previous:nullptr);
             if (!batch.finished) return;
         }
         size_t total=0,skipped=0;
@@ -418,6 +453,7 @@ void FastSearch::run(bool rebuild) {
     };
     enum class Audience { All, Pending, IdleRequests };
     const auto publish=[&](bool results,const Catalog* completed=nullptr,Audience audience=Audience::All) {
+        if (audience!=Audience::IdleRequests) previous={};
         const bool pendingOnly=audience!=Audience::All;
         {
             std::lock_guard guard(lock);
@@ -627,6 +663,7 @@ void FastSearch::run(bool rebuild) {
         }
         if (retryAt && GetTickCount64()>=retryAt) {
             retryAt=0;
+            previous={};
             for (size_t i=0;i<roots.size() && !stopping;++i) {
                 if (watches[i]->active || !reconnect(i,true,true)) continue;
                 stage.clear();

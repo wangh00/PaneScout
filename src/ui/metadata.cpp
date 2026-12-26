@@ -421,6 +421,10 @@ struct PropertyQueue {
     bool running=false;
 };
 
+void Window::invalidateProperties(const ChangedPaths& paths) {
+    for (const auto& path:paths) properties->cache.erase(path);
+}
+
 wstring Window::metadataCell(Pane& p,const Entry& item,int column) {
     if (column==5 && (item.created.dwHighDateTime || item.created.dwLowDateTime)) return formatTime(item.created);
     if (column>=9 && column==p.current().sort) {

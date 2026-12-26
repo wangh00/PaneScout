@@ -118,7 +118,12 @@ void Window::resetIcons() {
 }
 
 void Window::invalidateIcons(const ChangedPaths* paths) {
-    if (!paths) thumbnails.reset();
+    if (!paths) {
+        thumbnails.reset();
+        properties.reset();
+    }
+    if (paths && thumbnails) invalidateTiles(*paths);
+    if (paths && properties) invalidateProperties(*paths);
     for (const auto& [key,item]:fileIcons->cache) {
         if (!paths && (item->byPath || !item->loaded)) item->stale=true;
         if (paths && item->byPath && paths->contains(key.native())) item->stale=true;

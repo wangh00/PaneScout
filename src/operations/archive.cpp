@@ -47,6 +47,12 @@ struct CreatedItem {
     FILETIME modified{};
 };
 
+struct Extracted {
+    vector<CreatedItem> items;
+    std::map<Path,size_t,PathOrder> folders;
+    std::atomic<DWORD> failure=0;
+};
+
 struct ArchiveIndex {
     struct Item {
         wstring name;
@@ -57,8 +63,9 @@ struct ArchiveIndex {
     std::atomic_bool cancelled=false;
 };
 
-DWORD readArchive(const Path& source,const Path& destination,vector<CreatedItem>& created,Transfer* transfer=nullptr,
-                  ArchiveIndex* listing=nullptr,const Path& member={}) {
+DWORD readArchive(const Path& source,const Path& destination,Extracted& extracted,Transfer* transfer=nullptr,
+                  ArchiveIndex* listing=nullptr,const Path& member={},int lane=-1) {
+    auto& created=extracted.items;
     const auto name=lower(source.filename().native());
     const char* filter=nullptr;
     if (name.ends_with(L".tar.gz") || name.ends_with(L".tgz")) filter="archive_read_support_filter_gzip";
@@ -89,13 +96,15 @@ DWORD readArchive(const Path& source,const Path& destination,vector<CreatedItem>
     if (api.open(reader.get(),source.c_str(),65536)!=0) return ERROR_INVALID_DATA;
     const bool probe=destination.empty();
     const auto prefix=member.native()+L"\\";
-    if (transfer && api.consumed) {
+    if (transfer && api.consumed && lane<0) {
         WIN32_FILE_ATTRIBUTE_DATA info{};
         if (GetFileAttributesExW(source.c_str(),GetFileExInfoStandard,&info))
             transfer->total=(Bytes(info.nFileSizeHigh)<<32)|info.nFileSizeLow;
     }
+    Bytes consumed=0;
     vector<BYTE> buffer(probe?4096:131072);
     for (size_t index=0;;++index) {
+        if (extracted.failure) return extracted.failure.load();
         if ((transfer && transfer->cancelled) || (listing && listing->cancelled)) return ERROR_CANCELLED;
         EntryInfo* entry{};
         const auto status=api.next(reader.get(),&entry);
@@ -104,6 +113,7 @@ DWORD readArchive(const Path& source,const Path& destination,vector<CreatedItem>
             return index?ERROR_SUCCESS:ERROR_NO_MORE_FILES;
         }
         if (status!=0) return ERROR_INVALID_DATA;
+        if (lane>=0 && int(index%2)!=lane) continue;
         if (api.encrypted(entry)) return ERROR_FILE_ENCRYPTED;
         const auto type=api.type(entry);
         const bool directory=type==0040000;
@@ -131,6 +141,8 @@ DWORD readArchive(const Path& source,const Path& destination,vector<CreatedItem>
             if (relative==L".") continue;
             if (!member.empty() && relative!=member && !relative.native().starts_with(prefix)) continue;
         }
+        std::unique_lock<std::mutex> guard;
+        if (lane>=0) guard=std::unique_lock(transfer->lock);
         Path output=destination;
         for (const auto& part:directory?relative:relative.parent_path()) {
             if (part.empty() || part==L".") continue;
@@ -145,6 +157,7 @@ DWORD readArchive(const Path& source,const Path& destination,vector<CreatedItem>
             if (probe) continue;
             output/=part;
             if (CreateDirectoryW(output.c_str(),nullptr)) {
+                extracted.folders.emplace(output,created.size());
                 created.push_back({output,true});
                 continue;
             }
@@ -176,7 +189,8 @@ DWORD readArchive(const Path& source,const Path& destination,vector<CreatedItem>
             }
         }
         if (directory) {
-            if (!created.empty() && created.back().path==output) created.back().modified=modified;
+            const auto found=extracted.folders.find(output);
+            if (found!=extracted.folders.end()) created[found->second].modified=modified;
             continue;
         }
         transfer->showFile(relative.c_str());
@@ -185,7 +199,9 @@ DWORD readArchive(const Path& source,const Path& destination,vector<CreatedItem>
         if (file==INVALID_HANDLE_VALUE) return GetLastError();
         std::unique_ptr<void,decltype(&CloseHandle)> handle(file,CloseHandle);
         created.push_back({output,false});
+        if (guard.owns_lock()) guard.unlock();
         for (;;) {
+            if (extracted.failure) return extracted.failure.load();
             if (transfer->cancelled) return ERROR_CANCELLED;
             const auto size=api.read(reader.get(),buffer.data(),buffer.size());
             if (size<0) return ERROR_INVALID_DATA;
@@ -193,7 +209,14 @@ DWORD readArchive(const Path& source,const Path& destination,vector<CreatedItem>
             DWORD written;
             if (!WriteFile(file,buffer.data(),DWORD(size),&written,nullptr)) return GetLastError();
             if (written!=DWORD(size)) return ERROR_DISK_FULL;
-            if (api.consumed) transfer->bytes=std::max<__int64>(0,api.consumed(reader.get(),-1));
+            if (api.consumed) {
+                const auto position=Bytes(std::max<__int64>(0,api.consumed(reader.get(),-1)));
+                if (lane<0) transfer->bytes=position;
+                if (lane>=0 && position>consumed) {
+                    transfer->bytes+=(position-consumed)/2;
+                    consumed=position;
+                }
+            }
         }
         if (modified.dwHighDateTime || modified.dwLowDateTime) SetFileTime(file,nullptr,nullptr,&modified);
     }
@@ -237,8 +260,8 @@ INT_PTR CALLBACK archiveDialog(HWND dialog,UINT msg,WPARAM w,LPARAM l) {
         column(list,0,tr(Text::Name),rect.right*3/4);
         column(list,1,tr(Text::Size),rect.right/4-GetSystemMetrics(SM_CXVSCROLL));
         std::thread([index=view.index,source=view.source] {
-            vector<CreatedItem> created;
-            const auto error=readArchive(source,{},created,nullptr,index.get());
+            Extracted extracted;
+            const auto error=readArchive(source,{},extracted,nullptr,index.get());
             if (!error) {
                 for (auto& [path,items]:index->folders) {
                     if (index->cancelled) return;
@@ -319,8 +342,8 @@ bool Window::browseArchive(const Path& source) {
 }
 
 bool canExtract(const Path& source) {
-    vector<CreatedItem> created;
-    return readArchive(source,{},created)==ERROR_SUCCESS;
+    Extracted extracted;
+    return readArchive(source,{},extracted)==ERROR_SUCCESS;
 }
 
 Result extractArchive(const Job& job,Transfer& transfer) {
@@ -332,8 +355,32 @@ Result extractArchive(const Job& job,Transfer& transfer) {
             return {Text::ExtractDirError,source,{},error,errorText(error)};
         target=job.target.native()+L" ("+to_wstring(number)+L")";
     }
-    vector<CreatedItem> created;
-    const auto error=readArchive(source,target,created,&transfer,nullptr,job.archiveMember);
+    Extracted extracted;
+    auto& created=extracted.items;
+    WIN32_FILE_ATTRIBUTE_DATA info{};
+    const bool candidate=job.archiveMember.empty() && !_wcsicmp(source.extension().c_str(),L".zip") &&
+        GetFileAttributesExW(source.c_str(),GetFileExInfoStandard,&info) &&
+        (info.nFileSizeHigh || info.nFileSizeLow>=1024*1024) &&
+        GetDriveTypeW(source.root_path().c_str())==DRIVE_FIXED && lowSeekCost(source.root_path()) &&
+        GetDriveTypeW(target.root_path().c_str())==DRIVE_FIXED && lowSeekCost(target.root_path());
+    const auto locked=candidate?CreateFileW(source.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,0,nullptr)
+                               :INVALID_HANDLE_VALUE;
+    DWORD error=0;
+    if (locked==INVALID_HANDLE_VALUE) error=readArchive(source,target,extracted,&transfer,nullptr,job.archiveMember);
+    if (locked!=INVALID_HANDLE_VALUE) {
+        const std::unique_ptr<void,decltype(&CloseHandle)> archive(locked,CloseHandle);
+        transfer.total=(Bytes(info.nFileSizeHigh)<<32)|info.nFileSizeLow;
+        const auto extract=[&](int lane) {
+            const auto result=readArchive(source,target,extracted,&transfer,nullptr,{},lane);
+            DWORD success=0;
+            if (result) extracted.failure.compare_exchange_strong(success,result);
+        };
+        std::jthread worker(extract,1);
+        extract(0);
+        worker.join();
+        error=extracted.failure;
+        if (!error) transfer.bytes=transfer.total.load();
+    }
     if (!error) {
         for (auto i=created.rbegin();i!=created.rend();++i) {
             if (!i->directory || !i->modified.dwHighDateTime) continue;

@@ -1,5 +1,41 @@
 # Changelog
 
+## v1.0.5
+
+**[Download / 下载 Wclar.exe · Windows x64](https://github.com/wangh00/Wclar/releases/download/v1.0.5/Wclar.exe)** · [Website / 官网](https://wclar.whyyzs.de/)
+
+### English
+
+- **Compare two text files.** Select both files and open Text comparison in the sidebar. Review added, removed and modified lines side by side, show only changes or jump to the next difference.
+- **Choose how to compare folders.** Quick compare checks size and modification time. Full compare reads file contents byte by byte. Save exclusion patterns and comparison settings for the next sync.
+- **Browse related folders together.** Link navigation across panes, swap sides or list files from all subfolders in one view. Set a default folder for new tabs and a workspace to open at startup.
+- **Find Chinese filenames by pinyin.** Type `xiangmu` or `xm` to find 项目. Search supports simplified and traditional characters. A smaller index and incremental updates reduce the work required for repeated searches.
+- **Copy and move files more efficiently.** Wclar adjusts concurrency for SSDs, cross-drive transfers, folders with many small files and Windows network shares. Moving within the same share can avoid copying the data.
+- **Keep your place when a NAS disconnects.** Recently viewed SMB folders can show a read-only listing from memory. Reconnect to refresh the listing and work with the files again.
+- **Control long tasks.** Limit transfer speed and turn on completion notifications. Pause, resume or cancel pending work when moving files to the Recycle Bin or deleting them permanently.
+- **Reuse batch edits.** Save rename presets with regular expressions, case conversion, character removal and extension changes. Edit timestamps and read-only or hidden attributes for multiple items at once.
+- **Work directly from the file list.** Export the current list or selection, paste clipboard text or images as files, and create hard links, directory junctions or symbolic links. Wclar requests elevation only if it lacks permission to create a symbolic link.
+- **Inspect files in the preview pane.** Find text, show line numbers, wrap lines or change encoding. Rotate images and switch between actual size and fit to window.
+- **Spend less time waiting on large folders.** Wclar batches directory reads, reuses folder size results and cached thumbnails, and keeps refreshes from interrupting renames. Supported ZIP archives can extract in parallel on local SSDs.
+
+For a new installation, download only `Wclar.exe`. The identical `PaneScout.exe` keeps older installations up to date.
+
+### 中文说明
+
+- **并排对比两个文本文件**。选中两个文件，点击侧栏「文本对比」，即可查看新增、删除和修改的行。可以切换到「只看差异」，或逐处跳转。
+- **目录对比新增快速模式和排除规则**。「快速对比」核对大小和修改时间，「精确对比」逐字节核对内容。对比方式和排除规则可以保存为方案，下次同步时直接复用。
+- **双栏联动浏览**。左右栏可以同步进入对应的子目录，也可以交换位置。平铺视图能集中查看所有子目录里的文件。设置中可指定新标签页的起始目录和启动工作区。
+- **支持全拼和首字母搜索**。输入 `xiangmu` 或 `xm` 都能找到「项目」，支持简繁体中文文件名。搜索索引占用更小，增量刷新减少了重复扫描。
+- **优化跨盘和 NAS 传输**。针对固态硬盘、跨盘复制和剪切、大量小文件以及 Windows 共享目录调整并发。在同一共享内移动文件时，优先通过重命名完成，省去重复传输。
+- **NAS 断线后仍可查看目录清单**。最近浏览过的 SMB 目录可从内存中显示只读列表。重新连接后刷新列表，即可继续操作文件。
+- **控制传输和删除进度**。文件传输可设置限速和完成通知。移入回收站和永久删除时，可以暂停、继续或取消尚未执行的操作。
+- **批量改名可保存方案**。支持正则表达式、大小写转换、删除字符和更换扩展名。还可以批量修改时间戳、只读和隐藏属性。
+- **文件列表新增常用操作**。可以导出当前列表或选中项，把剪贴板中的文字、图片粘贴为文件，创建硬链接、目录联接和符号链接。只有创建符号链接权限不足时才请求 UAC 授权。
+- **预览时直接查找文本**。支持行号、自动换行和切换编码。图片可以旋转，也可以切换原始尺寸和适应窗口。
+- **减少大目录浏览和解压等待**。分批读取目录，复用文件夹大小和缩略图缓存，刷新时保留正在编辑的文件名。本地固态硬盘上符合条件的 ZIP 压缩包可并行解压。
+
+首次下载只需选择 `Wclar.exe`。同一版本的 `PaneScout.exe` 内容完全相同，供旧版自动更新使用。
+
 ## v1.0.4
 
 **[Download / 下载 Wclar.exe · Windows x64](https://github.com/wangh00/Wclar/releases/download/v1.0.4/Wclar.exe)** · [Website / 官网](https://wclar.whyyzs.de/)

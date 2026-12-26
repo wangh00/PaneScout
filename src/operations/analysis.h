@@ -2,7 +2,7 @@
 #include "filesystem/directory.h"
 #include <functional>
 
-enum class Tool { Browse, Compare, Space, Computer, Tags, Shell };
+enum class Tool { Browse, Compare, Space, Computer, Tags, Shell, TextDiff };
 enum class Difference { Equal, Left, Right, Content, Type, Unreadable };
 
 enum class SizeState { Pending, Counting, Complete, Partial };
@@ -80,9 +80,26 @@ struct SpaceBatch {
     SkipDetails details;
 };
 
+struct TextComparison {
+    struct Row {
+        int left,right;
+        bool changed;
+    };
+    wstring content[2];
+    vector<std::wstring_view> lines[2];
+    vector<Row> rows;
+    int inserted=0,removed=0,modified=0;
+
+    Text read(int side,const Path& path,const std::atomic_bool& cancelled);
+    void align(const std::atomic_bool& cancelled);
+};
+
 struct Analysis {
+    std::unique_ptr<TextComparison> text;
     Tool tool;
     Path root, right;
+    bool quick=false;
+    wstring exclude;
     Bytes remoteRevision=0;
     std::unordered_map<Path,std::string> remoteTags;
     unsigned hidden=0;

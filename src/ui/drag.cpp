@@ -39,10 +39,11 @@ Destination hitTarget(Window& window,POINT point) {
         POINT local=point;
         MapWindowPoints(window.hwnd,pane.list,&local,1);
         if (!PtInRect(&area,local)) continue;
+        if (pane.failed) return {};
         const int row=pane.itemAt(local);
         if (row>=0 && pane.visible[row]->directory())
             return {pane.visible[row]->path(),pane.list,local,side};
-        if (pane.current().searching() || pane.failed) return {};
+        if (pane.current().searching()) return {};
         return {pane.current().path};
     }
     return {};
@@ -290,7 +291,7 @@ void Window::virtualPaste(const Path& destination) {
     Microsoft::WRL::ComPtr<IDataObject> object;
     const auto hr=OleGetClipboard(&object);
     if (FAILED(hr)) return showError(hwnd,errorText(hr));
-    if (!object || !offersFiles(object.Get())) return showError(hwnd,tr(Text::NothingToPaste));
+    if (!object || !offersFiles(object.Get())) return pasteContent(destination);
     copyVirtual(*this,object.Get(),destination,{});
 }
 

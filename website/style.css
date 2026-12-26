@@ -149,11 +149,13 @@ details p:first-of-type { margin-top: 0 }
 footer { gap: 26px; padding: 36px 0; border-top: 1px solid var(--line) }
 footer .brand { margin-right: auto; font-size: 18px }
 @keyframes rise { from { opacity: 0; transform: translateY(16px) } to { opacity: 1; transform: none } }
+@media (max-width: 1120px) {
+  .tabs button { gap: 5px; padding-inline: clamp(4px, 4vw - 31px, 12px); font-size: 14px }
+}
 @media (max-width: 900px) {
   header, footer { width: 92% }
   .brand { font-size: 20px }
   .gallery { width: 90% }
-  .tabs button { gap: 5px; padding-inline: 7px; font-size: 14px }
   .content { gap: 5%; width: 88% }
   .toolbar { gap: 8px }
   #language::after { display: none }
@@ -181,8 +183,8 @@ footer .brand { margin-right: auto; font-size: 18px }
   .gallery { margin-top: 6px; width: 94% }
   .frame { border-radius: 15px; padding: 5px }
   .frame img { border-radius: 10px }
-  .tabs { display: grid; grid-template-columns: repeat(3,1fr); width: min(100%,480px); margin: 24px auto 14px; gap: 2px; border-radius: 18px; padding: 4px }
-  .tabs button { justify-content: center; flex-direction: column; font-size: 12px; gap: 4px; padding: 8px 0; border-radius: 14px }
+  .tabs { width: min(100%,480px); margin: 24px auto 14px; gap: 2px; border-radius: 18px; padding: 4px }
+  .tabs button { flex: 1 0 23%; justify-content: center; flex-direction: column; font-size: 12px; gap: 4px; padding: 8px 0; border-radius: 14px }
   .descriptions { font-size: 14px; margin: 0 auto; width: 90% }
   .content { grid-template-columns: 1fr; gap: 26px; margin: 70px auto }
   .content p { font-size: 15px }

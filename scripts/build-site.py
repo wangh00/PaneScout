@@ -44,7 +44,7 @@ page = page.replace("{{sha256}}", exe["digest"].removeprefix("sha256:"))
 (output / "index.html").write_text(page, encoding="utf-8")
 for filename in ("style.css", "site.js", "ribbon.svg"):
     shutil.copyfile(site / filename, output / filename)
-for view in ("dual-pane", "tags", "search", "preview", "home", "appearance", "space", "updates"):
+for view in ("dual-pane", "text-diff", "tags", "search", "preview", "home", "appearance", "space", "updates"):
     for suffix in ("", "-en"):
         filename = f"{view}{suffix}.png"
         shutil.copyfile(root / "docs" / "images" / filename, output / filename)

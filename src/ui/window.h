@@ -48,7 +48,9 @@ enum Command {
     ShowProtected, MapDrive, TerminalCmd, TerminalPS, TerminalWT, FullScreen, ColumnFilter, History, PortableDevices, NetworkPage, UsePane,
     NetworkPlaces, TabActions, RetryTask, ViewGeneral, ViewPictures, ViewMusic, ViewVideos,
     PasteLink, QueueMenu, UnlockDrive, ListOnly, EditQuickAccess, MoreResults, QuickMenu, GroupParent, ShareFiles, EditTitle, EditAuthor, EditRating,
-    SaveSearch, LoadSearch, RemoveSearch, SyncFolders, FileHashes, RemoteConnections, RemoteUpload, RemoteDownload, EditColumnFilter, ClearCriterion
+    SaveSearch, LoadSearch, RemoveSearch, SyncFolders, FileHashes, RemoteConnections, RemoteUpload, RemoteDownload, EditColumnFilter, ClearCriterion,
+    PairNav, SwapViews, FlatFiles, ExportRows, ExportPicked, FileTimes, HardLink, SymbolicLink, Junction, CompareOptions,
+    FitImage, OriginalImage, RotateImage, PanImage, TextOptions, FindPreview, WrapPreview, NumberPreview
 };
 
 struct CommandOption {
@@ -185,7 +187,7 @@ struct Pane {
     std::unordered_set<wstring> otherTypes;
     MediaValues media;
     bool loading = false, rebuilding = false, failed = false, entering = true;
-    bool returning = false,searchBar=false;
+    bool returning = false,searchBar=false, snapshotOnly=false;
     wstring summary;
     size_t scanned=0;
     unsigned skipped=0;
@@ -219,7 +221,7 @@ struct PlaceItem {
 };
 
 constexpr UINT NetworkReady=WM_APP+30, PinsReady=WM_APP+31;
-constexpr UINT ViewChanged=WM_APP+32;
+constexpr UINT ViewChanged=WM_APP+32, FileActionDone=WM_APP+33;
 constexpr UINT SettingsChanged=WM_APP+26, TagRenamed=WM_APP+28, TagsReviewed=WM_APP+29;
 void notifySettings(HWND source);
 constexpr UINT DriveReady = WM_APP + 6;
@@ -286,7 +288,8 @@ struct PreviewData {
     vector<DWORD> pixels;
     int width = 0, height = 0;
     unsigned page=0,pages=0;
-    bool media=false;
+    int sourceWidth=0,sourceHeight=0;
+    bool media=false,textFile=false;
 };
 struct PreviewQueue;
 struct Playback;
@@ -372,6 +375,7 @@ struct Result {
     Bytes id=0;
     wstring message() const { return tr(state)+detail; }
 };
+bool shareBusy(const Path& path);
 struct Transfer {
     std::shared_ptr<void> reservation;
     std::mutex lock;
@@ -383,7 +387,10 @@ struct Transfer {
     wstring currentFile;
     void showFile(LPCWSTR path);
     std::atomic_bool paused=false,cancelled=false;
-    std::atomic<Bytes> bytes=0,total=0;
+    std::atomic<Bytes> bytes=0,total=0,limit=0;
+    Bytes lastLimit=0,remainder=0;
+    ULONGLONG deadline=0;
+    bool progress(Bytes value);
     std::atomic_uint work=0,completedWork=0;
     bool proceed() {
         paused.wait(true);
@@ -398,6 +405,7 @@ bool browsableArchive(const Path& path);
 Result extractArchive(const Job& job,Transfer& transfer);
 
 bool validName(const wstring& name);
+DWORD createSymbolicLink(const Path& link,const Path& source,DWORD options);
 bool applyNames(HWND parent, Changes& changes, bool reverse);
 wstring prompt(HWND parent, LPCWSTR caption, const wstring& initial);
 
@@ -531,6 +539,10 @@ struct Window {
     unsigned nextJob=0;
     void paste(const Path& destination,bool link);
     void virtualPaste(const Path& destination);
+    void pasteContent(const Path& destination);
+    void exportRows(bool selected);
+    void fileTimes();
+    void createLink(Command type);
     void sidebarMenu(const Path& path,POINT screen,bool extended);
     std::map<Path,FolderView,PathOrder> views;
     std::array<CommandOption,defaultCommands.size()> commands=defaultCommands;
@@ -555,6 +567,18 @@ struct Window {
     void fileHashes(vector<Path> paths);
     void multiProperties(const vector<Path>& paths);
     vector<Workspace> spaces;
+    using Presets=std::map<wstring,vector<wstring>>;
+    Presets renameRules,compareRules;
+    void preset(HWND dialog,int action,bool rename);
+    bool quickCompare=false;
+    wstring exclusions;
+    void compareOptions();
+    wstring startSpace;
+    Path newTabPath;
+    bool paired=false;
+    Path pairRoot[2], following[2];
+    void followPane();
+    void swapPanes();
     vector<std::pair<wstring,Tab>> searches;
     vector<Hit> hits;
     std::shared_ptr<PreviewQueue> previews;
@@ -570,7 +594,10 @@ struct Window {
     std::deque<Job> jobs;
     std::shared_ptr<Transfer> transfer;
     ULONGLONG sampleTime=0;
-    Bytes sampledBytes=0,rate=0;
+    Bytes sampledBytes=0,rate=0,transferLimit=0;
+    std::array<Bytes,48> speeds{};
+    bool notifyTransfers=false,queueErrors=false;
+    void transferNotice(bool show);
     bool revealTransfer=false;
     vector<Result> history;
     inline static std::deque<FileEdit> undo, redo;
@@ -684,6 +711,8 @@ struct Window {
     void updateCutClipboard();
     void resetIcons();
     void invalidateIcons(const ChangedPaths* paths=nullptr);
+    void invalidateTiles(const ChangedPaths& paths);
+    void invalidateProperties(const ChangedPaths& paths);
     wstring typeName(const Path& path,DWORD attributes);
     void applyIcons();
     int rowImage(const Path& path,DWORD attributes);
@@ -726,10 +755,22 @@ struct Window {
     void toggleDual();
     void schedulePreview();
     void showPreview();
+    int quarterTurns=0;
+    double imageScale=0,fitScale=1;
+    POINT pan{};
+    bool highResolution=false;
+    bool wrapText=false,numberLines=false;
+    UINT codePage=0;
+    wstring previewFind;
+    vector<int> lineStarts;
+    void previewAction(Command action,int index=0);
+    void updatePreviewText();
+    void zoomPreview(double factor,POINT cursor);
+    void setupTextView();
     void drop(HDROP files);
     void registerDrops();
     void dragSelection(int side);
-    void showTool(Tool next);
+    void showTool(Tool next,Path left={},Path right={});
     void beginReport(Path root, Path right={});
     void displayRows();
     void updateSpace();

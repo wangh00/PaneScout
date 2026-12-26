@@ -37,14 +37,16 @@ struct FastSearch : std::enable_shared_from_this<FastSearch> {
     void run(bool rebuild);
 };
 
+#pragma pack(push,4)
 struct IndexedName {
     Bytes size;
     FILETIME modified;
     DWORD attributes;
     uint32_t mask;
     uint32_t offset;
-    uint32_t length;
 };
+#pragma pack(pop)
+static_assert(sizeof(IndexedName)==28);
 
 struct FolderIndex {
     Path path;
@@ -56,7 +58,8 @@ struct FolderIndex {
     size_t pathKey = std::hash<wstring>{}(lower(path.wstring()));
 
     std::wstring_view name(const IndexedName& item) const {
-        return {names.data()+item.offset,item.length};
+        const auto end=&item==&items.back()?names.size():size_t((&item+1)->offset);
+        return {names.data()+item.offset,end-item.offset};
     }
     void add(std::wstring_view name, DWORD attributes, Bytes size, FILETIME modified);
 };
@@ -83,6 +86,13 @@ struct IndexMatches {
     Batch page(const SearchRequest& request,const std::atomic_bool& stopping) const;
 };
 
+struct NarrowSearch {
+    wstring text;
+    unsigned hidden{};
+    vector<IndexMatches::Group> groups;
+    vector<uint32_t> positions;
+};
+
 using Pulse = std::function<bool(size_t)>;
 bool enumerateMft(HANDLE volume, Catalog& index, const Path& excluded, const Pulse& pulse);
 bool beginJournal(HANDLE volume,Catalog& index,LONGLONG* first=nullptr);
@@ -90,4 +100,4 @@ using JournalVisitor=std::function<void(Bytes,Bytes,LONGLONG,DWORD,DWORD)>;
 bool readJournal(HANDLE volume,Catalog& index,const JournalVisitor& visit,const Pulse& pulse);
 bool journalChanges(HANDLE volume, Catalog& index, std::unordered_set<Bytes>& modified, const Pulse& pulse);
 Batch findNames(const vector<Catalog>& indexes,const SearchRequest& request,const std::atomic_bool& stopping,
-                const FastSearch::Client* initial=nullptr);
+                const FastSearch::Client* initial=nullptr,NarrowSearch* previous=nullptr);

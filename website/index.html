@@ -4,9 +4,9 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title data-en="Wclar — A lightweight dual-pane file manager for Windows">Wclar — 轻量双栏 Windows 文件管理器</title>
-  <meta name="description" content="Wclar 是单文件便携的 Windows 双栏文件管理器。搜索文件正文，保存搜索，对比并单向同步本地和远程目录。Wclar is a portable dual-pane Windows file manager. Search text files, compare folders and sync over FTP, FTPS, SFTP, WebDAV or S3.">
+  <meta name="description" content="Wclar 是单文件便携的 Windows 双栏文件管理器，支持拼音搜索、文本对比、目录同步和 NAS 文件传输。Wclar is a portable dual-pane Windows file manager. Compare text files, sync folders and transfer files over SMB, FTP, FTPS, SFTP, WebDAV or S3.">
   <link rel="icon" href="Wclar.ico">
-  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="style.css?{{version}}">
   <script src="site.js?{{version}}" defer></script>
 </head>
 <body>
@@ -47,7 +47,7 @@
     <section class="hero">
       <div class="intro">
         <h1>Wclar</h1>
-        <p data-en="A dual-pane Windows file manager for local and remote files.">在 Windows 双栏中管理本地和远程文件</p>
+        <p data-en="Compare files and sync folders across your PC and NAS.">在 Windows 双栏中对比文件，同步电脑和 NAS 上的目录</p>
         <div class="actions">
           <a class="pill primary" href="{{asset_url}}"><svg><use href="#windows"/></svg><span data-en="Download for Windows">下载 Windows 版</span></a>
           <a class="pill glass" href="https://github.com/wangh00/Wclar"><svg><use href="#github"/></svg>GitHub<svg class="arrow"><use href="#external"/></svg></a>
@@ -70,6 +70,7 @@
         </button>
         <div class="tabs glass" role="group" aria-label="界面预览" data-label="Screenshots">
           <button data-shot="dual-pane" aria-pressed="true"><svg><use href="#panes"/></svg><span data-en="Dual pane">双栏浏览</span></button>
+          <button data-shot="text-diff" aria-pressed="false"><svg><use href="#panes"/></svg><span data-en="Text diff">文本对比</span></button>
           <button data-shot="tags" aria-pressed="false"><svg><use href="#tag"/></svg><span data-en="Color tags">颜色标签</span></button>
           <button data-shot="search" aria-pressed="false"><svg><use href="#find"/></svg><span data-en="Search">极速搜索</span></button>
           <button data-shot="space" aria-pressed="false"><svg><use href="#space"/></svg><span data-en="Disk usage">空间分析</span></button>
@@ -77,11 +78,12 @@
           <button data-shot="home" aria-pressed="false"><svg><use href="#computer"/></svg><span data-en="Single pane">单栏浏览</span></button>
         </div>
         <div class="descriptions" aria-live="polite">
-          <p data-en="The underline marks the active pane. Check the direction on the copy button, then click it or press Ctrl+Shift+C.">地址栏下方的蓝线标记当前操作栏。确认按钮上的复制方向，点击按钮或按 Ctrl+Shift+C 即可复制到另一栏。</p>
+          <p data-en="Link the panes to open matching subfolders together. Check the direction on the copy button or press Ctrl+Shift+C to copy to the other side.">开启双栏联动导航，左右两侧就能一起进入同名子目录。确认复制方向后，点击按钮或按 Ctrl+Shift+C 复制到另一栏。</p>
+          <p hidden data-en="Select two plain text files and choose Text comparison in the sidebar. Use Changes only to focus on the lines that were added, removed or edited.">选中两个纯文本文件，点击侧栏「文本对比」。勾选「只看差异」，就能集中查看新增、删除和修改的行。</p>
           <p hidden data-en="Tags line up at the right edge of the Name column. Click a color in the sidebar to see matching items across folders.">颜色标签并排显示在「名称」列最右侧。点击侧栏颜色，集中查看不同目录里标有该颜色的文件和文件夹。</p>
           <p hidden data-en="Press Ctrl+K and type ext:pdf tag:blue to find PDFs with a blue tag. Group by Location to see which folders they came from.">按 Ctrl+K，输入 ext:pdf tag:blue 找到带蓝色标签的 PDF。按「所在目录」分组，就能看出它们分别存在哪些文件夹里。</p>
           <p hidden data-en="See the largest files by type. Two windows analyzing the same folder share one scan.">按类型找出最占空间的文件。两个窗口同时分析同一目录，只需扫描一次。</p>
-          <p hidden data-en="Press Space to view images and text, flip through PDFs or play supported audio and video.">按空格预览图片和文本、翻阅 PDF，或播放系统支持的音视频。</p>
+          <p hidden data-en="Press Space to preview a file. Rotate an image, switch to actual size, find text or change the encoding.">按空格预览文件。图片可以旋转或按原始尺寸查看，文本可以查找关键词、自动换行或切换编码。</p>
           <p hidden data-en="Click Quick access to customize the sidebar, or drag a folder onto the heading to pin it.">点击「快速访问」自定义侧栏，也可以把文件夹拖到标题上直接固定。</p>
         </div>
       </div>
@@ -90,7 +92,7 @@
       <div>
         <h2 data-en="Your PC on the left. Your server on the right.">左边是电脑，右边是服务器</h2>
         <p data-en="Open Tools → Remote connections and choose FTP, FTPS, SFTP over SSH, WebDAV or S3. Drag a folder across to upload or download it.">打开「工具 → 远程连接」，选择 FTP、FTPS、SFTP（SSH）、WebDAV 或 S3。把文件夹拖到另一栏，即可上传或下载。</p>
-        <p data-en="Updating a backup? Choose Compare folders → Sync. Pick a direction and add just the missing files, or replace files that differ. Files unique to the destination stay there.">更新备份时，点击「目录对比 → 同步」。选好方向后，可以只补缺失项，也可以覆盖内容不同的文件。只在目标端存在的文件会保留。</p>
+        <p data-en="In Compare folders, check size and modification time or compare contents byte by byte. Save exclusions for next time. Choose Sync to copy missing or changed files in one direction. Files unique to the destination stay there.">「目录对比」可以快速核对大小和修改时间，也可以逐字节比较内容。保存好排除规则，下次就能复用。点击「同步」可单向补齐缺失项或覆盖不同文件，目标端独有的文件会保留。</p>
       </div>
       <div>
         <img lang="zh-CN" src="remote-zh.png" width="567" height="557" loading="lazy" alt="Wclar 添加远程连接窗口，已选择 SFTP（SSH）并填写工作室 NAS 的示例地址">
@@ -100,8 +102,8 @@
     <section class="demo content">
       <div>
         <h2 data-en="Narrow your search.">只记得文件的一点线索？</h2>
-        <p data-en="Try these four sample files. Combine an extension with a color tag, or find files in Studio that changed today.">试试搜索这四个示例文件。可以把扩展名和颜色标签组合起来，也可以只找 Studio 目录里今天修改的文件。</p>
-        <div class="examples"><button data-en="plan">合同</button><button>ext:pdf tag:blue</button><button>path:Studio dm:today</button><button data-en="plan !draft">xmht</button></div>
+        <p data-en="Try plan ext:pdf to find the launch plan. You can also combine tags, folders and dates. Wclar supports full pinyin and initials for Chinese filenames.">输入 xiangmu 或 xm 都能找到「项目」。再加上 ext:pdf，就只剩下项目合同的 PDF 版。</p>
+        <div class="examples"><button data-en="plan ext:pdf">xiangmu ext:pdf</button><button>ext:pdf tag:blue</button><button>path:Studio dm:today</button><button data-en="plan !draft">xmht</button></div>
       </div>
       <div class="sample">
         <label><svg><use href="#find"/></svg><input type="search" maxlength="100" autocomplete="off" aria-label="搜索示例文件" data-label="Search sample files" placeholder="搜索示例文件"></label>
@@ -129,6 +131,7 @@
         <details>
           <summary data-en="Which connection should I use for my NAS?">连接局域网里的 NAS，该选哪个协议？</summary>
           <p data-en="If Windows already opens the share, enter a path such as \\nas\photos in the address bar or open the mapped drive. For file transfers over SSH, enable SFTP on the NAS and enter its address in Remote connections, for example sftp://nas.local:22/.">如果 Windows 已能访问共享文件夹，在地址栏输入 \\nas\photos 这样的 SMB 路径，或打开已映射的网络驱动器。要通过 SSH 传文件，请先在 NAS 上启用 SFTP，然后在「远程连接」中选择 SFTP，填写类似 sftp://nas.local:22/ 的地址。</p>
+          <p data-en="If the SMB connection drops, Wclar can show a read-only copy of a recent folder listing. Reconnect to open or edit the files.">SMB 连接中断时，Wclar 可显示最近浏览过的目录清单。清单只供查看，重新连接后才能打开或修改文件。</p>
           <p data-en="Windows Credential Manager stores your saved connections. Removing a connection leaves the server files intact. Deleting a remote file bypasses the Recycle Bin.">连接资料保存在 Windows 凭据管理器中。移除连接会保留服务器文件。直接删除远程文件则不经过回收站。</p>
         </details>
         <details>
@@ -198,7 +201,7 @@
         </details>
         <details>
           <summary data-en="How do I control a file transfer?">复制到一半，能暂停或取消吗？</summary>
-          <p data-en="Open Tasks to pause, resume or cancel a copy or move. When copying large regular files to a destination without name conflicts, Wclar shows speed and estimated time left. To retry a single failed item, select it, check the destination and choose Retry selected.">在「任务」面板中可以暂停、继续或取消复制和移动。复制普通大文件且目标没有同名文件时，面板会显示传输速度和预计剩余时间。遇到传输失败，选中失败记录、核对目标，点击「重试所选」即可单独重试。</p>
+          <p data-en="Open Tasks to pause, resume or cancel a copy or move. Choose … to limit transfer speed or turn on completion notifications. When copying large regular files to a destination without name conflicts, Wclar shows speed and estimated time left. To retry a single failed item, select it, check the destination and choose Retry selected.">在「任务」面板中可以暂停、继续或取消复制和移动。点击「…」可设置传输限速和任务完成通知。复制普通大文件且目标没有同名文件时，面板会显示传输速度和预计剩余时间。遇到传输失败，选中失败记录、核对目标，点击「重试所选」即可单独重试。</p>
         </details>
         <details>
           <summary data-en="What can I undo?">哪些操作可以撤销？</summary>

@@ -443,7 +443,7 @@ struct SidebarRows {
     explicit SidebarRows(const Window& w) {
         header=-int(w.pins.size())-1;
         tools=2+(w.tagsExpanded?allTags+1:0);
-        spaces=tools+4;
+        spaces=tools+5;
         settings=spaces+int(w.spaces.size())+1;
     }
 };
@@ -576,9 +576,10 @@ bool Window::navigationKey(UINT key,bool shift) {
         if (sideCursor<0) command(Place,int(places.size())+pin);
         if (sideCursor>=2 && sideCursor<rows.tools) command(ShowTag,sideCursor-2);
         if (sideCursor==rows.tools) showTool(Tool::Compare);
-        if (sideCursor==rows.tools+1) showTool(Tool::Space);
-        if (sideCursor==rows.tools+2) command(RecyclePage);
-        if (sideCursor==rows.tools+3) command(RemoteConnections);
+        if (sideCursor==rows.tools+1) showTool(Tool::TextDiff);
+        if (sideCursor==rows.tools+2) showTool(Tool::Space);
+        if (sideCursor==rows.tools+3) command(RecyclePage);
+        if (sideCursor==rows.tools+4) command(RemoteConnections);
         if (sideCursor>=rows.spaces) {
             const int index=sideCursor-rows.spaces;
             command(index==int(spaces.size())?SaveSpace:LoadSpace,index);
@@ -647,7 +648,7 @@ void Window::drawSidebar(HDC dc) {
     const int foldTop=computer+(foldIndex+2)*step;
     const int tagsTop=computer+(1+count)*step+gap+height-hiddenHeight;
     const int tools=tagsTop+(tagsExpanded?(allTags+1)*step:0)+gap+height;
-    const int workspaces=tools+4*step+gap+height;
+    const int workspaces=tools+5*step+gap+height;
     maxScroll=std::max(0,workspaces+(1+int(spaces.size()))*step+gap-int(view.bottom));
     const SidebarRows rows(*this);
     int focusTop=computer+(treeCursor+1)*step;
@@ -679,9 +680,10 @@ void Window::drawSidebar(HDC dc) {
     if (tool==Tool::Computer) selected=computer;
     if (tool==Tool::Tags && tagsExpanded) selected=tagsTop+tagFilter*step;
     if (tool==Tool::Compare) selected=tools;
-    if (tool==Tool::Space) selected=tools+step;
-    if (tool==Tool::Shell && shellPage==RecyclePage && archivePath.empty()) selected=tools+2*step;
-    if (tool==Tool::Browse && isRemote(tab().path)) selected=tools+3*step;
+    if (tool==Tool::TextDiff) selected=tools+step;
+    if (tool==Tool::Space) selected=tools+2*step;
+    if (tool==Tool::Shell && shellPage==RecyclePage && archivePath.empty()) selected=tools+3*step;
+    if (tool==Tool::Browse && isRemote(tab().path)) selected=tools+4*step;
     if (tool==Tool::Browse) {
         const auto current=[&](const Path& path) {return !_wcsicmp(path.c_str(),tab().path.c_str());};
         for (int i=0;i<int(pins.size()) && selected<0;++i)
@@ -785,9 +787,10 @@ void Window::drawSidebar(HDC dc) {
     }
     group(tools,tr(Text::Tools));
     row(tools,ShowTool,int(Tool::Compare),L"\uE8AB",tr(Text::Compare),gap);
-    row(tools+step,ShowTool,int(Tool::Space),L"\uEB05",tr(Text::Space),gap);
-    row(tools+2*step,RecyclePage,0,L"\uE74D",tr(Text::Bin),gap);
-    row(tools+3*step,RemoteConnections,0,L"\uE968",tr(Text::RemoteConnections),gap);
+    row(tools+step,ShowTool,int(Tool::TextDiff),L"\uE8A5",tr(Text::TextDiff),gap);
+    row(tools+2*step,ShowTool,int(Tool::Space),L"\uEB05",tr(Text::Space),gap);
+    row(tools+3*step,RecyclePage,0,L"\uE74D",tr(Text::Bin),gap);
+    row(tools+4*step,RemoteConnections,0,L"\uE968",tr(Text::RemoteConnections),gap);
     group(workspaces,tr(Text::Workspaces));
     for (int i=0;i<int(spaces.size());++i)
         row(workspaces+step*i,LoadSpace,i,L"\uE8B7",spaces[i].name,gap);

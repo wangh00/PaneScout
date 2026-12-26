@@ -269,10 +269,21 @@ LRESULT CALLBACK windowProcedure(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
 }
 
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
-    OleInitialize(nullptr);
     int argc;
     const auto args=CommandLineToArgvW(GetCommandLineW(),&argc);
     const wstring arg=argc>1?args[1]:L"";
+    if (arg==L"--create-symlink") {
+        if (argc!=4) {
+            LocalFree(args);
+            return ERROR_INVALID_PARAMETER;
+        }
+        const Path link=args[2],source=args[3];
+        LocalFree(args);
+        if (!link.is_absolute() || !source.is_absolute() || !validName(link.filename().native()))
+            return ERROR_INVALID_NAME;
+        return int(createSymbolicLink(link,source,0));
+    }
+    OleInitialize(nullptr);
     if (argc==4 && arg==L"--shell-menu") {
         const auto mapping=reinterpret_cast<HANDLE>(_wcstoui64(args[2],nullptr,10));
         const auto length=_wcstoui64(args[3],nullptr,10);

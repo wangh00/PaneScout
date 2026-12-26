@@ -1,4 +1,5 @@
 #include "index.h"
+#include "ids.h"
 #include <regex>
 #include <chrono>
 #include <cmath>
@@ -8,21 +9,47 @@ namespace {
 struct Characters {
     wchar_t folded[65536];
     char initials[65536]{};
+    const char* syllables[65536]{};
+    BYTE alternate[65536]{};
+    struct Reading { wchar_t ch; const char* text; };
+    static constexpr Reading readings[]{
+        {0,nullptr},{L'辟',"bi"},{L'泊',"bo"},{L'长',"chang"},{L'匙',"chi"},{L'脯',"fu"},
+        {L'蛤',"ge"},{L'槛',"jian"},{L'咯',"ka"},{L'咳',"ke"},{L'埔',"pu"},{L'茄',"qie"},
+        {L'伺',"si"},{L'厦',"xia"},{L'畜',"xu"},{L'吁',"yu"},{L'曾',"zeng"},{L'轧',"zha"},
+        {L'長',"chang"},{L'檻',"jian"},{L'廈',"xia"},{L'軋',"zha"},{L'重',"chong"},
+        {L'行',"hang"},{L'乐',"yue"},{L'樂',"yue"}
+    };
 
     Characters() {
         for (unsigned i=0; i<65536; ++i) folded[i]=wchar_t(i);
         CharLowerBuffW(folded,65536);
-        constexpr int boundaries[]{1601,1637,1833,2078,2274,2302,2433,2594,2787,3106,3212,3472,
-                                   3635,3722,3730,3858,4027,4086,4390,4558,4684,4925,5249,5601};
-        constexpr char letters[]="abcdefghjklmnopqrstwxyz";
-        for (int area=16;area<=55;++area) {
-            for (int pos=1;pos<=94;++pos) {
-                const char gb[]{char(160+area),char(160+pos)};
-                wchar_t ch;
-                if (!MultiByteToWideChar(936,MB_ERR_INVALID_CHARS,gb,2,&ch,1)) continue;
-                const auto group=std::upper_bound(std::begin(boundaries),std::end(boundaries),area*100+pos);
-                initials[ch]=letters[group-boundaries-1];
+        // Unicode 17 Unihan kMandarin, U+3400..9FFF. Low bytes, high bits, then 7-byte syllables.
+        const auto resource=FindResourceW(nullptr,MAKEINTRESOURCEW(ID_MANDARIN),RT_RCDATA);
+        const auto codes=static_cast<const BYTE*>(LockResource(LoadResource(nullptr,resource)));
+        constexpr unsigned count=0xa000-0x3400;
+        const auto words=reinterpret_cast<const char*>(codes+count+count/8);
+        for (unsigned i=0;i<count;++i) {
+            const auto id=codes[i]+256*((codes[count+i/8]>>(i%8))&1);
+            if (!id) continue;
+            syllables[i+0x3400]=words+7*id;
+            initials[i+0x3400]=words[7*id];
+        }
+        for (BYTE id=1;id<std::size(readings);++id) alternate[readings[id].ch]=id;
+    }
+
+    bool initial(wchar_t ch,wchar_t letter) const {
+        return initials[ch]==letter || (alternate[ch] && *readings[alternate[ch]].text==letter);
+    }
+
+    template<class Append>
+    void spell(std::wstring_view name,bool other,Append append) const {
+        for (const auto ch:name) {
+            const auto syllable=other && alternate[ch]?readings[alternate[ch]].text:syllables[ch];
+            if (!syllable) {
+                append(folded[ch]);
+                continue;
             }
+            for (auto p=syllable;*p;++p) append(*p);
         }
     }
 };
@@ -32,17 +59,37 @@ const Characters& characters() {
     return table;
 }
 
-// 相邻字符先映射到首字母，掩码只排除不可能命中的名称，最终仍按原文检查。
-uint32_t signature(std::wstring_view name) {
+uint32_t signature(std::wstring_view name,bool indexed=false) {
     const auto& table=characters();
     uint32_t mask=0,previous=0;
-    for (const auto ch:name) {
-        const uint32_t current=table.initials[ch] ? table.initials[ch] : table.folded[ch];
-        if (previous) {
-            const auto pair=(previous<<16)|current;
-            mask|=1u<<((pair*2654435761u)>>27);
-        }
+    const auto addPair=[&](uint32_t first,uint32_t second) {
+        mask|=1u<<((((first<<16)|second)*2654435761u)>>27);
+    };
+    const auto append=[&](uint32_t current) {
+        if (previous) addPair(previous,current);
         previous=current;
+    };
+    bool chinese=false;
+    for (const auto ch:name) {
+        chinese|=table.initials[ch]!=0;
+        append(table.initials[ch]?table.initials[ch]:table.folded[ch]);
+    }
+    if (!indexed || !chinese) return mask;
+    previous=0;
+    table.spell(name,false,append);
+    if (std::ranges::any_of(name,[&](wchar_t ch){return table.alternate[ch];})) {
+        previous=0;
+        table.spell(name,true,append);
+        uint32_t last=0,other=0;
+        for (const auto ch:name) {
+            const auto current=table.initials[ch]?table.initials[ch]:table.folded[ch];
+            const auto alternate=table.alternate[ch]?*table.readings[table.alternate[ch]].text:0;
+            if (other) addPair(other,current);
+            if (last && alternate) addPair(last,alternate);
+            if (other && alternate) addPair(other,alternate);
+            last=current;
+            other=alternate;
+        }
     }
     return mask;
 }
@@ -265,19 +312,30 @@ struct Expression {
             const bool lastInitial=term.initials && lastLetter>=L'a' && lastLetter<=L'z';
             for (size_t end=word.size();end<=name.size();++end) {
                 const auto last=name[end-1];
-                if (table.folded[last]!=lastLetter && !(lastInitial && table.initials[last]==lastLetter)) continue;
+                if (table.folded[last]!=lastLetter && !(lastInitial && table.initial(last,lastLetter))) continue;
                 const size_t i=end-word.size();
                 const auto ch=name[i];
-                if (table.folded[ch]!=firstLetter && !(firstInitial && table.initials[ch]==firstLetter)) continue;
+                if (table.folded[ch]!=firstLetter && !(firstInitial && table.initial(ch,firstLetter))) continue;
                 size_t j=1;
                 for (;j+1<word.size();++j) {
                     const auto next=name[i+j];
-                    if (table.folded[next]!=word[j] && !(term.initials && table.initials[next]==word[j])) break;
+                    if (table.folded[next]!=word[j] && !(term.initials && table.initial(next,word[j]))) break;
                 }
                 if (j+1>=word.size()) {
                     found=true;
                     break;
                 }
+            }
+            if (!found && term.initials && std::ranges::any_of(name,[&](wchar_t c){return table.syllables[c]!=nullptr;})) {
+                thread_local wstring spelling;
+                const auto matchesSpelling=[&](bool other) {
+                    spelling.clear();
+                    table.spell(name,other,[&](wchar_t ch){spelling+=ch;});
+                    return spelling.find(word)!=wstring::npos;
+                };
+                found=matchesSpelling(false);
+                if (!found && std::ranges::any_of(name,[&](wchar_t ch){return table.alternate[ch];}))
+                    found=matchesSpelling(true);
             }
             if (found==term.exclude) return false;
         }
@@ -289,7 +347,7 @@ struct Expression {
 }
 
 void FolderIndex::add(std::wstring_view name,DWORD attributes,Bytes size,FILETIME modified) {
-    items.push_back({size,modified,attributes,signature(name),uint32_t(names.size()),uint32_t(name.size())});
+    items.push_back({size,modified,attributes,signature(name,true),uint32_t(names.size())});
     nameMask|=items.back().mask;
     names.insert(names.end(),name.begin(),name.end());
 }
@@ -346,7 +404,7 @@ Batch IndexMatches::page(const SearchRequest& request,const std::atomic_bool& st
 }
 
 Batch findNames(const vector<Catalog>& indexes,const SearchRequest& request,const std::atomic_bool& stopping,
-                const FastSearch::Client* initial) {
+                const FastSearch::Client* initial,NarrowSearch* previous) {
     request.scan->matches.reset();
     Batch result;
     result.finished=true;
@@ -373,10 +431,22 @@ Batch findNames(const vector<Catalog>& indexes,const SearchRequest& request,cons
         const auto limit=request.scan->resultLimit+request.scan->lookahead;
         const auto& criteria=request.scan->criteria;
         const bool filtered=!criteria.filters.empty() || !criteria.filter.empty();
+        const bool simple=previous && request.text.size()>=2 && query.terms.size()==1 &&
+            !query.terms.front().exclude && query.terms.front().word==lower(request.text);
+        const bool narrow=simple && !previous->text.empty() && request.hidden==previous->hidden &&
+            request.text.starts_with(previous->text);
+        NarrowSearch found;
+        size_t group=0;
         Entry candidate;
         for (const auto& index:indexes) {
             if (!query.drive.empty() && lower(index.root.root_name().wstring())!=query.drive) continue;
             for (const auto& folder:index.folders) {
+                size_t startAt=0,count=folder.items.size();
+                if (narrow) {
+                    if (group==previous->groups.size() || previous->groups[group].folder!=&folder) continue;
+                    startAt=group?previous->groups[group-1].end:0;
+                    count=previous->groups[group++].end-startAt;
+                }
                 if ((folder.nameMask&mask)!=mask || (folder.hidden&excluded)) continue;
                 if (!query.parentText.empty() && !StrStrIW(folder.path.c_str(),query.parentText.c_str())) continue;
                 const auto& tagged=request.scan->tagged;
@@ -385,24 +455,31 @@ Batch findNames(const vector<Catalog>& indexes,const SearchRequest& request,cons
                 std::shared_ptr<const Path> parent;
                 uint32_t* bits=nullptr;
                 constexpr size_t chunk=1024;
-                for (size_t start=0;start<folder.items.size();start+=chunk) {
+                for (size_t start=0;start<count;start+=chunk) {
                     if (stopping || request.scan->stopSearch) return {};
-                    const auto end=folder.items.data()+std::min(start+chunk,folder.items.size());
+                    const auto end=folder.items.data()+std::min(start+chunk,count);
                     auto next=folder.items.data()+start;
                     while (next!=end) {
-                        if ((next->mask&mask)!=mask) {
+                        if (!narrow && (next->mask&mask)!=mask) {
                             ++next;
                             while (end-next>=4 && (next[0].mask&mask)!=mask && (next[1].mask&mask)!=mask &&
                                    (next[2].mask&mask)!=mask && (next[3].mask&mask)!=mask) next+=4;
                             while (next!=end && (next->mask&mask)!=mask) ++next;
                         }
                         if (next==end) break;
-                        const auto& item=*next++;
+                        const auto& item=narrow?folder.items[previous->positions[startAt+(next-folder.items.data())]]:*next;
+                        ++next;
+                        if (narrow && (item.mask&mask)!=mask) continue;
                         if (visibilityOf(item.attributes)&excluded) continue;
                         const bool directory=(item.attributes&FILE_ATTRIBUTE_DIRECTORY)!=0;
                         if ((query.files && directory) || (query.folders && !directory)) continue;
                         const auto name=folder.name(item);
                         if (!query.matches(name,table)) continue;
+                        if (simple && found.positions.size()<=65536) {
+                            if (found.groups.empty() || found.groups.back().folder!=&folder) found.groups.push_back({&folder});
+                            found.positions.push_back(uint32_t(&item-folder.items.data()));
+                            found.groups.back().end=found.positions.size();
+                        }
                         if (query.colors) {
                             const auto color=colors->second.find(lower(wstring(name)));
                             if (color==colors->second.end() || (color->second&query.colors)!=query.colors) continue;
@@ -470,6 +547,11 @@ Batch findNames(const vector<Catalog>& indexes,const SearchRequest& request,cons
             }
         }
         if (!page.finish()) return {};
+        if (simple && found.positions.size()<=65536) {
+            found.text=request.text;
+            found.hidden=request.hidden;
+            *previous=std::move(found);
+        }
         if (result.limited && !materialize) request.scan->matches=std::make_shared<IndexMatches>(std::move(matches));
     } catch (const std::regex_error&) {
         result.items.clear();

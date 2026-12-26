@@ -1,19 +1,23 @@
 #include "glass.h"
+#include "ids.h"
 #include "menu.h"
 #include "filesystem/watch.h"
 #include "filesystem/remote.h"
 #include <wrl.h>
+#include <commdlg.h>
 #include <unordered_map>
 
 namespace {
-constexpr Text titles[]{Text::App,Text::Compare,Text::Space,Text::Computer,Text::Tags,Text::Bin};
+constexpr Text titles[]{Text::App,Text::Compare,Text::Space,Text::Computer,Text::Tags,Text::Bin,Text::TextDiff};
 constexpr Text differences[]{Text::Equal,Text::LeftOnly,Text::RightOnly,Text::ContentDiff,Text::TypeDiff,Text::Unreadable};
 constexpr Text columns[][4]{
     {},
     {Text::RelativePath,Text::Comparison,Text::LeftSize,Text::RightSize},
     {Text::Name,Text::SpaceMeasured,Text::SpaceShare,Text::SpaceChart},
     {},
-    {Text::Name,Text::Type,Text::Size,Text::ParentFolder}
+    {Text::Name,Text::Type,Text::Size,Text::ParentFolder},
+    {},
+    {Text::LineNums,Text::DiffLeft,Text::LineNums,Text::DiffRight}
 };
 
 }
@@ -68,6 +72,10 @@ void Window::hint(Command action) {
     case More: tip=tr(Text::More); break;
     case NewMenu: tip=tr(Text::New); break;
     case Preview: tip=tr(Text::Preview); break;
+    case OriginalImage: tip=tr(Text::OriginalSize); break;
+    case RotateImage: tip=tr(Text::TurnImage); break;
+    case TextOptions: tip=tr(Text::PreviewMenu); break;
+    case CompareOptions: tip=tr(Text::CompareTitle); break;
     case Dual: tip=tr(Text::Split); break;
     case Tasks: tip=tr(Text::FileTasks); break;
     case QueueMenu: tip=tr(Text::QueueMenu); break;
@@ -79,18 +87,34 @@ void Window::hint(Command action) {
     }
 }
 
-void Window::showTool(Tool next) {
+void Window::showTool(Tool next,Path left,Path right) {
+    if (tool==next && !left.empty()) return beginReport(left,right);
     if (tool==next) return;
     networkRequest.reset();
-    Path right;
-    if (next==Tool::Compare) {
+    if (next==Tool::Compare && left.empty()) {
         right=dual?panes[1].current().path:chooseFolder(hwnd,tr(Text::RightPrompt));
         if (right.empty()) return;
         if (isRemote(panes[0].current().path) && isRemote(right)) return showError(hwnd,tr(Text::RemoteLocal));
+        quickCompare=false;
+        exclusions.clear();
+    }
+    if (next==Tool::TextDiff && tool==Tool::Browse && left.empty() && right.empty()) {
+        for (int i=0;i<=int(dual);++i) {
+            auto& p=panes[i];
+            if (isRemote(p.current().path) || ListView_GetSelectedCount(p.list)>2) continue;
+            const auto files=p.selected(true);
+            if (files.size()==2 && i==active) {
+                left=files[0];
+                right=files[1];
+                break;
+            }
+            if (files.size()==1) (i?right:left)=files.front();
+        }
     }
     if (next==Tool::Space && isRemote(tab().path)) return showError(hwnd,tr(Text::RemoteUnsupported));
     if (tool==Tool::Shell) closeShell();
     if (tool==Tool::Browse) {
+        paired=false;
         for (int i=0;i<=int(dual);++i) {
             panes[i].remember();
             panes[i].stop();
@@ -138,7 +162,7 @@ void Window::showTool(Tool next) {
         return;
     }
     const auto& root=tool==Tool::Compare?panes[0].current().path:tab().path;
-    beginReport(root,right);
+    beginReport(left.empty() && tool!=Tool::TextDiff?root:left,right);
     layout();
     SetFocus(results);
 }
@@ -194,6 +218,14 @@ void Window::beginReport(Path root,Path right) {
     report->root=std::move(root);
     report->right=std::move(right);
     report->hidden=hidden;
+    if (tool==Tool::TextDiff && (report->root.empty() || report->right.empty())) {
+        InvalidateRect(hwnd,nullptr,FALSE);
+        return;
+    }
+    if (tool==Tool::Compare) {
+        report->quick=quickCompare;
+        report->exclude=exclusions;
+    }
     if (tool==Tool::Tags) {
         for (const auto& [path,records]:tags) {
             const auto mask=tagMask(path);
@@ -210,6 +242,13 @@ void Window::beginReport(Path root,Path right) {
 void Window::displayRows() {
     ListView_SetItemCount(results,0);
     rowIndex.clear();
+    if (tool==Tool::TextDiff && report->text && !report->cancelled && report->issue.empty()) {
+        const auto& diff=*report->text;
+        if (!diff.inserted && !diff.removed && !diff.modified) reportFilter=0;
+        const auto& rows=diff.rows;
+        for (size_t i=0;i<rows.size();++i)
+            if (!reportFilter || rows[i].changed) rowIndex.push_back(i);
+    }
     for (size_t i=0;i<report->rows.size();++i) {
         const auto diff=report->rows[i].difference;
         if (reportFilter==1 && diff==Difference::Equal) continue;
@@ -239,6 +278,7 @@ void Window::layoutTool() {
     }
     reportY=px(tool==Tool::Space?264:198);
     if (tool==Tool::Tags) reportY=px(132);
+    if (tool==Tool::TextDiff) reportY=px(162);
     const int width=content.right-content.left-px(32);
     MoveWindow(results,content.left+px(16),reportY,width,content.bottom-reportY,TRUE);
     const int available=width-px(20);
@@ -246,6 +286,10 @@ void Window::layoutTool() {
     const int last=stats?px(110):std::max(px(132),available*40/100);
     int sizes[]{available-last-px(202),px(98),px(104),last};
     const auto* headers=columns[int(tool)];
+    if (tool==Tool::TextDiff) {
+        sizes[0]=sizes[2]=px(76);
+        sizes[1]=sizes[3]=available/2-px(76);
+    }
     if (tool==Tool::Space) {
         static constexpr Text files[]{Text::Name,Text::Size,Text::Modified,Text::ParentFolder};
         static constexpr Text types[]{Text::Type,Text::SpaceMeasured,Text::SpaceShare,Text::SpaceLargestName};
@@ -309,15 +353,57 @@ void Window::drawTool(HDC dc) {
     const bool colored=tagged && tagFilter!=allTags;
     if (colored) tagDot(dc,left+px(140),px(29),px(18),tagFilter);
     const bool compare=tool==Tool::Compare;
-    const bool compactHeader=compare && width<px(650);
+    const bool compactHeader=(compare || tool==Tool::TextDiff) && width<px(650);
     const int scanWidth=px(compactHeader?40:108);
     const int titleRight=edge-scanWidth-px(compare?110:8);
-    label(dc,{left+px(colored?158:130),0,titleRight,px(58)},tr(tagged?tagNames[tagFilter]:titles[int(tool)]),titleFont,ink);
+    if (compare)
+        button(dc,{left+px(120),px(10),titleRight,px(48)},CompareOptions,active,0,L"\uE713",
+               tr(quickCompare?Text::QuickCompare:Text::DeepCompare));
+    if (!compare) label(dc,{left+px(colored?158:130),0,titleRight,px(58)},tr(tagged?tagNames[tagFilter]:titles[int(tool)]),titleFont,ink);
     if (tool==Tool::Computer) {
         button(dc,{edge-px(108),px(10),edge,px(48)},RefreshDrives,active,0,L"\uE72C",tr(Text::Refresh));
         return drawComputer(dc);
     }
     const auto& job=*report;
+    if (tool==Tool::TextDiff) {
+        const int center=left+width/2;
+        const bool chosen=!job.root.empty() && !job.right.empty();
+        const bool ready=chosen && !scanning && !job.cancelled && job.issue.empty();
+        const bool changed=ready && (job.text->modified || job.text->inserted || job.text->removed);
+        button(dc,{edge-scanWidth,px(10),edge,px(48)},scanning?CancelScan:ScanAgain,active,0,
+               scanning?L"\uE711":L"\uE72C",compactHeader?L"":tr(scanning?Text::Stop:Text::DiffAgain),false,chosen);
+        for (int i=0;i<2;++i) {
+            const auto& path=i?job.right:job.root;
+            const RECT box{i?center+px(5):left,px(62),i?right:center-px(5),px(102)};
+            button(dc,box,i?PickRight:PickRoot,active,0,L"\uE8A5",
+                   path.empty()?tr(i?Text::PickRightFile:Text::PickLeftFile):path.native());
+        }
+        const int controls=right-px(304);
+        if (changed) {
+            button(dc,{controls,px(113),controls+px(112),px(149)},FilterReport,active,!reportFilter,L"",tr(Text::DiffOnly),reportFilter);
+            button(dc,{right-px(186),px(113),right-px(95),px(149)},LocateItem,active,0,L"\uE70E",tr(Text::DiffPrev),false);
+            button(dc,{right-px(93),px(113),right,px(149)},LocateRight,active,0,L"\uE70D",tr(Text::DiffNext),false);
+        }
+        wstring status;
+        if (!chosen) status=tr(Text::DiffHint);
+        if (scanning) status=tr(Text::Reading);
+        if (job.cancelled) status=tr(Text::ScanStopped);
+        if (!scanning && !job.issue.empty()) status=job.issue;
+        if (ready && !changed) status=tr(Text::DiffSame);
+        if (changed) {
+            const auto& diff=*job.text;
+            status=tr(Text::DiffAdded)+wstring(L" ")+to_wstring(diff.inserted)+L"    "+tr(Text::DiffRemoved)+L" "+
+                to_wstring(diff.removed)+L"    "+tr(Text::DiffModified)+L" "+to_wstring(diff.modified);
+        }
+        label(dc,{left,px(112),changed?controls-px(6):right,px(150)},status,captionFont,ink);
+        fill(dc,{content.left,content.bottom,content.right,content.bottom+1},line);
+        if (ready) {
+            const auto counts=tr(Text::LeftPane)+wstring(L"  ")+to_wstring(job.text->lines[0].size())+
+                L"      "+tr(Text::RightPane)+L"  "+to_wstring(job.text->lines[1].size());
+            label(dc,{left,content.bottom,right,content.bottom+px(32)},counts,captionFont,muted);
+        }
+        return;
+    }
     const auto selected=ListView_GetSelectedCount(results);
     const auto scanLabel=tagged?tr(Text::Refresh):tr(Text::Rescan);
     const auto scanTitle=scanning?tr(Text::Stop):scanLabel;
@@ -383,8 +469,99 @@ void Window::drawTool(HDC dc) {
     label(dc,{left,content.bottom,right,content.bottom+px(32)},footer,captionFont,muted);
 }
 
+static INT_PTR CALLBACK textLineProc(HWND dialog,UINT msg,WPARAM w,LPARAM l) {
+    if (msg==WM_INITDIALOG) {
+        const auto& owner=*reinterpret_cast<Window*>(l);
+        const auto& diff=*owner.report->text;
+        const int index=ListView_GetNextItem(owner.results,-1,LVNI_FOCUSED);
+        const auto& row=diff.rows[owner.rowIndex[index]];
+        SetWindowTextW(dialog,tr(Text::TextDiff));
+        SetDlgItemTextW(dialog,IDCANCEL,tr(Text::Close));
+        for (int side=0;side<2;++side) {
+            const auto number=side?row.right:row.left;
+            const auto edit=GetDlgItem(dialog,side?ID_COMPARE_RIGHT:ID_COMPARE_LEFT);
+            const auto label=side?ID_LABEL_RIGHT:ID_LABEL_LEFT;
+            const auto& path=side?owner.report->right:owner.report->root;
+            const auto lineNumber=number<0?L"—":to_wstring(number+1);
+            SetDlgItemTextW(dialog,label,(lineNumber+L"    "+path.filename().native()).c_str());
+            if (number<0) continue;
+            SendMessageW(edit,WM_SETFONT,WPARAM(owner.mono),FALSE);
+            SetWindowTextW(edit,wstring(diff.lines[side][number]).c_str());
+        }
+        SetFocus(GetDlgItem(dialog,IDCANCEL));
+        return FALSE;
+    }
+    if (msg!=WM_COMMAND || LOWORD(w)!=IDCANCEL) return FALSE;
+    EndDialog(dialog,IDCANCEL);
+    return TRUE;
+}
+
 LRESULT Window::toolNotify(NMHDR* header) {
     if (tool==Tool::Space) return spaceNotify(header);
+    if (tool==Tool::TextDiff) {
+        if (header->code==LVN_ITEMACTIVATE && ListView_GetNextItem(results,-1,LVNI_FOCUSED)>=0) {
+            DialogBoxParamW(GetModuleHandleW(nullptr),MAKEINTRESOURCEW(ID_TEXT_LINE),hwnd,textLineProc,LPARAM(this));
+            return 0;
+        }
+        if (header->code==NM_CUSTOMDRAW) {
+            auto& draw=reinterpret_cast<NMLVCUSTOMDRAW*>(header)->nmcd;
+            if (draw.dwDrawStage==CDDS_PREPAINT) return CDRF_NOTIFYITEMDRAW;
+            if (draw.dwDrawStage!=CDDS_ITEMPREPAINT) return CDRF_DODEFAULT;
+            const int i=int(draw.dwItemSpec);
+            const auto& diff=*report->text;
+            const auto& row=diff.rows[rowIndex[i]];
+            const bool selected=ListView_GetItemState(results,i,LVIS_SELECTED)!=0;
+            const bool hot=hoverList==results && hoverRow==i;
+            const auto background=selected?selectionTint():hot?pale:white;
+            RECT box=draw.rc;
+            SetBkMode(draw.hdc,TRANSPARENT);
+            for (int side=0;side<2;++side) {
+                const int number=side?row.right:row.left;
+                const bool marked=row.changed && number>=0;
+                const int gutter=ListView_GetColumnWidth(results,side*2);
+                const int next=box.left+gutter+ListView_GetColumnWidth(results,side*2+1);
+                box.right=next;
+                const auto tint=side?(night?RGB(23,61,43):RGB(227,247,234)):(night?RGB(71,37,41):RGB(255,235,235));
+                const auto color=side?(night?RGB(123,225,161):RGB(20,121,68)):(night?RGB(255,156,158):RGB(181,53,57));
+                fill(draw.hdc,box,marked && !selected?tint:background);
+                if (marked) fill(draw.hdc,{box.left,box.top,box.left+px(3),box.bottom},color);
+                if (side) fill(draw.hdc,{box.left,box.top,box.left+1,box.bottom},line);
+                if (number>=0) {
+                    const auto prefix=marked?(side?L"+ ":L"− "):L"";
+                    label(draw.hdc,{box.left,box.top,box.left+gutter-px(9),box.bottom},
+                          prefix+to_wstring(number+1),mono,marked?color:muted,DT_RIGHT);
+                    box.left+=gutter+px(6);
+                    box.right-=px(6);
+                    const auto text=diff.lines[side][number].substr(0,4096);
+                    SelectObject(draw.hdc,mono);
+                    SetTextColor(draw.hdc,ink);
+                    DrawTextW(draw.hdc,text.data(),int(text.size()),&box,
+                        DT_NOPREFIX|DT_SINGLELINE|DT_VCENTER|DT_EXPANDTABS|DT_END_ELLIPSIS);
+                }
+                box.left=next;
+            }
+            return CDRF_SKIPDEFAULT;
+        }
+        if (header->code==LVN_GETDISPINFOW) {
+            auto& item=reinterpret_cast<NMLVDISPINFOW*>(header)->item;
+            if (!(item.mask&LVIF_TEXT)) return 0;
+            const auto& diff=*report->text;
+            const auto& row=diff.rows[rowIndex[item.iItem]];
+            const int side=item.iSubItem/2;
+            const int number=side?row.right:row.left;
+            item.pszText[0]=0;
+            if (number<0) return 0;
+            if (!(item.iSubItem%2)) {
+                lstrcpynW(item.pszText,to_wstring(number+1).c_str(),item.cchTextMax);
+                return 0;
+            }
+            const auto text=diff.lines[side][number];
+            const auto length=std::min(int(text.size()),item.cchTextMax-1);
+            std::copy_n(text.data(),length,item.pszText);
+            item.pszText[length]=0;
+        }
+        return 0;
+    }
     if (header->code==NM_CUSTOMDRAW) {
         auto& draw=*reinterpret_cast<NMLVCUSTOMDRAW*>(header);
         const auto result=styleRows(draw);
@@ -679,6 +856,56 @@ Job planSync(const Analysis& report,const vector<size_t>& rows,bool toRight,bool
     return job;
 }
 
+static INT_PTR CALLBACK compareProc(HWND dialog,UINT msg,WPARAM w,LPARAM l) {
+    if (msg==WM_INITDIALOG) {
+        SetWindowLongPtrW(dialog,DWLP_USER,l);
+        auto& owner=*reinterpret_cast<Window*>(l);
+        SetWindowTextW(dialog,tr(Text::CompareTitle));
+        SetDlgItemTextW(dialog,ID_LABEL_LEFT,tr(Text::LeftPath));
+        SetDlgItemTextW(dialog,ID_LABEL_RIGHT,tr(Text::RightPath));
+        const bool comparing=owner.tool==Tool::Compare;
+        SetDlgItemTextW(dialog,ID_COMPARE_LEFT,(comparing?owner.report->root:owner.panes[0].current().path).c_str());
+        SetDlgItemTextW(dialog,ID_COMPARE_RIGHT,(comparing?owner.report->right:owner.panes[1].current().path).c_str());
+        SetDlgItemTextW(dialog,ID_COMPARE_SKIP,owner.exclusions.c_str());
+        SendDlgItemMessageW(dialog,ID_COMPARE_SKIP,EM_SETCUEBANNER,TRUE,LPARAM(L"*.tmp;*.log;node_modules;.git"));
+        SetDlgItemTextW(dialog,ID_MODE_HINT,tr(Text::QuickHint));
+        SetDlgItemTextW(dialog,ID_SKIP_HINT,tr(Text::OmitPatterns));
+        SetDlgItemTextW(dialog,IDOK,tr(Text::Compare));
+        SetDlgItemTextW(dialog,IDCANCEL,tr(Text::Cancel));
+        for (auto key:{Text::DeepCompare,Text::QuickCompare})
+            SendDlgItemMessageW(dialog,ID_COMPARE_MODE,CB_ADDSTRING,0,LPARAM(tr(key)));
+        SendDlgItemMessageW(dialog,ID_COMPARE_MODE,CB_SETCURSEL,owner.quickCompare,0);
+        owner.preset(dialog,0,false);
+        return TRUE;
+    }
+    if (msg!=WM_COMMAND) return FALSE;
+    auto& owner=*reinterpret_cast<Window*>(GetWindowLongPtrW(dialog,DWLP_USER));
+    const int id=LOWORD(w);
+    if ((id==ID_RULES && HIWORD(w)==CBN_SELCHANGE) || id==ID_RULE_SAVE || id==ID_RULE_DELETE)
+        owner.preset(dialog,id,false);
+    if (id==IDCANCEL) EndDialog(dialog,id);
+    if (id!=IDOK) return TRUE;
+    const Path left=controlText(GetDlgItem(dialog,ID_COMPARE_LEFT));
+    const Path right=controlText(GetDlgItem(dialog,ID_COMPARE_RIGHT));
+    if ((!isRemote(left) && !left.is_absolute()) || (!isRemote(right) && !right.is_absolute())) {
+        showError(dialog,tr(Text::UnsupportedLink));
+        return TRUE;
+    }
+    if (isRemote(left) && isRemote(right)) {
+        showError(dialog,tr(Text::RemoteLocal));
+        return TRUE;
+    }
+    owner.quickCompare=SendDlgItemMessageW(dialog,ID_COMPARE_MODE,CB_GETCURSEL,0,0)==1;
+    owner.exclusions=controlText(GetDlgItem(dialog,ID_COMPARE_SKIP));
+    EndDialog(dialog,id);
+    owner.showTool(Tool::Compare,left,right);
+    return TRUE;
+}
+
+void Window::compareOptions() {
+    DialogBoxParamW(GetModuleHandleW(nullptr),MAKEINTRESOURCEW(ID_COMPARE_OPTS),hwnd,compareProc,LPARAM(this));
+}
+
 void Window::toolCommand(Command action,int index) {
     if (action==SyncFolders) {
         if (tool!=Tool::Compare || scanning || report->cancelled || !report->issue.empty()) return;
@@ -724,6 +951,7 @@ void Window::toolCommand(Command action,int index) {
         message+=L"\n\n"+plan.root.native()+L"\n→ "+job.target.native()+L"\n\n";
         message+=tr(Text::SyncNew)+to_wstring(job.sources.size()-plan.replacements)+L"    "+
             tr(Text::SyncReplace)+to_wstring(plan.replacements)+L"    "+formatSize(plan.bytes);
+        if (report->quick) message+=L"\n"+wstring(tr(Text::QuickHint));
         if (plan.replacements) message+=L"\n"+wstring(tr(Text::SyncOverwrite));
         message+=L"\n\n"+wstring(tr(Text::SyncKeep));
         if (MessageBoxW(hwnd,message.c_str(),tr(Text::SyncFolders),MB_YESNO|MB_DEFBUTTON2|MB_ICONQUESTION)!=IDYES) return;
@@ -744,7 +972,39 @@ void Window::toolCommand(Command action,int index) {
         return tagMenu(point,false);
     }
     if (action==ShowTool) return showTool(Tool(index));
+    if (tool==Tool::TextDiff && (action==LocateItem || action==LocateRight)) {
+        const int count=int(rowIndex.size());
+        const int step=action==LocateRight?1:-1;
+        const int current=ListView_GetNextItem(results,-1,LVNI_FOCUSED);
+        int next=current<0 && step<0?0:current;
+        for (int visited=0;visited<count;++visited) {
+            next=(next+step+count)%count;
+            if (!report->text->rows[rowIndex[next]].changed) continue;
+            ListView_SetItemState(results,-1,0,LVIS_SELECTED|LVIS_FOCUSED);
+            ListView_SetItemState(results,next,LVIS_SELECTED|LVIS_FOCUSED,LVIS_SELECTED|LVIS_FOCUSED);
+            ListView_EnsureVisible(results,next,FALSE);
+            SetFocus(results);
+            break;
+        }
+        return;
+    }
     if (action==PickRoot || action==PickRight) {
+        if (tool==Tool::TextDiff) {
+            const bool left=action==PickRoot;
+            const auto& previous=left?report->root:report->right;
+            const auto folder=previous.empty()?panes[!left && dual].current().path:previous.parent_path();
+            wchar_t file[32768]{};
+            OPENFILENAMEW picker{sizeof(picker)};
+            picker.hwndOwner=hwnd;
+            picker.lpstrTitle=tr(left?Text::PickLeftFile:Text::PickRightFile);
+            picker.lpstrFile=file;
+            picker.nMaxFile=ARRAYSIZE(file);
+            picker.lpstrInitialDir=isRemote(folder)?nullptr:folder.c_str();
+            picker.Flags=OFN_NOCHANGEDIR|OFN_FILEMUSTEXIST|OFN_PATHMUSTEXIST|OFN_EXPLORER;
+            if (!GetOpenFileNameW(&picker)) return;
+            reportFilter=0;
+            return beginReport(left?Path(file):report->root,left?report->right:Path(file));
+        }
         const auto path=chooseFolder(hwnd,action==PickRight?tr(Text::ChooseRight):tr(Text::ChooseScan));
         if (path.empty()) return;
         return beginReport(action==PickRoot?path:report->root,action==PickRight?path:report->right);

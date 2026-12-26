@@ -1,6 +1,7 @@
 #include "glass.h"
 #include "menu.h"
 #include <wrl/client.h>
+#include <thumbcache.h>
 #include <chrono>
 #include <list>
 #include <set>
@@ -382,6 +383,14 @@ struct GridCache {
     size_t bytes=0;
     std::list<Tile*> recent;
 
+    void erase(const Path& path) {
+        auto entry=entries.extract(path);
+        if (!entry) return;
+        const auto& tile=*entry.mapped();
+        bytes-=4*tile.side*tile.side;
+        recent.erase(tile.position);
+    }
+
     void enqueue(HWND hwnd,const std::shared_ptr<Tile>& tile,std::weak_ptr<GridCache> owner) {
         std::lock_guard guard(lock);
         pending.push_front(tile);
@@ -391,6 +400,9 @@ struct GridCache {
         std::thread([owner,hwnd] {
             const auto hr=CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);
             SetThreadErrorMode(SEM_FAILCRITICALERRORS,nullptr);
+            ComPtr<IThumbnailCache> disk;
+            if (SUCCEEDED(hr)) CoCreateInstance(CLSID_LocalThumbnailCache,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&disk));
+            size_t deferred=0;
             while (auto cache=owner.lock()) {
                 std::shared_ptr<Tile> next;
                 {
@@ -407,18 +419,45 @@ struct GridCache {
                 constexpr DWORD cloud=FILE_ATTRIBUTE_OFFLINE|FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS|FILE_ATTRIBUTE_RECALL_ON_OPEN;
                 const bool folder=flags&FILE_ATTRIBUTE_DIRECTORY;
                 const auto path=flags&cloud?Path{}:next->path;
+                if (!path.empty() && shareBusy(path)) {
+                    size_t pendingCount;
+                    {
+                        std::lock_guard guard(cache->lock);
+                        cache->pending.push_back(next);
+                        pendingCount=cache->pending.size();
+                    }
+                    if (++deferred>=pendingCount) {
+                        deferred=0;
+                        Sleep(80);
+                    }
+                    continue;
+                }
                 ComPtr<IShellItemImageFactory> factory;
                 if (!path.empty() && SUCCEEDED(SHCreateItemFromParsingName(path.c_str(),nullptr,IID_PPV_ARGS(&factory)))) {
-                    const auto mode=folder?SIIGBF_ICONONLY:SIIGBF_RESIZETOFIT;
-                    factory->GetImage({next->side,next->side},mode,&next->image);
+                    if (!folder && disk) {
+                        ComPtr<IShellItem> item;
+                        ComPtr<ISharedBitmap> image;
+                        if (SUCCEEDED(factory.As(&item)) &&
+                            SUCCEEDED(disk->GetThumbnail(item.Get(),next->side,WTS_SCALETOREQUESTEDSIZE,&image,nullptr,nullptr)))
+                            image->Detach(&next->image);
+                    }
+                    if (!next->image) {
+                        const auto mode=folder?SIIGBF_ICONONLY:SIIGBF_RESIZETOFIT;
+                        factory->GetImage({next->side,next->side},mode,&next->image);
+                    }
                 }
                 next->ready=true;
                 PostMessageW(hwnd,GridReady,0,0);
             }
+            disk.Reset();
             if (SUCCEEDED(hr)) CoUninitialize();
         }).detach();
     }
 };
+
+void Window::invalidateTiles(const ChangedPaths& paths) {
+    for (const auto& path:paths) thumbnails->erase(path);
+}
 
 LRESULT Window::drawGrid(Pane& p,NMLVCUSTOMDRAW& drawing) {
     const auto& paint=drawing.nmcd;
@@ -473,18 +512,10 @@ LRESULT Window::drawGrid(Pane& p,NMLVCUSTOMDRAW& drawing) {
     const int side=std::min(192,p.gridSide);
     const auto found=cache.entries.find(path);
     auto tile=found==cache.entries.end()?nullptr:found->second;
-    if (!p.scrolling && (!tile || tile->side<side || CompareFileTime(&tile->modified,&entry.modified))) {
-        if (tile) {
-            cache.bytes-=4*tile->side*tile->side;
-            cache.recent.erase(tile->position);
-            cache.entries.erase(found);
-        }
-        while (cache.entries.size()>=1024 || cache.bytes+4*side*side>16*1024*1024) {
-            const auto oldest=cache.recent.back();
-            cache.bytes-=4*oldest->side*oldest->side;
-            cache.recent.pop_back();
-            cache.entries.erase(oldest->path);
-        }
+    if (!p.scrolling && !p.failed && (!tile || tile->side<side || CompareFileTime(&tile->modified,&entry.modified))) {
+        if (tile) cache.erase(path);
+        while (cache.entries.size()>=1024 || cache.bytes+4*side*side>16*1024*1024)
+            cache.erase(cache.recent.back()->path);
         tile=std::make_shared<Tile>();
         tile->path=path;
         tile->side=side;

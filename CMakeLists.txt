@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(Wclar VERSION 1.0.4 LANGUAGES C CXX RC)
+project(Wclar VERSION 1.0.5 LANGUAGES C CXX RC)
 include(resources/locales/catalog.cmake)
 include(FetchContent)
 function(remote_libraries)
@@ -95,6 +95,7 @@ set(compact_sources
     src/operations/remote_transfer.cpp
     src/operations/archive.cpp
     src/operations/rename.cpp
+    src/operations/file_actions.cpp
     src/preview/preview.cpp
 )
 add_executable(Wclar WIN32
@@ -105,7 +106,7 @@ add_executable(Wclar WIN32
     resources/app.manifest
 )
 set_source_files_properties(resources/app.rc PROPERTIES OBJECT_DEPENDS
-    "${CMAKE_CURRENT_SOURCE_DIR}/resources/icons/Wclar.ico;${CMAKE_CURRENT_SOURCE_DIR}/resources/update-key.bin;${CMAKE_CURRENT_SOURCE_DIR}/LICENSE")
+    "${CMAKE_CURRENT_SOURCE_DIR}/resources/icons/Wclar.ico;${CMAKE_CURRENT_SOURCE_DIR}/resources/update-key.bin;${CMAKE_CURRENT_SOURCE_DIR}/resources/mandarin.bin;${CMAKE_CURRENT_SOURCE_DIR}/resources/unicode-license.txt;${CMAKE_CURRENT_SOURCE_DIR}/LICENSE")
 set_source_files_properties(src/app/update.cpp PROPERTIES COMPILE_DEFINITIONS "WCLAR_VERSION=L\"${PROJECT_VERSION}\"")
 target_compile_features(Wclar PRIVATE cxx_std_20)
 target_include_directories(Wclar PRIVATE src resources "${CMAKE_CURRENT_BINARY_DIR}")

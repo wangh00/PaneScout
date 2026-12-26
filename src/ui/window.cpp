@@ -121,6 +121,7 @@ LRESULT CALLBACK addressProcedure(HWND edit,UINT msg,WPARAM w,LPARAM l,UINT_PTR 
 }
 
 vector<Path> Pane::selected(bool filesOnly) const {
+    if (snapshotOnly) return {};
     vector<Path> result;
     for (int i = ListView_GetNextItem(list, -1, LVNI_SELECTED); i >= 0; i = ListView_GetNextItem(list, i, LVNI_SELECTED))
         if (visible[i]->folder && (!filesOnly || !visible[i]->directory())) result.push_back(visible[i]->path());
@@ -297,6 +298,14 @@ void Pane::consume() {
     scan->space.notify_one();
     auto& tab = current();
     for (auto& batch : batches) {
+        if (!batch.replaced.empty()) {
+            remember();
+            mergeChanges(order,batch,tab.sort,tab.descending,tab.downloads && tab.sort==1);
+            if (!batch.items.empty()) scan->storage.push_back(std::move(batch.items));
+            scanned=order.size();
+            rebuild(true);
+            continue;
+        }
         if (!batch.finished && batch.remainder) {
             if (batch.remainder!=remainder) continue;
             scan->storage.push_back(std::move(remainder->items));
@@ -356,9 +365,15 @@ void Pane::consume() {
         }
         loading = false;
         if (batch.error) summary=batch.status.empty()?errorText(batch.error):std::move(batch.status);
-        if (batch.error && scan->network && !tab.recursive && batch.error!=ERROR_ACCESS_DENIED)
+        if (batch.error && scan->network && !tab.recursive && batch.error!=ERROR_ACCESS_DENIED &&
+            batch.error!=ERROR_NETWORK_ACCESS_DENIED && batch.error!=ERROR_LOGON_FAILURE)
             summary+=tr(Text::Reconnecting);
         failed = batch.error != 0;
+        snapshotOnly=batch.offline;
+        if (snapshotOnly) {
+            tab.selection.clear();
+            EnableWindow(list,FALSE);
+        }
         SetWindowTextW(empty, failed ? summary.c_str() :
             (tab.recursive || !tab.filter.empty() ? tr(Text::NoMatch) : tr(Text::EmptyFolder)));
         if (ListView_GetSelectedCount(list) || ListView_GetTopIndex(list) > 0) remember();
@@ -405,7 +420,7 @@ void Window::create(const Path& initial,const Tab* detached) {
         SendMessageW(p.filter, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(tr(Text::Filter)));
         p.empty = child(WC_STATICW, SS_CENTER, 230+i);
     }
-    previewText = child(WC_EDITW, ES_MULTILINE | ES_READONLY | WS_VSCROLL | ES_AUTOVSCROLL | WS_HSCROLL | ES_AUTOHSCROLL, 240);
+    setupTextView();
     mediaHost=child(WC_STATICW,SS_BLACKRECT,244);
     log = child(WC_LISTVIEWW, LVS_REPORT | LVS_SHOWSELALWAYS, 241);
     styleList(log);
@@ -436,7 +451,9 @@ void Window::create(const Path& initial,const Tab* detached) {
     syncCutPaths();
     if (restoreStartup) {
         restoreStartup=false;
-        loadWindows();
+        const auto chosen=std::ranges::find(spaces,startSpace,&Workspace::name);
+        if (!startSpace.empty() && chosen!=spaces.end()) startup.push_back(*chosen);
+        if (startup.empty()) loadWindows();
     }
     bool browse=!initial.empty() || (resume && restoreSession());
     if (!startup.empty() && !detached) {
@@ -492,6 +509,10 @@ void Window::updateLanguage() {
         }
         const auto empty=t.recursive || !t.filter.empty()?Text::NoMatch:Text::EmptyFolder;
         const auto wait=t.recursive?Text::SearchingFiles:Text::Reading;
+        if (p.snapshotOnly) {
+            p.summary=wstring(tr(Text::OfflineSnapshot))+tr(Text::Reconnecting);
+            SetWindowTextW(p.empty,p.summary.c_str());
+        }
         if (!p.failed) SetWindowTextW(p.empty,tr(p.loading?wait:empty));
     }
     if (tool==Tool::Browse && preview) schedulePreview();
@@ -599,7 +620,7 @@ void Window::layout() {
     }
     ShowWindow(log,logHeight>0?SW_SHOWNA:SW_HIDE);
     if (preview) move(mediaHost,right+px(14),px(170),previewSize-px(28),end-px(228));
-    if (preview) move(previewText, right+px(16),px(170),previewSize-px(24),end-px(186));
+    if (preview) move(previewText, right+px(16),px(170),previewSize-px(24),end-px(infoPane?186:220));
     if (!preview) ShowWindow(previewText, SW_HIDE);
     const int minPane = std::min(px(308),(right-left)/2);
     const int center = std::clamp(left+(right-left)*split/100,left+minPane,right-minPane);
@@ -782,7 +803,7 @@ void Window::paint(HDC dc) {
         const bool tiny=span<px(525);
         const int step=px(tiny?29:tight?34:36);
         const int createWidth=px(tiny?32:tight?38:80);
-        button(dc,{x,px(9),x+createWidth,px(47)},NewMenu,active,0,L"\uE710",tight?L"":tr(Text::New));
+        button(dc,{x,px(9),x+createWidth,px(47)},NewMenu,active,0,L"\uE710",tight?L"":tr(Text::New),false,!pane().snapshotOnly);
         x+=createWidth+px(8);
         glass(dc,{x,px(9),x+6*step,px(47)},Material::Glass);
         const auto edit=[&](Command cmd,LPCWSTR icon,bool enabled) {
@@ -791,7 +812,7 @@ void Window::paint(HDC dc) {
         };
         edit(Cut,L"\uE8C6",has);
         edit(Copy,L"\uE8C8",has);
-        edit(Paste,L"\uE77F",true);
+        edit(Paste,L"\uE77F",!pane().snapshotOnly);
         edit(Rename,L"\uE8AC",has);
         edit(Recycle,L"\uE74D",has);
         edit(More,L"\uE712",true);
@@ -804,7 +825,7 @@ void Window::paint(HDC dc) {
         const int searchX=groupX-px(8)-searchSpan;
         if (dual && searchX-x>=px(152)) {
             button(dc,{x,px(9),x+px(144),px(47)},CopyAcross,active,0,
-                active?L"\uE72B":L"\uE72A",tr(active?Text::FromRight:Text::FromLeft),false,has);
+                active?L"\uE72B":L"\uE72A",tr(active?Text::FromRight:Text::FromLeft),false,has && !panes[1-active].snapshotOnly);
         }
         glass(dc,{searchX,px(9),searchX+searchSpan,px(47)},Material::Glass);
         button(dc,{searchX,px(9),searchX+searchSpan,px(47)},Fast,active,0,L"\uE721",span<px(610)?L"":tr(Text::QuickSearch),tab().fast);
@@ -961,7 +982,7 @@ void Window::paint(HDC dc) {
             };
             if (current.fast) chip(tr(Text::QuickSearch),Scope);
             if (current.recursive) {
-                chip(tr(Text::Advanced),Search);
+                chip(tr(current.query.flat?Text::FlatFiles:Text::Advanced),current.query.flat?FlatFiles:Search);
                 const auto& query=current.query;
                 chip(query.name,Search,1);
                 if (!query.extensions.empty()) chip(wstring(tr(Text::Extension))+L" · "+query.extensions,Search,2);
@@ -1018,22 +1039,60 @@ void Window::paint(HDC dc) {
         button(dc,{r.right-px(40),r.top+px(7),r.right-px(8),px(93)},Preview,active,0,L"\uE711",L"");
         label(dc,{r.left+px(18),px(100),r.right-px(14),px(133)},previewName,font,ink);
         label(dc,{r.left+px(18),px(133),r.right-px(12),px(157)},previewInfo,captionFont,muted);
-        const auto drawImage=[&](HDC target,const PreviewData& image) {
+        const auto drawImage=[&](HDC target,PreviewData& image) {
+            const auto drawPixels=[&](int left,int top,int w,int h) {
+                BITMAPINFO info{};
+                info.bmiHeader={sizeof(BITMAPINFOHEADER),image.width,-image.height,1,32,BI_RGB};
+                SetStretchBltMode(target,HALFTONE);
+                StretchDIBits(target,left,top,w,h,0,0,image.width,image.height,image.pixels.data(),&info,DIB_RGB_COLORS,SRCCOPY);
+            };
+            if (!image.pages && !image.media) {
+                const int sourceW=image.sourceWidth?image.sourceWidth:image.width;
+                const int sourceH=image.sourceHeight?image.sourceHeight:image.height;
+                const int areaWidth=std::max(1L,r.right-r.left-px(28));
+                const int areaHeight=std::max(1L,r.bottom-px(216));
+                const int rotatedWidth=quarterTurns%2?sourceH:sourceW;
+                const int rotatedHeight=quarterTurns%2?sourceW:sourceH;
+                fitScale=std::min({1.,double(areaWidth)/rotatedWidth,double(areaHeight)/rotatedHeight});
+                const double zoom=imageScale?imageScale:fitScale;
+                const LONG mx=std::max(0,int(rotatedWidth*zoom-areaWidth)/2);
+                const LONG my=std::max(0,int(rotatedHeight*zoom-areaHeight)/2);
+                pan.x=std::clamp(pan.x,-mx,mx);
+                pan.y=std::clamp(pan.y,-my,my);
+                const int w=std::max(1,int(sourceW*zoom)),h=std::max(1,int(sourceH*zoom));
+                const int x=(r.left+r.right)/2+pan.x,y=px(170)+areaHeight/2+pan.y;
+                if (!quarterTurns && !imageScale) return drawPixels(x-w/2,y-h/2,w,h);
+                Gdiplus::Bitmap bitmap(image.width,image.height,image.width*4,PixelFormat32bppRGB,
+                                       reinterpret_cast<BYTE*>(image.pixels.data()));
+                Gdiplus::Graphics graphics(target);
+                graphics.SetClip(Gdiplus::Rect(r.left+px(14),px(170),areaWidth,areaHeight));
+                graphics.TranslateTransform(float(x),float(y));
+                graphics.RotateTransform(float(quarterTurns*90));
+                graphics.DrawImage(&bitmap,-w/2,-h/2,w,h);
+                return;
+            }
             const int controls=(image.pages>1 || image.media)?px(46):0;
             const double scale=std::min({1.,double(r.right-r.left-px(28))/image.width,
                                          double(std::max(1L,r.bottom-px(181)-controls))/image.height});
             const int w=int(image.width*scale),h=int(image.height*scale);
-            BITMAPINFO info{};
-            info.bmiHeader={sizeof(BITMAPINFOHEADER),image.width,-image.height,1,32,BI_RGB};
-            SetStretchBltMode(target,HALFTONE);
-            StretchDIBits(target,(r.right+r.left-w)/2,px(170),w,h,0,0,image.width,image.height,
-                          image.pixels.data(),&info,DIB_RGB_COLORS,SRCCOPY);
+            drawPixels((r.right+r.left-w)/2,px(170),w,h);
         };
         const bool paintImage=bounds.right>r.left && bounds.bottom>px(170);
         if (previousImage && paintImage) drawImage(dc,*previousImage);
         if (detail) {
             std::lock_guard guard(detail->lock);
             const int middle=(r.left+r.right)/2;
+            const int yButtons=r.bottom-px(42);
+            if (detail->ready && !detail->media && !detail->pages && !detail->pixels.empty()) {
+                hits.push_back({{r.left+px(14),px(170),r.right-px(14),yButtons},PanImage,active,0,true});
+                button(dc,{middle-px(99),yButtons,middle-px(20),yButtons+px(32)},FitImage,active,0,L"",tr(Text::FitView),!imageScale);
+                button(dc,{middle-px(18),yButtons,middle+px(26),yButtons+px(32)},OriginalImage,active,0,L"",L"1:1",imageScale==1.);
+                button(dc,{middle+px(28),yButtons,middle+px(99),yButtons+px(32)},RotateImage,active,0,L"",tr(Text::TurnImage));
+            }
+            if (detail->textFile) {
+                button(dc,{middle-px(98),yButtons,middle+px(5),yButtons+px(32)},TextOptions,active,0,L"",tr(Text::PreviewMenu));
+                button(dc,{middle+px(7),yButtons,middle+px(98),yButtons+px(32)},FindPreview,active,0,L"\uE721",tr(Text::Find));
+            }
             if (detail->pages>1) {
                 const int y=r.bottom-px(45);
                 button(dc,{middle-px(92),y,middle-px(54),y+px(34)},PreviousPage,active,0,L"\uE76B",L"",false,detail->page>0);
@@ -1049,7 +1108,7 @@ void Window::paint(HDC dc) {
                 label(dc,{r.left+px(16),px(185),r.right-px(16),px(224)},tr(Text::Reading),captionFont,muted,DT_CENTER);
             if (!detail->pixels.empty() && paintImage && !imageMotion.duration) drawImage(dc,*detail);
             if (paintImage && imageMotion.duration && !detail->pixels.empty()) {
-                const int controls=detail->pages>1 || detail->media?px(46):0;
+                const int controls=detail->pages==1?0:px(46);
                 const RECT box{r.left+px(10),px(170),r.right-px(10),r.bottom-controls};
                 HDC layer{};
                 const BLENDFUNCTION blend{AC_SRC_OVER,0,BYTE(255*imageMotion.value),0};
@@ -1083,7 +1142,8 @@ void Window::paint(HDC dc) {
         int right=width-px(86);
         const bool stream=transfer && (jobs.front().action==Copy || jobs.front().action==Cut);
         const bool archive=transfer && (jobs.front().action==CompressZip || jobs.front().action==Extract);
-        if (stream || archive) {
+        const bool deleting=transfer && (jobs.front().action==Recycle || jobs.front().action==PermanentDelete);
+        if (stream || archive || deleting) {
             {
                 std::lock_guard guard(transfer->progressLock);
                 if (!transfer->currentFile.empty()) taskTitle=transfer->currentFile+L"    "+taskTitle;
@@ -1092,9 +1152,10 @@ void Window::paint(HDC dc) {
             const bool enabled=!transfer->cancelled;
             button(dc,{right-px(90),y,right,y+px(34)},CancelJob,active,0,L"\uE71A",tr(Text::Cancel),false,enabled);
             right-=px(92);
-            if (stream) button(dc,{right-px(100),y,right,y+px(34)},PauseJob,active,0,paused?L"\uE768":L"\uE769",
+            const bool canPause=stream || deleting;
+            if (canPause) button(dc,{right-px(100),y,right,y+px(34)},PauseJob,active,0,paused?L"\uE768":L"\uE769",
                    tr(paused?Text::ResumeJob:Text::PauseJob),paused,enabled);
-            if (stream) right-=px(106);
+            if (canPause) right-=px(106);
             const Bytes total=transfer->total;
             const Bytes size=total?total:transfer->work.load();
             const Bytes done=std::min(size,total?transfer->bytes.load():transfer->completedWork.load());
@@ -1116,6 +1177,17 @@ void Window::paint(HDC dc) {
             const auto metrics=std::min(px(archive?90:stream && rate && total && right-content.left>px(420)?275:55),right-int(content.left)-px(16));
             label(dc,{right-metrics,y,right,y+px(33)},info,captionFont,muted,DT_RIGHT);
             right-=metrics+px(10);
+            if (stream && total && right-content.left>px(220)) {
+                const auto peak=*std::ranges::max_element(speeds);
+                if (peak) {
+                    const int graphLeft=right-px(96);
+                    for (int i=0;i<int(speeds.size());++i) {
+                        const int barHeight=int(double(speeds[i])*px(21)/peak);
+                        fill(dc,{graphLeft+px(i*2),y+px(27)-barHeight,graphLeft+px(i*2+2),y+px(27)},accent);
+                    }
+                    right=graphLeft-px(8);
+                }
+            }
         }
         if (!transfer && ListView_GetSelectedCount(log)==1) {
             const int row=ListView_GetNextItem(log,-1,LVNI_SELECTED);
@@ -1158,10 +1230,12 @@ void Window::paint(HDC dc) {
             tr(p.current().query.content.empty()?Text::Directories:Text::Items);
         if (!p.current().query.content.empty()) status+=L"    “"+p.current().query.content+L"”";
     }
-    if (!p.summary.empty()) status += L"    " + p.summary;
+    if (p.snapshotOnly) status=p.summary+L"    "+status;
+    if (!p.snapshotOnly && !p.summary.empty()) status += L"    " + p.summary;
     if (networkRequest) status=tr(Text::Reading)+wstring(L"  ")+networkRequest->path.native()+L"    Esc";
     label(dc,{sidebar.right+px(16),bottom,edge-(more?px(128):0),client.bottom},status,captionFont,muted);
     wstring right = dual ? (active ? tr(Text::RightPane) : tr(Text::LeftPane)) : L"";
+    if (paired) right=tr(Text::PairNav)+wstring(L" · ")+right;
     if (transfer) right = tr(Text::Processing) + to_wstring(transfer->done.load()) + L" / " + to_wstring(jobs.front().sources.size());
     if (transfer && jobs.front().action==CompressZip) right=tr(Text::CreatingZip);
     if (transfer && jobs.front().action==Extract) right=tr(Text::ExtractingFiles);
@@ -1203,6 +1277,7 @@ void Window::start(int side, bool rebuildIndex, std::shared_ptr<Scan> previousSc
     if (!p.entering && enteringList==p.list) endListMotion();
     KillTimer(hwnd,10+side);
     KillTimer(hwnd,90+side);
+    KillTimer(hwnd,95+side);
     KillTimer(hwnd,40+side);
     KillTimer(hwnd,50+side);
     KillTimer(hwnd,56+side);
@@ -1247,6 +1322,10 @@ void Window::start(int side, bool rebuildIndex, std::shared_ptr<Scan> previousSc
     p.limited=false;
     p.loading = true;
     p.failed = false;
+    if (p.snapshotOnly) {
+        p.snapshotOnly=false;
+        EnableWindow(p.list,TRUE);
+    }
     syncing = true;
     ++crumbGeneration;
     p.crumbs.clear();
@@ -1309,12 +1388,11 @@ void Pane::updateSizeRows() {
     if (!regroup && tab.sort!=3) return;
     vector<const Entry*> folders;
     if (tab.sort==3) {
-        for (auto& batch:scan->storage) {
-            for (auto& entry:batch) {
-                if (!entry.directory()) continue;
-                entry.size=scan->folderBytes(entry);
-                folders.push_back(&entry);
-            }
+        for (auto row:order) {
+            if (!row->directory()) continue;
+            auto& entry=*const_cast<Entry*>(row);
+            entry.size=scan->folderBytes(entry);
+            folders.push_back(row);
         }
         sortRows(folders,3,tab.descending,scan->cancelled);
         if (!regroup && std::equal(folders.begin(),folders.end(),order.begin())) return;
@@ -1328,7 +1406,7 @@ void Pane::updateSizeRows() {
 
 void Window::scheduleSizes(int side,bool viewChanged) {
     auto& p=panes[side];
-    if (isRemote(p.current().path)) return;
+    if (p.snapshotOnly || isRemote(p.current().path)) return;
     if (tool!=Tool::Browse || !p.scan || p.loading || p.current().searching() || sizeMode==SizeMode::Off) return;
     if (viewChanged && p.scan->localSizes) SetTimer(hwnd,58+side,80,nullptr);
     if (sizeMode!=SizeMode::Manual) SetTimer(hwnd,50+side,500,nullptr);
@@ -1338,7 +1416,7 @@ void Window::measureSizes(int side,SizeWork work) {
     auto& p=panes[side];
     const bool manual=work==SizeWork::Manual;
     const bool checking=work==SizeWork::CheckCache;
-    if (tool!=Tool::Browse || !p.scan || p.current().searching() ||
+    if (tool!=Tool::Browse || !p.scan || p.snapshotOnly || p.current().searching() ||
         sizeMode==SizeMode::Off || IsIconic(hwnd)) return;
     if (!manual && (p.loading || transfer || p.current().grid)) return;
     if (checking && !p.scan->localSizes) return;
@@ -1516,6 +1594,55 @@ void Window::navigate(Path path, bool historyStep, Path select) {
     if (t.sort==4) t.sort=0;
     if (tool!=Tool::Browse) return showTool(Tool::Browse);
     start(active);
+    if (paired) followPane();
+    focus(active);
+}
+
+void Window::followPane() {
+    const int side=1-active;
+    const auto relative=tab().path.lexically_relative(pairRoot[active]);
+    if (relative.empty() || *relative.begin()==L"..") {
+        paired=false;
+        return;
+    }
+    auto& other=panes[side];
+    const auto target=relative==L"."?pairRoot[side]:pairRoot[side]/relative;
+    if (other.current().path==target) return;
+    other.checkpoint();
+    auto& next=other.current();
+    other.returning=target==next.path.parent_path();
+    other.entering=true;
+    next.setPath(target);
+    next.recursive=next.fast=false;
+    next.filter.clear();
+    next.expression.clear();
+    next.selection.clear();
+    next.top.clear();
+    following[side]=target;
+    start(side);
+}
+
+void Window::swapPanes() {
+    networkRequest.reset();
+    endListMotion();
+    for (auto& p:panes) {
+        p.remember();
+        p.stop();
+        p.width=0;
+        p.renameNew.clear();
+    }
+    auto& left=panes[0];
+    auto& right=panes[1];
+    left.tabs.swap(right.tabs);
+    left.closed.swap(right.closed);
+    std::swap(left.index,right.index);
+    std::swap(pairRoot[0],pairRoot[1]);
+    std::swap(following[0],following[1]);
+    active=1-active;
+    split=100-split;
+    layout();
+    start(0);
+    start(1);
     focus(active);
 }
 
@@ -1532,6 +1659,7 @@ void Window::selectTab(int index,bool created) {
     if (pane().tabs[index].suspended) return showError(hwnd,tr(Text::OfflineVolume));
     networkRequest.reset();
     if (pane().index==index && pane().scan) return focus(active);
+    paired=false;
     pane().remember();
     const int current=pane().index;
     tabFrom=motionSide==active?current+(tabFrom-current)*(1-tabMotion.value):float(current);
@@ -1553,6 +1681,7 @@ void Window::selectTab(int index,bool created) {
 }
 
 void Window::toggleDual() {
+    paired=false;
     if (dual) {
         if (networkRequest && networkRequest->side==1) networkRequest.reset();
         panes[1].remember();
@@ -1603,30 +1732,37 @@ LRESULT Window::notify(NMHDR* header) {
             if (item.mask&LVIF_TEXT) lstrcpynW(item.pszText,item.iSubItem?L"":entry.name.c_str(),item.cchTextMax);
             return 0;
         }
-        if (item.mask & LVIF_IMAGE) item.iImage=p.current().grid?0:rowImage(entry.path(),entry.attributes);
+        const auto attributes=entry.attributes|(p.snapshotOnly?FILE_ATTRIBUTE_OFFLINE:0);
+        if (item.mask & LVIF_IMAGE) item.iImage=p.current().grid?0:rowImage(entry.path(),attributes);
         if (!(item.mask & LVIF_TEXT)) return 0;
         wstring value;
         switch (item.iSubItem) {
         case 0: value=extensions || entry.directory()?entry.name:Path(entry.name).stem().wstring(); break;
         case 1: value=formatTime(entry.modified); break;
-        case 2: value=typeName(entry.path(),entry.attributes); break;
+        case 2: value=typeName(entry.path(),attributes); break;
         case 3: value=sizeText(p,entry); break;
         case 4: value=entry.folder->wstring(); break;
+        case 5:
+            if (p.snapshotOnly) value=formatTime(entry.created);
+            if (!p.snapshotOnly && p.columns[5]) value=metadataCell(p,entry,5);
+            break;
         case 6: value=attributeText(entry.attributes); break;
         default:
-            if (unsigned(item.iSubItem)<columnCount && p.columns[item.iSubItem]) value=metadataCell(p,entry,item.iSubItem);
+            if (!p.snapshotOnly && unsigned(item.iSubItem)<columnCount && p.columns[item.iSubItem]) value=metadataCell(p,entry,item.iSubItem);
             break;
         }
         lstrcpynW(item.pszText,value.c_str(),item.cchTextMax);
         return 0;
     }
-    case NM_SETFOCUS:
+    case NM_SETFOCUS: {
         sidebarFocus=false;
         revealTree.clear();
+        const bool changed=side!=active;
         switchPane(side);
         SetWindowTextW(hwnd,(tab().path.wstring()+L"  —  Wclar").c_str());
-        schedulePreview();
+        if (changed || !detail) schedulePreview();
         break;
+    }
     case LVN_ENDSCROLL:
         p.restoringResults=false;
         if (p.sizing && !p.manualSize) p.sizing->cancelled=true;
@@ -1644,7 +1780,7 @@ LRESULT Window::notify(NMHDR* header) {
     }
     case LVN_BEGINLABELEDITW: {
         const int row=reinterpret_cast<NMLVDISPINFOW*>(header)->item.iItem;
-        if (p.loading || !p.visible[row]->folder) return TRUE;
+        if (p.loading || p.snapshotOnly || !p.visible[row]->folder) return TRUE;
         switchPane(side);
         beginRename(side,row);
         return !editing;
@@ -1745,6 +1881,14 @@ LRESULT Window::message(UINT msg, WPARAM w, LPARAM l) {
         if (--shellWorkers==0 && closing) DestroyWindow(hwnd);
         return 0;
     }
+    case FileActionDone: {
+        std::unique_ptr<wstring> issue(reinterpret_cast<wstring*>(l));
+        if (!issue->empty()) showError(hwnd,*issue);
+        if (w && tool==Tool::Browse)
+            for (int i=0;i<=int(dual);++i) refresh(i);
+        if (--shellWorkers==0 && closing) DestroyWindow(hwnd);
+        return 0;
+    }
     case MetadataReady:
         if (!metadataUpdate) metadataUpdate=SetTimer(hwnd,74,40,nullptr);
         return 0;
@@ -1784,6 +1928,7 @@ LRESULT Window::message(UINT msg, WPARAM w, LPARAM l) {
         flushViews();
         return TRUE;
     case WM_DESTROY:
+        transferNotice(false);
         saveWindows(false);
         sharing.reset();
         std::erase(liveWindows,this);
@@ -2004,7 +2149,8 @@ LRESULT Window::message(UINT msg, WPARAM w, LPARAM l) {
                 SetCapture(hwnd);
                 return 0;
             }
-            if (hit.command==Splitter || hit.command==PreviewSplitter) {
+            if (hit.command==Splitter || hit.command==PreviewSplitter || hit.command==PanImage) {
+                dragStart=pt;
                 drag=hit.command;
                 SetCapture(hwnd);
                 return 0;
@@ -2024,7 +2170,7 @@ LRESULT Window::message(UINT msg, WPARAM w, LPARAM l) {
                 showPreview();
                 return 0;
             }
-            if (tool==Tool::Browse && hit.command!=PauseJob && hit.command!=CancelJob && hit.command!=QueueMenu)
+            if (tool==Tool::Browse && hit.command<FitImage && hit.command!=PauseJob && hit.command!=CancelJob && hit.command!=QueueMenu)
                 focus(hit.side);
             command(hit.command,hit.command==Fast?-1:hit.index);
             return 0;
@@ -2035,6 +2181,13 @@ LRESULT Window::message(UINT msg, WPARAM w, LPARAM l) {
             const int next=frameButton(pt);
             if (frameHover!=next) InvalidateRect(hwnd,nullptr,FALSE);
             frameHover=next;
+            return 0;
+        }
+        if (drag==PanImage) {
+            pan.x+=pt.x-dragStart.x;
+            pan.y+=pt.y-dragStart.y;
+            dragStart=pt;
+            InvalidateRect(hwnd,&previewRect,FALSE);
             return 0;
         }
         if (drag==SwitchTab || drag==Place) {
@@ -2107,6 +2260,7 @@ LRESULT Window::message(UINT msg, WPARAM w, LPARAM l) {
             return 0;
         }
         if (drag==SwitchTab || drag==Place) {finishDrag(pt);return 0;}
+        if (drag==PanImage) {ReleaseCapture();return 0;}
         if (drag) {ReleaseCapture(); schedulePreview();}
         return 0;
     case WM_CAPTURECHANGED:
@@ -2118,6 +2272,10 @@ LRESULT Window::message(UINT msg, WPARAM w, LPARAM l) {
     case WM_MOUSEWHEEL: {
         POINT cursor=pt;
         ScreenToClient(hwnd,&cursor);
+        if (msg==WM_MOUSEWHEEL && tool==Tool::Browse && preview && !infoPane && PtInRect(&previewRect,cursor)) {
+            zoomPreview(std::pow(1.2,GET_WHEEL_DELTA_WPARAM(w)/double(WHEEL_DELTA)),cursor);
+            return 0;
+        }
         if (tool==Tool::Browse && cursor.x>=sidebar.right && cursor.x<content.right &&
             cursor.y>=px(56) && cursor.y<px(98)) {
             const int side=dual && cursor.x>=panes[1].area.left;
@@ -2132,6 +2290,17 @@ LRESULT Window::message(UINT msg, WPARAM w, LPARAM l) {
             return 0;
         }
         if (msg==WM_MOUSEHWHEEL) break;
+        if (tool==Tool::Browse) {
+            for (int i=0;i<=int(dual);++i) {
+                const auto& p=panes[i];
+                if (!p.snapshotOnly) continue;
+                RECT box;
+                GetWindowRect(p.list,&box);
+                if (!PtInRect(&box,pt)) continue;
+                ListView_Scroll(p.list,0,-MulDiv(GET_WHEEL_DELTA_WPARAM(w),px(108),WHEEL_DELTA));
+                return 0;
+            }
+        }
         const bool inTree=PtInRect(&sidebar,cursor);
         if (!inTree && tool!=Tool::Computer) break;
         if (!inTree) cardCursor=-1;
@@ -2199,7 +2368,27 @@ LRESULT Window::message(UINT msg, WPARAM w, LPARAM l) {
     case DirectoryReady:
         if (panes[w].scan) {
             auto& p=panes[w];
+            if (ListView_GetEditControl(p.list)) {
+                SetTimer(hwnd,95+w,100,nullptr);
+                return 0;
+            }
+            const auto hadSelection=ListView_GetSelectedCount(p.list)>0;
             p.consume();
+            if (p.list==hoverList) trackRow(p.list,listPointer);
+            if (!p.loading && !following[w].empty()) {
+                const bool missing=paired && p.failed && p.current().path==following[w];
+                following[w].clear();
+                if (missing && !p.current().previous.empty()) {
+                    paired=false;
+                    auto& t=p.current();
+                    static_cast<Location&>(t)=std::move(t.previous.back());
+                    t.previous.pop_back();
+                    p.width=0;
+                    start(int(w));
+                    showError(hwnd,tr(Text::PairOff));
+                    return 0;
+                }
+            }
             if (!p.loading && !p.renameNew.empty()) {
                 const auto path=std::move(p.renameNew);
                 p.renameNew.clear();
@@ -2230,7 +2419,7 @@ LRESULT Window::message(UINT msg, WPARAM w, LPARAM l) {
             status.top=status.bottom-px(32);
             status.left=sidebar.right;
             InvalidateRect(hwnd,&status,FALSE);
-            if (!p.loading && ListView_GetSelectedCount(p.list)) {
+            if (!p.loading && (hadSelection || p.snapshotOnly || ListView_GetSelectedCount(p.list))) {
                 const RECT toolbar{sidebar.right,0,content.right,px(56)};
                 InvalidateRect(hwnd,&toolbar,FALSE);
             }
@@ -2318,14 +2507,9 @@ LRESULT Window::message(UINT msg, WPARAM w, LPARAM l) {
         insertBranches();
         return 0;
     case FolderChanged:
-        if (panes[w].scan) {
-            auto& p=panes[w];
-            if (p.sizing && p.manualSize && !p.scan->network) p.verifySizes=true;
-            SetTimer(hwnd,54+w,120,nullptr);
-        }
-        return 0;
     case DirectoryChanged:
         if (panes[w].scan) {
+            auto& p=panes[w];
             if (!tags.empty() || !pinIDs.empty()) {
                 const auto& folder=panes[w].current().path;
                 const auto first=tags.lower_bound(folder/L"");
@@ -2333,13 +2517,22 @@ LRESULT Window::message(UINT msg, WPARAM w, LPARAM l) {
                 if ((first!=tags.end() && PathIsPrefixW(folder.c_str(),first->first.c_str())) ||
                     (pin!=pinIDs.end() && PathIsPrefixW(folder.c_str(),pin->first.c_str()))) scheduleTags();
             }
-            SetTimer(hwnd,10+w,240,nullptr);
+            if (msg==DirectoryChanged) SetTimer(hwnd,10+w,240,nullptr);
+            if (msg==FolderChanged) {
+                if (p.sizing && p.manualSize && !p.scan->network) p.verifySizes=true;
+                SetTimer(hwnd,54+w,120,nullptr);
+            }
         }
         return 0;
     case AnimationFrame:
         tick();
         return 0;
     case WM_TIMER:
+        if (w==95 || w==96) {
+            KillTimer(hwnd,w);
+            PostMessageW(hwnd,DirectoryReady,w-95,0);
+            return 0;
+        }
         if (w==94) {
             if (!networkRequest || !animate) KillTimer(hwnd,w);
             if (networkRequest) InvalidateRect(hwnd,&panes[networkRequest->side].addressBox,FALSE);
@@ -2414,8 +2607,10 @@ LRESULT Window::message(UINT msg, WPARAM w, LPARAM l) {
             const auto now=GetTickCount64();
             const auto bytes=transfer->bytes.load();
             const auto elapsed=now-sampleTime;
-            if (elapsed>=300) {
+            if (elapsed>=500) {
                 rate=bytes>=sampledBytes?(bytes-sampledBytes)*1000/elapsed:0;
+                std::shift_left(speeds.begin(),speeds.end(),1);
+                speeds.back()=rate;
                 sampledBytes=bytes;
                 sampleTime=now;
             }
@@ -2564,6 +2759,7 @@ LRESULT Window::message(UINT msg, WPARAM w, LPARAM l) {
             tick();
             return 0;
         }
+        if (w==101) {transferNotice(false);return 0;}
         if (editing) return 0;
         KillTimer(hwnd,w);
         if (w==20 && preview) showPreview();
@@ -2576,7 +2772,7 @@ LRESULT Window::message(UINT msg, WPARAM w, LPARAM l) {
             if (previousImage && !detail->pixels.empty() && animate) play(imageMotion,145);
             if (!imageMotion.duration) previousImage.reset();
             SendMessageW(previewText,WM_SETFONT,reinterpret_cast<WPARAM>(infoPane?font:mono),FALSE);
-            SetWindowTextW(previewText,detail->text.c_str());
+            updatePreviewText();
             ShowWindow(previewText,detail->pixels.empty() && !detail->media?SW_SHOWNA:SW_HIDE);
             InvalidateRect(hwnd,nullptr,FALSE);
         }

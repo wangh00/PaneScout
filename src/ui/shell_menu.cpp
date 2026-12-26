@@ -11,6 +11,7 @@ struct ShellChannel {
     Language language;
     POINT point;
     std::atomic<HWND> tracking=nullptr;
+    std::atomic_bool abandoned=false;
     std::atomic_int ready=0,choice=0;
     DWORD modifiers=0;
     int count=0;
@@ -23,6 +24,7 @@ struct ShellChannel {
 };
 
 ShellSession::~ShellSession() {
+    if (channel && !channel->choice) channel->abandoned=true;
     if (signal) SetEvent(signal.get());
     if (channel) {
         if (const HWND owner=channel->tracking.load()) {
@@ -236,9 +238,12 @@ int serve(ShellChannel& channel,const Path& directory,const vector<Path>& paths)
     const bool suggestions=channel.mode==ShellMode::Suggestions;
     // 超时只覆盖扩展枚举，不打断用户正在操作的菜单、对话框或文件任务。
     HANDLE watchdog{};
-    CreateTimerQueueTimer(&watchdog,nullptr,[](PVOID,BOOLEAN) {
-        TerminateProcess(GetCurrentProcess(),ERROR_TIMEOUT);
-    },nullptr,8000,0,WT_EXECUTEONLYONCE);
+    struct Deadline { ShellChannel& channel; ULONGLONG until; } deadline{channel,GetTickCount64()+8000};
+    CreateTimerQueueTimer(&watchdog,nullptr,[](PVOID data,BOOLEAN) {
+        const auto& limit=*static_cast<Deadline*>(data);
+        if (limit.channel.abandoned || GetTickCount64()>=limit.until)
+            TerminateProcess(GetCurrentProcess(),ERROR_TIMEOUT);
+    },&deadline,250,250,WT_EXECUTEDEFAULT);
     const bool directorySelected=!suggestions && paths.size()==1 && PathIsDirectoryW(paths.front().c_str());
     const bool archive=suggestions && paths.size()==1 && canExtract(paths.front());
     if (archive) {
@@ -265,6 +270,7 @@ int serve(ShellChannel& channel,const Path& directory,const vector<Path>& paths)
     if (SUCCEEDED(hr) && suggestions) readShortcuts(native,context.Get(),channel,paths.size(),archive);
     UINT choice=0;
     if (watchdog) DeleteTimerQueueTimer(nullptr,watchdog,INVALID_HANDLE_VALUE);
+    if (channel.abandoned) return 0;
     if (suggestions) {
         channel.ready=2;
         winrt::handle parent(OpenProcess(SYNCHRONIZE,FALSE,channel.parent));

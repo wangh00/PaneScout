@@ -1,6 +1,7 @@
 #include "ui/glass.h"
 #include "ids.h"
 #include <unordered_map>
+#include <regex>
 
 struct Input {
     LPCWSTR title;
@@ -62,6 +63,7 @@ bool identity(const Path& path,DWORD& volume,Bytes& id,BY_HANDLE_FILE_INFORMATIO
 
 struct RenameDialog {
     Changes& changes;
+    Window& owner;
     DialogShade shade;
     vector<bool> folders;
     std::unordered_set<wstring> originals;
@@ -71,32 +73,50 @@ struct RenameDialog {
     void update(HWND dialog) {
         const auto field=[&](int control){return controlText(GetDlgItem(dialog,control));};
         const auto find=field(ID_FROM), replace=field(ID_TO), prefix=field(ID_PREFIX), suffix=field(ID_SUFFIX);
+        const bool pattern=IsDlgButtonChecked(dialog,ID_REGEX) && !find.empty();
+        const auto remove=field(ID_DROP_CHARS);
+        const auto extension=field(ID_NEW_EXT);
+        const auto mode=SendDlgItemMessageW(dialog,ID_CASE,CB_GETCURSEL,0,0);
         const bool numbered=IsDlgButtonChecked(dialog,ID_NUMBER);
         const bool dated=IsDlgButtonChecked(dialog,ID_DATE);
         const auto start=GetDlgItemInt(dialog,ID_START,nullptr,FALSE);
         const auto digits=std::clamp(GetDlgItemInt(dialog,ID_DIGITS,nullptr,FALSE),1u,10u);
         const auto list=GetDlgItem(dialog,ID_ROWS);
         std::unordered_map<wstring,unsigned> targets;
-        for (size_t i=0;i<changes.size();++i) {
-            auto& change=changes[i];
-            const auto name=change.before.filename();
-            wstring stem=folders[i]?name.wstring():name.stem().wstring();
-            if (!find.empty()) {
-                size_t pos=0;
-                while ((pos=stem.find(find,pos))!=wstring::npos) {
-                    stem.replace(pos,find.size(),replace);
-                    pos+=replace.size();
+        std::wregex expression;
+        try {
+            if (pattern) expression.assign(find);
+            for (size_t i=0;i<changes.size();++i) {
+                auto& change=changes[i];
+                const auto name=change.before.filename();
+                wstring stem=folders[i]?name.wstring():name.stem().wstring();
+                if (pattern) stem=std::regex_replace(stem,expression,replace);
+                if (!pattern && !find.empty()) {
+                    size_t pos=0;
+                    while ((pos=stem.find(find,pos))!=wstring::npos) {
+                        stem.replace(pos,find.size(),replace);
+                        pos+=replace.size();
+                    }
                 }
+                if (!remove.empty()) std::erase_if(stem,[&](wchar_t c){return remove.find(c)!=wstring::npos;});
+                if (mode==1) CharUpperBuffW(stem.data(),DWORD(stem.size()));
+                if (mode==2) CharLowerBuffW(stem.data(),DWORD(stem.size()));
+                auto next=prefix+stem+suffix;
+                if (dated) next+=date;
+                if (numbered) {
+                    const auto number=to_wstring(start+i);
+                    next+=L"_"+wstring(digits>number.size()?digits-number.size():0,L'0')+number;
+                }
+                if (!folders[i] && extension.empty()) next+=name.extension().wstring();
+                if (!folders[i] && !extension.empty() && extension!=L".")
+                    next+=(extension.front()==L'.'?L"":L".")+extension;
+                change.after=validName(next)?change.before.parent_path()/next:Path{};
+                ++targets[lower(change.after.wstring())];
             }
-            auto next=prefix+stem+suffix;
-            if (dated) next+=date;
-            if (numbered) {
-                const auto number=to_wstring(start+i);
-                next+=L"_"+wstring(digits>number.size()?digits-number.size():0,L'0')+number;
-            }
-            if (!folders[i]) next+=name.extension().wstring();
-            change.after=validName(next)?change.before.parent_path()/next:Path{};
-            ++targets[lower(change.after.wstring())];
+        } catch (const std::regex_error&) {
+            SetDlgItemTextW(dialog,ID_HINT,tr(Text::InvalidRegex));
+            EnableWindow(GetDlgItem(dialog,IDOK),FALSE);
+            return;
         }
         int errors=0, changed=0;
         SendMessageW(list,WM_SETREDRAW,FALSE,0);
@@ -116,7 +136,7 @@ struct RenameDialog {
         }
         SendMessageW(list,WM_SETREDRAW,TRUE,0);
         InvalidateRect(list,nullptr,TRUE);
-        const auto message=errors?to_wstring(errors)+tr(Text::Conflicts):tr(Text::Renaming)+to_wstring(changed)+tr(Text::KeepExtensions);
+        const auto message=errors?to_wstring(errors)+tr(Text::Conflicts):tr(Text::Renaming)+to_wstring(changed)+(extension.empty()?tr(Text::KeepExtensions):L"");
         SetDlgItemTextW(dialog,ID_HINT,message.c_str());
         EnableWindow(GetDlgItem(dialog,IDOK),!errors && changed);
     }
@@ -136,6 +156,14 @@ static INT_PTR CALLBACK renameProc(HWND dialog,UINT msg,WPARAM w,LPARAM l) {
         SetDlgItemTextW(dialog,ID_LABEL_DIGITS,tr(Text::Digits));
         SetDlgItemTextW(dialog,ID_DATE,tr(Text::AddDate));
         SetDlgItemTextW(dialog,ID_NUMBER,tr(Text::Numbering));
+        SetDlgItemTextW(dialog,ID_REGEX,tr(Text::PatternMode));
+        SetDlgItemTextW(dialog,ID_DROP_LABEL,tr(Text::RemoveChars));
+        SetDlgItemTextW(dialog,ID_EXT_LABEL,tr(Text::NewExt));
+        SendDlgItemMessageW(dialog,ID_NEW_EXT,EM_SETCUEBANNER,TRUE,LPARAM(tr(Text::ExtTip)));
+        for (auto key:{Text::MatchCaseKeep,Text::ToUpperCase,Text::ToLowerCase})
+            SendDlgItemMessageW(dialog,ID_CASE,CB_ADDSTRING,0,LPARAM(tr(key)));
+        SendDlgItemMessageW(dialog,ID_CASE,CB_SETCURSEL,0,0);
+        plan.owner.preset(dialog,0,true);
         SetDlgItemTextW(dialog,IDOK,tr(Text::Apply));
         SetDlgItemTextW(dialog,IDCANCEL,tr(Text::Cancel));
         SetDlgItemInt(dialog,ID_START,1,FALSE);
@@ -168,12 +196,19 @@ static INT_PTR CALLBACK renameProc(HWND dialog,UINT msg,WPARAM w,LPARAM l) {
         EndDialog(dialog,LOWORD(w));
         return TRUE;
     }
-    if (plan.ready && (HIWORD(w)==EN_CHANGE || HIWORD(w)==BN_CLICKED)) plan.update(dialog);
+    if (!plan.ready) return TRUE;
+    const int id=LOWORD(w);
+    if ((id==ID_RULES && HIWORD(w)==CBN_SELCHANGE) || id==ID_RULE_SAVE || id==ID_RULE_DELETE) {
+        plan.ready=false;
+        plan.owner.preset(dialog,id,true);
+        plan.ready=true;
+    }
+    if (HIWORD(w)==EN_CHANGE || HIWORD(w)==BN_CLICKED || HIWORD(w)==CBN_SELCHANGE) plan.update(dialog);
     return TRUE;
 }
 
 static bool editNames(HWND parent,const vector<Path>& paths,Changes& changes) {
-    RenameDialog plan{changes};
+    RenameDialog plan{changes,*reinterpret_cast<Window*>(GetWindowLongPtrW(parent,GWLP_USERDATA))};
     SYSTEMTIME time;
     GetLocalTime(&time);
     wchar_t date[24];

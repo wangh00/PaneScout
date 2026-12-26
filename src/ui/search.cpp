@@ -367,7 +367,9 @@ struct DialogPanel {
                 const int y=82+i*46;
                 button(languages[i],box(22,y,410,y+42));
             }
-            button(ID_REOPEN,box(22,304,410,346));
+            button(ID_REOPEN,box(22,283,410,325));
+            button(ID_TAB_DEFAULT,box(22,332,410,374));
+            button(ID_START_SPACE,box(22,381,410,423));
             const int files[]{ID_HIDDEN,ID_PROTECTED,ID_EXTENSIONS,ID_COMPACT};
             for (int i=0;i<4;++i) {
                 const int y=80+i*48;
@@ -644,7 +646,13 @@ struct DialogPanel {
         }
         ShowWindow(GetDlgItem(dialog,IDOK),page==ID_UPDATES || customize?SW_HIDE:SW_SHOWNA);
         updateControls();
-        ShowWindow(GetDlgItem(dialog,ID_REOPEN),main?SW_SHOWNA:SW_HIDE);
+        for (int id:{ID_REOPEN,ID_TAB_DEFAULT,ID_START_SPACE})
+            ShowWindow(GetDlgItem(dialog,id),main?SW_SHOWNA:SW_HIDE);
+        const auto target=owner.newTabPath.empty()?wstring(tr(Text::Current)):
+            owner.newTabPath==L"computer:"?wstring(tr(Text::Computer)):owner.newTabPath.native();
+        SetDlgItemTextW(dialog,ID_TAB_DEFAULT,(tr(Text::TabStart)+wstring(L"    ")+target).c_str());
+        SetDlgItemTextW(dialog,ID_START_SPACE,(tr(Text::StartSpace)+wstring(L"    ")+
+            (owner.startSpace.empty()?tr(Text::NoDefault):owner.startSpace.c_str())).c_str());
         for (int id=ID_SIMPLIFIED;id<=ID_SYSTEM;++id)
             ShowWindow(GetDlgItem(dialog,id),main?SW_SHOWNA:SW_HIDE);
         for (int id:{ID_HIDDEN,ID_PROTECTED,ID_EXTENSIONS,ID_COMPACT})
@@ -760,7 +768,44 @@ struct DialogPanel {
         if (id==ID_HIDDEN) owner.command(Hidden);
         if (id==ID_EXTENSIONS) owner.command(Extensions);
         if (id==ID_COMPACT) owner.command(Compact);
+        if (id==ID_TAB_DEFAULT || id==ID_START_SPACE) {
+            const auto menu=CreatePopupMenu();
+            const bool tab=id==ID_TAB_DEFAULT;
+            if (tab) {
+                AppendMenuW(menu,MF_STRING,1,tr(Text::Current));
+                AppendMenuW(menu,MF_STRING,2,tr(Text::Computer));
+                AppendMenuW(menu,MF_STRING,3,tr(Text::PickPath));
+            }
+            if (!tab) {
+                AppendMenuW(menu,MF_STRING,1,tr(Text::NoDefault));
+                for (size_t i=0;i<owner.spaces.size();++i)
+                    AppendMenuW(menu,MF_STRING,i+2,owner.spaces[i].name.c_str());
+            }
+            RECT box;
+            GetWindowRect(GetDlgItem(dialog,id),&box);
+            const int chosen=TrackPopupMenu(menu,TPM_RETURNCMD|TPM_NONOTIFY,box.left,box.bottom,0,dialog,nullptr);
+            DestroyMenu(menu);
+            if (!chosen) return;
+            if (tab) {
+                const auto path=chosen==3?chooseFolder(dialog,tr(Text::PickPath)):Path{};
+                if (chosen==3 && path.empty()) return;
+                owner.newTabPath=chosen==2?Path(L"computer:"):path;
+                owner.saveSettings(L"newTabPath");
+            }
+            if (!tab) {
+                owner.startSpace=chosen==1?L"":owner.spaces[chosen-2].name;
+                owner.saveSettings(L"startupSpace");
+                if (chosen>1 && owner.reopenWindows) {
+                    owner.reopenWindows=false;
+                    owner.saveSettings(L"reopenWindows");
+                }
+            }
+        }
         if (id==ID_REOPEN) {
+            if (!owner.reopenWindows && !owner.startSpace.empty()) {
+                owner.startSpace.clear();
+                owner.saveSettings(L"startupSpace");
+            }
             owner.reopenWindows=!owner.reopenWindows;
             owner.saveSettings(L"reopenWindows");
         }
@@ -892,7 +937,7 @@ struct DialogPanel {
                 label(dc,r,controlText(draw.hwndItem),id==page?owner.strong:owner.font,id==page?ink:muted);
                 return;
             }
-            if (id>=ID_MOTION && id<=ID_HISTORY_PAGE) {
+            if ((id>=ID_MOTION && id<=ID_HISTORY_PAGE) || id==ID_TAB_DEFAULT || id==ID_START_SPACE) {
                 owner.glass(dc,r,Material::Input);
                 if (id==ID_TINT) {
                     const int x=r.right-px(19),y=r.bottom/2;

@@ -242,6 +242,7 @@ void enumerate(Analysis& job,const Path& root,Remote* remote,Visit visit) {
         if (isRemote(folder)) {
             for (const auto& row:remote->list(folder)) {
                 if (visibilityOf(row.attributes)&~job.hidden) continue;
+                if (!job.exclude.empty() && PathMatchSpecW(row.name.c_str(),job.exclude.c_str())) continue;
                 ++job.scanned;
                 if (!row.etag.empty()) job.remoteTags.emplace(row.path(),row.etag);
                 visit(row.path(),row.size,row.attributes,row.modified);
@@ -250,6 +251,7 @@ void enumerate(Analysis& job,const Path& root,Remote* remote,Visit visit) {
             continue;
         }
         const auto error=readFolder(job,folder,job.skipped,[&](LPCWSTR name,Bytes size,DWORD flags,FILETIME modified) {
+            if (!job.exclude.empty() && PathMatchSpecW(name,job.exclude.c_str())) return;
             auto path=folder/name;
             visit(path,size,flags,modified);
             if (flags&FILE_ATTRIBUTE_DIRECTORY) stack.push_back(std::move(path));
@@ -383,6 +385,11 @@ void compareTrees(Analysis& job,vector<BYTE>& buffers) {
         row.difference=Difference::Equal;
         if (row.directory()) return;
         ++job.checked;
+        if (job.quick) {
+            if (row.size!=size || CompareFileTime(&row.modified,&modified)!=0)
+                row.difference=Difference::Content;
+            return;
+        }
         if (remote && row.size==size) {
             Reader local(remoteLeft?path:row.path,size);
             row.difference=Difference::Unreadable;
@@ -484,7 +491,86 @@ void Analysis::retryFolders(vector<Path> paths) {
     ready=true;
 }
 
+void TextComparison::align(const std::atomic_bool& cancelled) {
+    const auto& left=lines[0];
+    const auto& right=lines[1];
+    const int n=int(left.size()),m=int(right.size());
+    rows.reserve(std::max(n,m));
+    int start=0;
+    while (start<n && start<m && left[start]==right[start]) {
+        rows.push_back({start,start,false});
+        ++start;
+    }
+    int a=n,b=m;
+    while (a>start && b>start && left[a-1]==right[b-1]) {
+        --a;
+        --b;
+    }
+
+    // Hunt–Szymanski: align common lines without allocating a rectangular diff matrix.
+    struct Match { int left,right,previous; };
+    vector<Match> matches;
+    vector<int> tails;
+    std::unordered_map<std::wstring_view,vector<int>> positions;
+    for (int j=start;j<b && !cancelled;++j) positions[right[j]].push_back(j);
+    const size_t maxRepeats=std::clamp(1000000/std::max(1,a-start),8,256);
+    for (int i=start;i<a && !cancelled;++i) {
+        const auto found=positions.find(left[i]);
+        if (found==positions.end() || found->second.size()>maxRepeats) continue;
+        const auto& offsets=found->second;
+        for (auto pos=offsets.rbegin();pos!=offsets.rend();++pos) {
+            const auto end=std::lower_bound(tails.begin(),tails.end(),*pos,
+                [&](int index,int j){return matches[index].right<j;});
+            if (end!=tails.end() && matches[*end].right==*pos) continue;
+            matches.push_back({i,*pos,end==tails.begin()?-1:*(end-1)});
+            const int index=int(matches.size())-1;
+            if (end==tails.end()) {
+                tails.push_back(index);
+                continue;
+            }
+            *end=index;
+        }
+    }
+    if (cancelled) return;
+    for (int i=int(tails.size())-1;i>0;--i) tails[i-1]=matches[tails[i]].previous;
+    int x=start,y=start;
+    const auto gap=[&](int stopLeft,int stopRight) {
+        while (x<stopLeft && y<stopRight) {
+            const bool changed=left[x]!=right[y];
+            rows.push_back({x++,y++,changed});
+            modified+=changed;
+        }
+        while (x<stopLeft) {
+            rows.push_back({x++,-1,true});
+            ++removed;
+        }
+        while (y<stopRight) {
+            rows.push_back({-1,y++,true});
+            ++inserted;
+        }
+    };
+    for (const auto index:tails) {
+        gap(matches[index].left,matches[index].right);
+        rows.push_back({x++,y++,false});
+    }
+    gap(a,b);
+    while (x<n) rows.push_back({x++,y++,false});
+}
+
 void Analysis::run() {
+    if (tool==Tool::TextDiff) {
+        text=std::make_unique<TextComparison>();
+        for (int side=0;side<2 && !cancelled;++side) {
+            const auto& path=side?right:root;
+            const auto status=text->read(side,path,cancelled);
+            if (status==Text::Completed) continue;
+            issue=path.filename().native()+L"    "+tr(status);
+            break;
+        }
+        if (issue.empty() && !cancelled) text->align(cancelled);
+        ready=true;
+        return;
+    }
     if (tool==Tool::Space) {
         measureSpace(*this);
         ready=true;

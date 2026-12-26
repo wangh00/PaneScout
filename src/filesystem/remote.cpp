@@ -161,7 +161,7 @@ struct Exchange {
 
     static int tick(void* opaque,curl_off_t,curl_off_t downloaded,curl_off_t,curl_off_t uploaded) {
         auto& self=*static_cast<Exchange*>(opaque);
-        if (self.progress) self.progress->bytes=self.start+std::max(downloaded,uploaded);
+        if (self.progress && !self.progress->progress(self.start+std::max(downloaded,uploaded))) return 1;
         return !self.running();
     }
 };

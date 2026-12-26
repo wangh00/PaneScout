@@ -73,6 +73,7 @@ struct Query {
     Bytes minimum = 0, maximum = 0;
     unsigned days = 0;
     wstring content;
+    bool flat=false;
 };
 
 struct MediaInfo {
@@ -112,6 +113,8 @@ struct Batch {
     void relocateColumn(const Entry* from,const Entry* to,MediaValues& destination);
     std::unordered_set<wstring> otherTypes;
     wstring status, hint;
+    ChangedPaths replaced;
+    bool offline=false;
     vector<std::pair<Path,Bytes>> folderTotals;
     unsigned includeHidden=0;
     vector<Entry> items;
@@ -181,8 +184,10 @@ struct SearchPage {
 };
 
 bool containsText(const Entry& entry,const wstring& content,const Scan& scan,unsigned& skipped);
+void mergeChanges(vector<const Entry*>& rows,Batch& changes,int column,bool descending,bool mixed);
 bool sortRows(vector<const Entry*>& rows, int column, bool descending, HANDLE cancelled, bool mixFolders=false,
               const MediaValues* media=nullptr);
 wstring attributeText(DWORD flags);
+bool networkSnapshot(const Path& root,unsigned hidden,DWORD error,Batch* listing=nullptr);
 void readDirectory(HWND window, int side, std::shared_ptr<Scan> scan, Path root,
                    unsigned hidden, int column, bool descending, bool recursive, Query query, bool downloads);

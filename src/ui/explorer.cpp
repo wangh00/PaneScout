@@ -294,7 +294,11 @@ void Window::networkReady() {
     const auto request=std::move(networkRequest);
     InvalidateRect(hwnd,nullptr,FALSE);
     if (closing || request->side!=active) return;
-    if (FAILED(request->status)) return showError(hwnd,errorText(request->status));
+    if (FAILED(request->status)) {
+        if (!request->server && networkSnapshot(request->path,hidden,HRESULT_CODE(request->status)))
+            return navigate(request->path);
+        return showError(hwnd,errorText(request->status));
+    }
     if (!request->shortcut.empty() && !(request->attributes&FILE_ATTRIBUTE_DIRECTORY)) {
         if (INT_PTR(ShellExecuteW(hwnd,nullptr,request->shortcut.c_str(),nullptr,nullptr,SW_SHOWNORMAL))<=32)
             showError(hwnd,errorText(GetLastError()));
