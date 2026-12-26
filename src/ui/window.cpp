@@ -208,6 +208,8 @@ void Pane::stop(bool keepIndex) {
     headings.clear();
     restoringResults=false;
     scan.reset();
+    scanned=skipped=0;
+    stopped=limited=failed=false;
     rebuilding = false;
     loading = false;
 }
@@ -297,6 +299,30 @@ void Pane::consume() {
     }
     scan->space.notify_one();
     auto& tab = current();
+    if (loading && order.empty() && batches.empty() && scan->unreachable.exchange(false)) {
+        Batch cached;
+        snapshotOnly=true;
+        summary=tr(Text::ShareSlow);
+        if (networkSnapshot(tab.path,scan->hidden,ERROR_BAD_NETPATH,&cached)) {
+            scan->storage.push_back(std::move(cached.items));
+            for (const auto& item:scan->storage.back()) order.push_back(&item);
+            summary=tr(Text::OfflineSnapshot)+wstring(tr(Text::Reconnecting));
+            rebuild(true);
+        }
+        SetWindowTextW(empty,summary.c_str());
+        EnableWindow(list,FALSE);
+        InvalidateRect(GetParent(list),nullptr,FALSE);
+    }
+    if (loading && snapshotOnly && !batches.empty()) {
+        ListView_SetItemCount(list,0);
+        visible.clear();
+        order.clear();
+        scan->storage.clear();
+        summary.clear();
+        snapshotOnly=false;
+        EnableWindow(list,TRUE);
+        InvalidateRect(GetParent(list),nullptr,FALSE);
+    }
     for (auto& batch : batches) {
         if (!batch.replaced.empty()) {
             remember();
@@ -317,7 +343,7 @@ void Pane::consume() {
             appendPage();
             continue;
         }
-        if (tab.fast) {
+        if (tab.fast && (!scan->textQuery || !batch.hint.empty())) {
             for (const auto& [path,bytes]:batch.folderTotals)
                 folderSizes.remember(path,{bytes,GetTickCount64(),batch.includeHidden});
             summary=std::move(batch.status);
@@ -352,11 +378,11 @@ void Pane::consume() {
         if (!batch.finished) {
             if (batch.items.empty()) continue;
             scan->storage.push_back(std::move(batch.items));
-            const bool prefiltered=tab.recursive && scan->criteria==tab;
+            const bool prefiltered=tab.searching() && scan->criteria==tab;
             for (auto& item : scan->storage.back()) {
-                if (tab.recursive && order.size()>=tab.resultLimit) break;
+                if (tab.searching() && order.size()>=tab.resultLimit) break;
                 order.push_back(&item);
-                if (prefiltered || (tab.filters.empty() && (tab.filter.empty() || StrStrIW(item.name.c_str(),tab.filter.c_str()))))
+                if (prefiltered || (tab.filters.empty() && (tab.filter.empty() || matchesName(item.name,tab.filter))))
                     visible.push_back(&item);
             }
             ListView_SetItemCountEx(list, static_cast<int>(visible.size()), LVSICF_NOINVALIDATEALL | LVSICF_NOSCROLL);
@@ -365,7 +391,7 @@ void Pane::consume() {
         }
         loading = false;
         if (batch.error) summary=batch.status.empty()?errorText(batch.error):std::move(batch.status);
-        if (batch.error && scan->network && !tab.recursive && batch.error!=ERROR_ACCESS_DENIED &&
+        if (batch.error && scan->network && !tab.searching() && batch.error!=ERROR_ACCESS_DENIED &&
             batch.error!=ERROR_NETWORK_ACCESS_DENIED && batch.error!=ERROR_LOGON_FAILURE)
             summary+=tr(Text::Reconnecting);
         failed = batch.error != 0;
@@ -375,7 +401,7 @@ void Pane::consume() {
             EnableWindow(list,FALSE);
         }
         SetWindowTextW(empty, failed ? summary.c_str() :
-            (tab.recursive || !tab.filter.empty() ? tr(Text::NoMatch) : tr(Text::EmptyFolder)));
+            (tab.searching() || !tab.filter.empty() ? tr(Text::NoMatch) : tr(Text::EmptyFolder)));
         if (ListView_GetSelectedCount(list) || ListView_GetTopIndex(list) > 0) remember();
         if (!batch.items.empty()) {
             // The worker has finished. Rows outside the reserved replacement buffer belong to our mutable storage.
@@ -1128,6 +1154,8 @@ void Window::paint(HDC dc) {
         const int y=content.bottom;
         fill(dc,{content.left,y,width,y+px(36)},panel);
         wstring taskTitle=tr(Text::TaskCount) + to_wstring(history.size()) + tr(Text::Records);
+        const auto running=std::ranges::count(jobs,true,&Job::started);
+        const auto waiting=jobs.size()-running;
         if (!jobs.empty()) {
             const auto& job=jobs.front();
             const auto verb=job.action==Cut?tr(Text::Moving):tr(Text::Copying);
@@ -1137,7 +1165,6 @@ void Window::paint(HDC dc) {
             if (job.action==Restore) taskTitle=tr(Text::RestoreItems);
             if (job.action==Shortcut) taskTitle=tr(Text::CreateShortcut);
             if (job.action==Extract) taskTitle=tr(Text::Extracting)+job.target.wstring();
-            if (jobs.size()>1) taskTitle=to_wstring(jobs.size()-1)+tr(Text::Queued)+taskTitle;
         }
         int right=width-px(86);
         const bool stream=transfer && (jobs.front().action==Copy || jobs.front().action==Cut);
@@ -1152,7 +1179,7 @@ void Window::paint(HDC dc) {
             const bool enabled=!transfer->cancelled;
             button(dc,{right-px(90),y,right,y+px(34)},CancelJob,active,0,L"\uE71A",tr(Text::Cancel),false,enabled);
             right-=px(92);
-            const bool canPause=stream || deleting;
+            const bool canPause=jobs.front().started && (stream || deleting);
             if (canPause) button(dc,{right-px(100),y,right,y+px(34)},PauseJob,active,0,paused?L"\uE768":L"\uE769",
                    tr(paused?Text::ResumeJob:Text::PauseJob),paused,enabled);
             if (canPause) right-=px(106);
@@ -1197,6 +1224,8 @@ void Window::paint(HDC dc) {
                 right-=px(162);
             }
         }
+        if (waiting) taskTitle=to_wstring(waiting)+tr(Text::Queued)+taskTitle;
+        if (running>1) taskTitle=to_wstring(running)+tr(Text::RunningJobs)+taskTitle;
         if (right>content.left+px(16))
             label(dc,{content.left+px(16),y,right,y+px(34)},taskTitle,strong,ink);
         button(dc,{width-px(80),y,width-px(36),y+px(36)},QueueMenu,active,0,L"\uE712",L"");
@@ -1222,17 +1251,17 @@ void Window::paint(HDC dc) {
             status+=formatSize(p.selectionBytes);
         }
     }
-    if (p.current().recursive && !p.failed) {
+    if (p.scan && (p.current().recursive || p.scan->textQuery) && !p.failed) {
         status+=L"    ";
         if (p.stopped) status+=tr(Text::StoppedInfo);
         status+=tr(Text::Scanned)+to_wstring(p.scanned)+tr(Text::Items);
         if (p.skipped) status+=tr(Text::Skip)+to_wstring(p.skipped)+
-            tr(p.current().query.content.empty()?Text::Directories:Text::Items);
-        if (!p.current().query.content.empty()) status+=L"    “"+p.current().query.content+L"”";
+            tr(p.scan->textQuery || !p.current().query.content.empty()?Text::Items:Text::Directories);
+        if (p.current().recursive && !p.current().query.content.empty()) status+=L"    “"+p.current().query.content+L"”";
     }
     if (p.snapshotOnly) status=p.summary+L"    "+status;
     if (!p.snapshotOnly && !p.summary.empty()) status += L"    " + p.summary;
-    if (networkRequest) status=tr(Text::Reading)+wstring(L"  ")+networkRequest->path.native()+L"    Esc";
+    if (networkRequest) status=tr(networkRequest->unreachable?Text::ShareSlow:Text::Reading)+wstring(L"  ")+networkRequest->path.native()+L"    Esc";
     label(dc,{sidebar.right+px(16),bottom,edge-(more?px(128):0),client.bottom},status,captionFont,muted);
     wstring right = dual ? (active ? tr(Text::RightPane) : tr(Text::LeftPane)) : L"";
     if (paired) right=tr(Text::PairNav)+wstring(L" · ")+right;
@@ -1279,6 +1308,7 @@ void Window::start(int side, bool rebuildIndex, std::shared_ptr<Scan> previousSc
     KillTimer(hwnd,90+side);
     KillTimer(hwnd,95+side);
     KillTimer(hwnd,40+side);
+    KillTimer(hwnd,103+side);
     KillTimer(hwnd,50+side);
     KillTimer(hwnd,56+side);
     KillTimer(hwnd,58+side);
@@ -1308,7 +1338,7 @@ void Window::start(int side, bool rebuildIndex, std::shared_ptr<Scan> previousSc
         if (t.scope==1) roots=fixedRoots();
         if (t.scope>1) roots.emplace_back(wstring(1,wchar_t(t.scope))+L":\\");
     }
-    const bool reuse=t.fast && p.engine && p.engine->matches(roots);
+    const bool reuse=t.fast && p.engine && p.engine->exclusions==indexExclusions && p.engine->matches(roots);
     const bool keepForBack=p.engine && !t.searching() && !t.previous.empty() && t.previous.back().fast;
     KillTimer(hwnd,70+side);
     // 只保留一层目录的索引，短时间内后退时无需重新装载或遍历。
@@ -1316,12 +1346,7 @@ void Window::start(int side, bool rebuildIndex, std::shared_ptr<Scan> previousSc
     p.stop(reuse || keepForBack);
     arrangeView(p);
     p.summary.clear();
-    p.scanned=0;
-    p.skipped=0;
-    p.stopped=false;
-    p.limited=false;
     p.loading = true;
-    p.failed = false;
     if (p.snapshotOnly) {
         p.snapshotOnly=false;
         EnableWindow(p.list,TRUE);
@@ -1358,7 +1383,7 @@ void Window::start(int side, bool rebuildIndex, std::shared_ptr<Scan> previousSc
         if (item.fmt!=previous) Header_SetItem(header,i,&item);
     }
     if (t.fast) {
-        if (!reuse) p.engine=FastSearch::acquire(data/L"Index",std::move(roots));
+        if (!reuse) p.engine=FastSearch::acquire(data/L"Index",std::move(roots),indexExclusions);
         queryIndex(side,rebuildIndex);
     }
     if (!t.fast) {
@@ -1371,6 +1396,8 @@ void Window::start(int side, bool rebuildIndex, std::shared_ptr<Scan> previousSc
             }
         }
         if (isRemote(t.path)) std::thread(remoteDirectory,hwnd,side,p.scan,t.path,hidden,t.sort,t.descending).detach();
+        if (!t.recursive && !isRemote(t.path) && (PathIsUNCW(t.path.c_str()) || PathIsNetworkPathW(t.path.c_str())))
+            SetTimer(hwnd,103+side,400,nullptr);
         if (!isRemote(t.path)) std::thread(readDirectory,hwnd,side,p.scan,t.path,hidden,t.sort,t.descending,t.recursive,t.query,t.downloads).detach();
     }
     if (side==active) {
@@ -1539,7 +1566,19 @@ void Window::queryIndex(int side,bool rebuild) {
             if (mask) p.scan->tagged[lower(path.parent_path().native())][lower(path.filename().native())]=mask;
         }
     }
-    p.engine->submit(&p,hwnd,side,{p.scan,t.expression,t.sort,t.descending,hidden},rebuild);
+    SearchRequest request{p.scan,t.expression,t.sort,t.descending,hidden};
+    if (request.searchesContent()) {
+        if (t.scope) {
+            p.loading=false;
+            SetWindowTextW(p.empty,tr(Text::ContentScope));
+            ShowWindow(p.empty,SW_SHOWNA);
+            return;
+        }
+        p.scan->textQuery=true;
+        std::thread(searchContent,hwnd,side,t.path,std::move(request)).detach();
+        return;
+    }
+    p.engine->submit(&p,hwnd,side,std::move(request),rebuild);
 }
 
 void Window::refresh(int side) {
@@ -2039,6 +2078,7 @@ LRESULT Window::message(UINT msg, WPARAM w, LPARAM l) {
     }
     case WM_SIZE:
         if (launchMotion.duration) finishLaunch();
+        if (w==SIZE_MINIMIZED) trimImages(true);
         if (w==SIZE_MINIMIZED)
             for (auto& p:panes) if (p.sizing && !p.manualSize) p.sizing->cancelled=true;
         if (w!=SIZE_MINIMIZED && log) {
@@ -2340,10 +2380,10 @@ LRESULT Window::message(UINT msg, WPARAM w, LPARAM l) {
             p.stop(true);
             p.loading=true;
             p.summary.clear();
-            queryIndex(side);
             ShowWindow(p.empty,SW_HIDE);
+            queryIndex(side);
             if (preview) schedulePreview();
-            if (hadSelection || preview) InvalidateRect(hwnd,nullptr,FALSE);
+            if (hadSelection || preview || !p.loading) InvalidateRect(hwnd,nullptr,FALSE);
             return 0;
         }
         if (HIWORD(w)==EN_CHANGE && id>=220) {
@@ -2528,6 +2568,30 @@ LRESULT Window::message(UINT msg, WPARAM w, LPARAM l) {
         tick();
         return 0;
     case WM_TIMER:
+        if (w==102) {trimImages(false);return 0;}
+        if (w==105) {
+            KillTimer(hwnd,w);
+            if (networkRequest) std::thread([request=networkRequest,window=hwnd] {
+                if (!request->ready && smbUnreachable(request->path)) {
+                    request->unreachable=true;
+                    PostMessageW(window,NetworkReady,0,0);
+                }
+            }).detach();
+            return 0;
+        }
+        if (w==103 || w==104) {
+            KillTimer(hwnd,w);
+            const auto side=int(w)-103;
+            auto& p=panes[side];
+            if (!p.scan || !p.loading || !p.visible.empty()) return 0;
+            std::thread([scan=p.scan,path=p.current().path,window=hwnd,side] {
+                if (smbUnreachable(path) && !scan->stopSearch) {
+                    scan->unreachable=true;
+                    PostMessageW(window,DirectoryReady,side,0);
+                }
+            }).detach();
+            return 0;
+        }
         if (w==95 || w==96) {
             KillTimer(hwnd,w);
             PostMessageW(hwnd,DirectoryReady,w-95,0);
@@ -2658,8 +2722,9 @@ LRESULT Window::message(UINT msg, WPARAM w, LPARAM l) {
             }
             if (!overflow && changes.empty()) return 0;
             invalidateIcons(overflow?nullptr:&changes);
-            if (overflow) folderSizes.invalidate(p.current().path);
-            if (!overflow)
+            const bool wholeFolder=overflow || changes.size()>32;
+            if (wholeFolder) folderSizes.invalidate(p.current().path);
+            if (!wholeFolder)
                 for (const auto& path:changes) folderSizes.invalidate(path);
             if (p.sizing && !p.manualSize && !p.sizing->checked.load()) p.sizing->cancelled=true;
             p.updateSizeRows();
@@ -2778,7 +2843,10 @@ LRESULT Window::message(UINT msg, WPARAM w, LPARAM l) {
         }
         return 0;
     case TransferProgress: InvalidateRect(hwnd,nullptr,FALSE); return 0;
-    case TransferReady: finishJob(); return 0;
+    case PlanReady:
+        for (auto window:liveWindows) window->runNext();
+        return 0;
+    case TransferReady: finishJob(unsigned(w)); return 0;
     case WM_DROPFILES: drop(reinterpret_cast<HDROP>(w)); return 0;
     case WM_CLOSE:
         if (transfer) {

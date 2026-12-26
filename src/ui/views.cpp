@@ -100,7 +100,7 @@ void Window::setFilter(int option) {
 }
 
 bool RowFilters::accepts(const Entry& entry,Bytes now,Bytes size,const MediaInfo* info) const {
-    if (!filter.empty() && !StrStrIW(entry.name.c_str(),filter.c_str())) return false;
+    if (!filter.empty() && !matchesName(entry.name,filter)) return false;
     for (const auto& [column,rule]:filters) {
         if (column>=9) break;
         const int n=rule.option-firstValue;
@@ -372,6 +372,8 @@ struct Tile {
     std::list<Tile*>::iterator position;
     HBITMAP image{};
     std::atomic_bool ready=false;
+    int rows[2]{-1,-1};
+    bool queued=false;
     ~Tile() { if (image) DeleteObject(image); }
 };
 
@@ -379,7 +381,10 @@ struct GridCache {
     std::map<Path,std::shared_ptr<Tile>,PathOrder> entries;
     std::mutex lock;
     std::deque<std::weak_ptr<Tile>> pending;
-    bool busy=false;
+    unsigned workers=0;
+    std::mutex networkReads;
+    int first[2]{-1,-1},last[2]{-1,-1};
+    std::weak_ptr<Scan> listing[2];
     size_t bytes=0;
     std::list<Tile*> recent;
 
@@ -391,12 +396,39 @@ struct GridCache {
         recent.erase(tile.position);
     }
 
+    void viewport(Pane& pane,int side) {
+        const auto start=pane.firstVisible();
+        RECT rect;
+        GetClientRect(pane.list,&rect);
+        const auto spacing=ListView_GetItemSpacing(pane.list,FALSE);
+        const auto end=start+(int(rect.bottom)/std::max(1,int(HIWORD(spacing)))+2)*pane.gridColumns();
+        const bool changed=listing[side].lock()!=pane.scan;
+        if (!changed && start==first[side] && end==last[side]) return;
+        listing[side]=pane.scan;
+        first[side]=start;
+        last[side]=end;
+        std::lock_guard guard(lock);
+        std::erase_if(pending,[&](auto& task) {
+            const auto tile=task.lock();
+            if (!tile) return true;
+            if (changed) tile->rows[side]=-1;
+            for (int i=0;i<2;++i)
+                if (!listing[i].expired() && tile->rows[i]>=first[i] && tile->rows[i]<last[i]) return false;
+            tile->queued=false;
+            return true;
+        });
+    }
+
     void enqueue(HWND hwnd,const std::shared_ptr<Tile>& tile,std::weak_ptr<GridCache> owner) {
         std::lock_guard guard(lock);
         pending.push_front(tile);
         if (pending.size()>256) std::erase_if(pending,[](const auto& task){return task.expired();});
-        if (busy) return;
-        busy=true;
+        tile->queued=true;
+        if (!workers) start(hwnd,owner);
+    }
+
+    void start(HWND hwnd,std::weak_ptr<GridCache> owner) {
+        ++workers;
         std::thread([owner,hwnd] {
             const auto hr=CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);
             SetThreadErrorMode(SEM_FAILCRITICALERRORS,nullptr);
@@ -408,7 +440,7 @@ struct GridCache {
                 {
                     std::lock_guard guard(cache->lock);
                     if (cache->pending.empty()) {
-                        cache->busy=false;
+                        --cache->workers;
                         break;
                     }
                     next=cache->pending.front().lock();
@@ -432,6 +464,14 @@ struct GridCache {
                     }
                     continue;
                 }
+                auto gate=diskReadGate(path);
+                if (PathIsUNCW(path.c_str()) || PathIsNetworkPathW(path.c_str())) gate=&cache->networkReads;
+                if (!gate && !path.empty()) {
+                    std::lock_guard guard(cache->lock);
+                    if (cache->workers<3 && cache->pending.size()>=3) cache->start(hwnd,owner);
+                }
+                std::unique_lock<std::mutex> turn;
+                if (gate) turn=std::unique_lock(*gate);
                 ComPtr<IShellItemImageFactory> factory;
                 if (!path.empty() && SUCCEEDED(SHCreateItemFromParsingName(path.c_str(),nullptr,IID_PPV_ARGS(&factory)))) {
                     if (!folder && disk) {
@@ -455,6 +495,28 @@ struct GridCache {
     }
 };
 
+void Window::trimImages(bool minimized) {
+    if (minimized) {
+        clearListFrame();
+        thumbnails.reset();
+        properties.reset();
+        KillTimer(hwnd,102);
+        return;
+    }
+    if (!thumbnails) {
+        KillTimer(hwnd,102);
+        return;
+    }
+    static const std::unique_ptr<void,decltype(&CloseHandle)> pressure(
+        CreateMemoryResourceNotification(LowMemoryResourceNotification),CloseHandle);
+    BOOL low=FALSE;
+    if (!QueryMemoryResourceNotification(pressure.get(),&low) || !low) return;
+    clearListFrame();
+    auto& cache=*thumbnails;
+    const auto keep=std::max(0,cache.last[0]-cache.first[0])+std::max(0,cache.last[1]-cache.first[1]);
+    while (cache.recent.size()>size_t(keep)) cache.erase(cache.recent.back()->path);
+}
+
 void Window::invalidateTiles(const ChangedPaths& paths) {
     for (const auto& path:paths) thumbnails->erase(path);
 }
@@ -463,6 +525,7 @@ LRESULT Window::drawGrid(Pane& p,NMLVCUSTOMDRAW& drawing) {
     const auto& paint=drawing.nmcd;
     const auto dc=paint.hdc;
     if (paint.dwDrawStage==CDDS_PREPAINT) {
+        if (thumbnails) thumbnails->viewport(p,int(&p-panes));
         if (wallpaper) paintPaper(p.list,dc,paint.rc);
         return CDRF_NOTIFYITEMDRAW;
     }
@@ -506,13 +569,18 @@ LRESULT Window::drawGrid(Pane& p,NMLVCUSTOMDRAW& drawing) {
         SelectObject(dc,old);
         DeleteObject(brush);
     }
-    if (!thumbnails) thumbnails=std::make_shared<GridCache>();
+    if (!thumbnails) {
+        thumbnails=std::make_shared<GridCache>();
+        thumbnails->viewport(p,int(&p-panes));
+        SetTimer(hwnd,102,5000,nullptr);
+    }
     auto& cache=*thumbnails;
     const auto path=entry.path();
     const int side=std::min(192,p.gridSide);
     const auto found=cache.entries.find(path);
     auto tile=found==cache.entries.end()?nullptr:found->second;
-    if (!p.scrolling && !p.failed && (!tile || tile->side<side || CompareFileTime(&tile->modified,&entry.modified))) {
+    const bool load=!p.scrolling && !p.failed && !p.snapshotOnly;
+    if (load && (!tile || tile->side<side || CompareFileTime(&tile->modified,&entry.modified))) {
         if (tile) cache.erase(path);
         while (cache.entries.size()>=1024 || cache.bytes+4*side*side>16*1024*1024)
             cache.erase(cache.recent.back()->path);
@@ -524,7 +592,10 @@ LRESULT Window::drawGrid(Pane& p,NMLVCUSTOMDRAW& drawing) {
         tile->position=cache.recent.insert(cache.recent.begin(),tile.get());
         cache.entries.emplace(path,tile);
         cache.bytes+=4*side*side;
-        cache.enqueue(hwnd,tile,thumbnails);
+    }
+    if (load && !tile->ready) {
+        tile->rows[&p-panes]=row;
+        if (!tile->queued) cache.enqueue(hwnd,tile,thumbnails);
     }
     if (tile) cache.recent.splice(cache.recent.begin(),cache.recent,tile->position);
     const int cy=top+p.gridSide/2+px(4);

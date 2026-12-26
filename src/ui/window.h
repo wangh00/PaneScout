@@ -220,6 +220,7 @@ struct PlaceItem {
     Path path;
 };
 
+constexpr UINT PlanReady=WM_APP+34;
 constexpr UINT NetworkReady=WM_APP+30, PinsReady=WM_APP+31;
 constexpr UINT ViewChanged=WM_APP+32, FileActionDone=WM_APP+33;
 constexpr UINT SettingsChanged=WM_APP+26, TagRenamed=WM_APP+28, TagsReviewed=WM_APP+29;
@@ -335,6 +336,8 @@ struct FolderSync {
     size_t replacements=0;
 };
 
+struct Transfer;
+struct TransferPlan;
 struct Job {
     Command action;
     vector<Path> sources;
@@ -354,6 +357,9 @@ struct Job {
     std::shared_ptr<FolderSync> sync;
     Bytes remoteRevision=0;
     bool retryRemote=false;
+    bool started=false;
+    std::shared_ptr<Transfer> progress;
+    std::shared_ptr<TransferPlan> plan;
     bool uses(const Path& root) const;
     void paths(const std::function<void(const Path&,bool)>& visit) const;
     std::shared_ptr<void> reserve() const;
@@ -471,6 +477,7 @@ struct Window {
         std::atomic_bool ready=false;
         HRESULT status=S_OK;
         DWORD attributes=0;
+        std::atomic_bool unreachable=false;
         PIDLIST_ABSOLUTE id=nullptr;
         ~NetworkRequest() { CoTaskMemFree(id); }
     };
@@ -575,6 +582,7 @@ struct Window {
     void compareOptions();
     wstring startSpace;
     Path newTabPath;
+    wstring indexExclusions;
     bool paired=false;
     Path pairRoot[2], following[2];
     void followPane();
@@ -711,6 +719,7 @@ struct Window {
     void updateCutClipboard();
     void resetIcons();
     void invalidateIcons(const ChangedPaths* paths=nullptr);
+    void trimImages(bool minimized);
     void invalidateTiles(const ChangedPaths& paths);
     void invalidateProperties(const ChangedPaths& paths);
     wstring typeName(const Path& path,DWORD attributes);
@@ -814,7 +823,7 @@ struct Window {
     LRESULT message(UINT msg, WPARAM w, LPARAM l);
     void queue(Job job);
     void runNext();
-    void finishJob();
+    void finishJob(unsigned number);
     void loadSettings(bool refreshSettings=false);
     void settings();
     void editQuickAccess();

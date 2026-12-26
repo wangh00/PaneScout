@@ -1,3 +1,5 @@
+#include <winsock2.h>
+#include <ws2tcpip.h>
 #include "glass.h"
 #include "menu.h"
 #include "shell_menu.h"
@@ -250,6 +252,48 @@ void Window::addressInput(wstring text) {
     openLocation(absolutePath(text,tab().path),true);
 }
 
+// This only supplies an early hint. Windows still decides whether the share opens.
+bool smbUnreachable(const Path& path) {
+    auto root=path.root_name().native();
+    if (!PathIsUNCW(path.c_str())) {
+        wchar_t remote[1024];
+        DWORD length=ARRAYSIZE(remote);
+        if (WNetGetConnectionW(root.c_str(),remote,&length)!=NO_ERROR) return false;
+        root=Path(remote).root_name().native();
+    }
+    if (!root.starts_with(L"\\\\") || root.size()<=2 || root.find_first_of(L"@?")!=root.npos) return false;
+    WSADATA data;
+    if (WSAStartup(MAKEWORD(2,2),&data)) return false;
+    ADDRINFOW hints{},*addresses=nullptr;
+    hints.ai_socktype=SOCK_STREAM;
+    const auto status=GetAddrInfoW(root.c_str()+2,L"445",&hints,&addresses);
+    fd_set writable{},errors{};
+    vector<SOCKET> sockets;
+    bool connected=false;
+    for (auto address=addresses;address && sockets.size()<FD_SETSIZE;address=address->ai_next) {
+        const auto handle=socket(address->ai_family,SOCK_STREAM,IPPROTO_TCP);
+        if (handle==INVALID_SOCKET) continue;
+        sockets.push_back(handle);
+        u_long nonblocking=1;
+        if (ioctlsocket(handle,FIONBIO,&nonblocking)) continue;
+        if (!connect(handle,address->ai_addr,int(address->ai_addrlen))) {
+            connected=true;
+            break;
+        }
+        FD_SET(handle,&writable);
+        FD_SET(handle,&errors);
+    }
+    if (addresses) FreeAddrInfoW(addresses);
+    bool down=status==WSAHOST_NOT_FOUND;
+    if (!connected && writable.fd_count) {
+        timeval timeout{1,200000};
+        down=select(0,nullptr,&writable,&errors,&timeout)!=SOCKET_ERROR && writable.fd_count==0;
+    }
+    for (auto handle:sockets) closesocket(handle);
+    WSACleanup();
+    return down;
+}
+
 void Window::openLocation(Path path,bool typed,Path shortcut) {
     const bool server=PathIsUNCW(path.c_str()) && !path.has_relative_path();
     if (!server && PathIsUNCServerShareW(path.c_str())) {
@@ -265,6 +309,7 @@ void Window::openLocation(Path path,bool typed,Path shortcut) {
         networkRequest->typed=typed;
         networkRequest->shortcut=std::move(shortcut);
         networkRequest->server=server;
+        SetTimer(hwnd,105,400,nullptr);
         if (animate) SetTimer(hwnd,94,32,nullptr);
         std::thread([window=hwnd,request=networkRequest] {
             if (request->server) {
@@ -290,7 +335,18 @@ void Window::openLocation(Path path,bool typed,Path shortcut) {
 }
 
 void Window::networkReady() {
-    if (!networkRequest || !networkRequest->ready) return;
+    if (!networkRequest) return;
+    if (!networkRequest->ready) {
+        if (networkRequest->unreachable) {
+            if (!networkRequest->server && networkRequest->side==active &&
+                networkSnapshot(networkRequest->path,hidden,ERROR_BAD_NETPATH)) {
+                const auto request=std::move(networkRequest);
+                return navigate(request->path);
+            }
+            InvalidateRect(hwnd,nullptr,FALSE);
+        }
+        return;
+    }
     const auto request=std::move(networkRequest);
     InvalidateRect(hwnd,nullptr,FALSE);
     if (closing || request->side!=active) return;

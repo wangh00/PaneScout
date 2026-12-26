@@ -58,6 +58,7 @@ struct SpaceStats {
 
 struct SpaceCollector;
 bool lowSeekCost(const Path& root);
+std::mutex* diskReadGate(const Path& path);
 
 struct SkippedPath {
     Path path;

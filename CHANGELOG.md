@@ -1,5 +1,31 @@
 # Changelog
 
+## v1.0.6
+
+**[Download / 下载 Wclar.exe · Windows x64](https://github.com/wangh00/Wclar/releases/download/v1.0.6/Wclar.exe)** · [Website / 官网](https://wclar.whyyzs.de/)
+
+### English
+
+- **Find text inside files.** In the current folder, press Ctrl+K and enter `content:"connection timeout"` to search plain text in subfolders too. Details view highlights the match beside the filename. The search skips known binary formats.
+- **Narrow down results.** Try `IMG_????.jpg`, `type:image;video`, `size:1mb..10mb` or `dm:7d`. If a simple name search finds nothing, Wclar can show similar names. Use `~rprt` for fuzzy matching or `'report` to turn it off.
+- **Control indexing.** Exclude folder names or full paths in Settings → Search. Background indexing runs at lower priority and can reuse indexed subfolders after a rename.
+- **Keep small transfers moving.** Independent tasks can run together. Wclar checks disk, server and path conflicts before starting queued work. Manage running transfers from the task menu.
+- **Browse large folders and network shares.** Wclar updates more changed rows in place and can show a cached, read-only listing sooner when an SMB server stops responding.
+- **Load visible thumbnails first.** Wclar drops queued work outside the view, loads local SSD thumbnails in parallel and coordinates background reads on mechanical drives. Minimizing the window frees image caches.
+
+For a new installation, download only `Wclar.exe`. The identical `PaneScout.exe` keeps older installations up to date.
+
+### 中文说明
+
+- **直接搜索文件内容**。将范围切换到当前目录，按 Ctrl+K 输入 `content:"连接超时"`，即可搜索当前目录和子目录的纯文本。详细信息视图在文件名旁高亮命中片段，搜索时跳过已知二进制格式。
+- **按名称、类型、大小和日期筛选**。支持 `IMG_????.jpg`、`type:image;video`、`size:1mb..10mb` 和 `dm:7d`。简单名称搜索没有结果时可显示相似文件名，输入 `~rprt` 主动模糊匹配，输入 `'report` 关闭模糊匹配。
+- **自定义索引范围**。在「设置 → 搜索」中按目录名或完整路径排除目录。后台索引降低运行优先级，文件夹改名后尽量复用已有的子目录索引。
+- **独立的小任务可以先完成**。复制和移动时，Wclar 会检查磁盘、服务器与路径冲突，再安排任务并发执行。可从任务菜单分别管理正在运行的传输。
+- **减少大目录和网络共享的等待**。批量修改文件时，更多变更可直接更新对应行。SMB 服务器无响应时，可提前显示已缓存的只读目录清单。
+- **优先加载可见的缩略图**。滚动时移除屏幕外的排队任务，固态硬盘并行加载缩略图，机械硬盘协调后台读取。最小化窗口时释放图片缓存。
+
+首次下载只需选择 `Wclar.exe`。同一版本的 `PaneScout.exe` 内容完全相同，供旧版自动更新使用。
+
 ## v1.0.5
 
 **[Download / 下载 Wclar.exe · Windows x64](https://github.com/wangh00/Wclar/releases/download/v1.0.5/Wclar.exe)** · [Website / 官网](https://wclar.whyyzs.de/)

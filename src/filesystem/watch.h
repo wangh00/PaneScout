@@ -39,14 +39,20 @@ struct Watch {
         operation.hEvent=CreateEventW(nullptr,TRUE,FALSE,nullptr);
         arm();
     }
-    bool collect(const Path& root,const Path& excluded,ChangedPaths& paths,bool rearm=true) {
+    bool collect(const Path& root,const Path& excluded,ChangedPaths& paths,bool rearm=true,std::pair<Path,Path>* renamed=nullptr) {
         DWORD bytes;
         const bool ok=GetOverlappedResult(directory,&operation,&bytes,FALSE);
         active=false;
         if (!ok) return !rearm && GetLastError()==ERROR_OPERATION_ABORTED;
+        Path before;
         for (DWORD offset=0;offset<bytes;) {
             const auto change=reinterpret_cast<FILE_NOTIFY_INFORMATION*>(buffer+offset);
             const auto path=root/wstring(change->FileName,change->FileNameLength/sizeof(wchar_t));
+            if (renamed) {
+                if (!before.empty() && change->Action==FILE_ACTION_RENAMED_NEW_NAME) *renamed={std::move(before),path};
+                if (change->Action==FILE_ACTION_RENAMED_OLD_NAME) before=path;
+                if (change->Action!=FILE_ACTION_RENAMED_OLD_NAME) before.clear();
+            }
             if (excluded.empty() || !under(path,excluded)) paths.insert(path.wstring());
             if (!change->NextEntryOffset) break;
             offset+=change->NextEntryOffset;

@@ -4,6 +4,7 @@
 #include <wrl.h>
 #include <sherrors.h>
 #include <wnnc.h>
+#include <winioctl.h>
 #include <winnetwk.h>
 #include <unordered_map>
 #include <optional>
@@ -918,7 +919,7 @@ void runTransfer(HWND hwnd,Job job,std::shared_ptr<Transfer> transfer) {
         if (job.retryId && (first.volume!=job.retryVolume || first.id!=job.retryId)) {
             std::lock_guard guard(transfer->lock);
             transfer->results.front().state=Text::SourceChanged;
-            PostMessageW(hwnd,TransferReady,0,0);
+            PostMessageW(hwnd,TransferReady,job.number,0);
             return;
         }
     }
@@ -928,14 +929,14 @@ void runTransfer(HWND hwnd,Job job,std::shared_ptr<Transfer> transfer) {
         if (transfer->results.empty())
             for (const auto& source:job.sources) transfer->results.push_back({reason,source});
         for (auto& row:transfer->results) row.state=reason;
-        PostMessageW(hwnd,TransferReady,0,0);
+        PostMessageW(hwnd,TransferReady,job.number,0);
         return;
     }
 
     if (remote) {
         remoteTransfer(job,*transfer);
         std::lock_guard guard(transfer->lock);
-        PostMessageW(hwnd,TransferReady,0,0);
+        PostMessageW(hwnd,TransferReady,job.number,0);
         return;
     }
     if (job.sync) {
@@ -965,7 +966,7 @@ void runTransfer(HWND hwnd,Job job,std::shared_ptr<Transfer> transfer) {
             ++transfer->done;
         }
         std::lock_guard guard(transfer->lock);
-        PostMessageW(hwnd,TransferReady,0,0);
+        PostMessageW(hwnd,TransferReady,job.number,0);
         return;
     }
     if (job.action==CompressZip || job.action==Extract) {
@@ -975,7 +976,7 @@ void runTransfer(HWND hwnd,Job job,std::shared_ptr<Transfer> transfer) {
             transfer->created.push_back(std::move(created));
         std::lock_guard guard(transfer->lock);
         transfer->results.push_back(std::move(result));
-        PostMessageW(hwnd,TransferReady,0,0);
+        PostMessageW(hwnd,TransferReady,job.number,0);
         return;
     }
     OleInitialize(nullptr);
@@ -1179,7 +1180,7 @@ void runTransfer(HWND hwnd,Job job,std::shared_ptr<Transfer> transfer) {
     }
     OleUninitialize();
     std::lock_guard guard(transfer->lock);
-    PostMessageW(hwnd,TransferReady,0,0);
+    PostMessageW(hwnd,TransferReady,job.number,0);
 }
 
 bool Window::historyBusy() {
@@ -1272,25 +1273,97 @@ bool Job::uses(const Path& root) const {
     return under(target,root) || std::ranges::any_of(sources,[&](const Path& path){return under(path,root);});
 }
 
+struct JobPaths {
+    vector<wstring> reads,writes;
+    void add(const Job& task) {
+        const auto key=[](const Path& path) {
+            auto name=lower(path.lexically_normal().native());
+            if (name.back()!=L'\\') name+=L'\\';
+            return name;
+        };
+        task.paths([&](const Path& path,bool write) {
+            (write?writes:reads).push_back(key(path));
+        });
+    }
+    void sort() {
+        std::ranges::sort(reads);
+        std::ranges::sort(writes);
+    }
+
+    bool overlaps(const JobPaths& pending) const {
+        const auto overlap=[](const vector<wstring>& a,const vector<wstring>& b) {
+            auto i=a.begin(),j=b.begin();
+            while (i!=a.end() && j!=b.end()) {
+                if (i->starts_with(*j) || j->starts_with(*i)) return true;
+                if (*i<*j) {++i;continue;}
+                ++j;
+            }
+            return false;
+        };
+        return overlap(pending.writes,reads) || overlap(pending.writes,writes) ||
+               overlap(pending.reads,writes);
+    }
+};
+
+struct TransferPlan {
+    JobPaths paths;
+    vector<wstring> disks;
+    bool light=false;
+    std::atomic_bool ready=false;
+
+    void prepare(const Job& job) {
+        paths.add(job);
+        paths.sort();
+        const auto disk=[&](const Path& path) {
+            const auto root=path.root_path();
+            if (PathIsUNCW(path.c_str()) || GetDriveTypeW(root.c_str())==DRIVE_REMOTE)
+                return Path(shareRoot(path)).root_name().native();
+            const auto volume=CreateFileW((L"\\\\.\\"+root.root_name().native()).c_str(),0,
+                FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,nullptr,OPEN_EXISTING,0,nullptr);
+            STORAGE_DEVICE_NUMBER number{};
+            DWORD bytes=0;
+            if (volume==INVALID_HANDLE_VALUE) return wstring{};
+            const auto ok=DeviceIoControl(volume,IOCTL_STORAGE_GET_DEVICE_NUMBER,nullptr,0,&number,sizeof(number),&bytes,nullptr);
+            CloseHandle(volume);
+            return ok?to_wstring(number.DeviceNumber):wstring{};
+        };
+        const auto& source=job.sources.front();
+        const auto root=source.root_path();
+        const bool multiple=std::ranges::any_of(job.sources,[&](const auto& path){return path.root_path()!=root;});
+        if (multiple) {
+            disks.emplace_back();
+            return;
+        }
+        disks.push_back(disk(source));
+        const bool local=GetDriveTypeW(root.c_str())==DRIVE_FIXED;
+        if (!job.target.empty() && (root!=job.target.root_path() || !local)) disks.push_back(disk(job.target));
+        light=job.action==Recycle || job.action==PermanentDelete ||
+              (job.action==Cut && local && root==job.target.root_path());
+        if (light || !local || job.sources.size()>16) return;
+        Bytes bytes=0;
+        for (const auto& path:job.sources) {
+            WIN32_FILE_ATTRIBUTE_DATA item;
+            if (!GetFileAttributesExW(path.c_str(),GetFileExInfoStandard,&item) ||
+                item.dwFileAttributes&(FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT)) return;
+            bytes+=(Bytes(item.nFileSizeHigh)<<32)|item.nFileSizeLow;
+            if (bytes>8*1024*1024) return;
+        }
+        light=true;
+    }
+
+    bool waitsFor(const TransferPlan& other) const {
+        if (paths.overlaps(other.paths)) return true;
+        for (const auto& a:disks)
+            for (const auto& b:other.disks) {
+                if (a.empty() || b.empty()) return true;
+                if (a==b && (light==other.light || a.starts_with(L"\\"))) return true;
+            }
+        return false;
+    }
+};
+
 bool Window::conflicts(const Job& job,const Window* owner) {
-    struct Paths {
-        vector<wstring> reads,writes;
-        void add(const Job& task) {
-            const auto key=[](const Path& path) {
-                auto name=lower(path.lexically_normal().native());
-                if (name.back()!=L'\\') name+=L'\\';
-                return name;
-            };
-            task.paths([&](const Path& path,bool write) {
-                (write?writes:reads).push_back(key(path));
-            });
-        }
-        void sort() {
-            std::ranges::sort(reads);
-            std::ranges::sort(writes);
-        }
-    };
-    Paths pending;
+    JobPaths pending;
     for (const auto window:liveWindows) {
         if (window==owner) continue;
         for (const auto& other:window->jobs) {
@@ -1300,21 +1373,11 @@ bool Window::conflicts(const Job& job,const Window* owner) {
         }
     }
     if (pending.reads.empty() && pending.writes.empty()) return false;
-    Paths requested;
+    JobPaths requested;
     requested.add(job);
     pending.sort();
     requested.sort();
-    const auto overlap=[](const vector<wstring>& a,const vector<wstring>& b) {
-        auto i=a.begin(),j=b.begin();
-        while (i!=a.end() && j!=b.end()) {
-            if (i->starts_with(*j) || j->starts_with(*i)) return true;
-            if (*i<*j) {++i;continue;}
-            ++j;
-        }
-        return false;
-    };
-    return overlap(pending.writes,requested.reads) || overlap(pending.writes,requested.writes) ||
-           overlap(pending.reads,requested.writes);
+    return requested.overlaps(pending);
 }
 
 void Window::queue(Job job) {
@@ -1337,9 +1400,10 @@ void Window::queue(Job job) {
     if (!job.playback && conflicts(job,this)) return showError(hwnd,tr(Text::PathBusy));
     if (jobs.empty()) folderSizes.transfer(true);
     job.number=++nextJob;
+    job.progress=std::make_shared<Transfer>();
     jobs.push_back(std::move(job));
     InvalidateRect(hwnd,nullptr,FALSE);
-    if (!transfer) runNext();
+    runNext();
 }
 
 void Window::transferProgress() {
@@ -1374,27 +1438,80 @@ void Window::retryTask() {
 }
 
 void Window::runNext() {
-    transfer=std::make_shared<Transfer>();
-    transfer->limit=transferLimit;
-    speeds.fill(0);
-    sampleTime=GetTickCount64();
-    sampledBytes=rate=0;
-    revealTransfer=!tasks;
-    if (jobs.front().disconnected) {
-        for (const auto& path:jobs.front().sources) transfer->results.push_back({Text::Cancelled,path});
-        PostMessageW(hwnd,TransferReady,0,0);
-        return;
+    if (jobs.empty()) return;
+    auto& first=jobs.front();
+    if (transfer!=first.progress) {
+        transfer=first.progress;
+        speeds.fill(0);
+        sampleTime=GetTickCount64();
+        sampledBytes=transfer->bytes;
+        rate=0;
+        revealTransfer=!tasks;
+        if (first.action==Copy || first.action==Cut || first.action==CompressZip || first.action==Extract ||
+            first.action==PermanentDelete || first.action==Recycle) {
+            if (!taskbar && SUCCEEDED(CoCreateInstance(CLSID_TaskbarList,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&taskbar))) &&
+                FAILED(taskbar->HrInit())) taskbar.Reset();
+            transferProgress();
+            SetTimer(hwnd,68,500,nullptr);
+        }
     }
-    if (jobs.front().action==Copy || jobs.front().action==Cut ||
-        jobs.front().action==CompressZip || jobs.front().action==Extract ||
-        jobs.front().action==PermanentDelete || jobs.front().action==Recycle) {
-        if (!taskbar && SUCCEEDED(CoCreateInstance(CLSID_TaskbarList,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&taskbar))) &&
-            FAILED(taskbar->HrInit())) taskbar.Reset();
-        transferProgress();
-        SetTimer(hwnd,68,500,nullptr);
+    const auto ordinary=[](const Job& job) {
+        return (job.action==Copy || job.action==Cut || job.action==Recycle || job.action==PermanentDelete) &&
+            !job.sync && !job.attachments && !job.playback && !job.remoteRevision;
+    };
+    // Probe only contended jobs. A single transfer starts without extra filesystem calls.
+    const auto ready=[&](Job& job) {
+        if (job.plan) return job.plan->ready.load();
+        job.plan=std::make_shared<TransferPlan>();
+        std::thread([item=job,window=hwnd] {
+            item.plan->prepare(item);
+            item.plan->ready=true;
+            PostMessageW(window,PlanReady,0,0);
+        }).detach();
+        return false;
+    };
+    int running=int(std::ranges::count(jobs,true,&Job::started));
+    if (running) {
+        const auto streams=std::ranges::count_if(jobs,[](const Job& job) {
+            return job.started && (job.action==Copy || job.action==Cut);
+        });
+        for (auto& job:jobs) job.progress->limit=streams>1?transferLimit/streams:transferLimit;
     }
-    std::thread(runTransfer,hwnd,jobs.front(),transfer).detach();
-    InvalidateRect(hwnd,nullptr,FALSE);
+    for (auto& job:jobs) {
+        if (job.started) continue;
+        if (job.disconnected || job.progress->cancelled) {
+            job.started=true;
+            for (const auto& path:job.sources) job.progress->results.push_back({Text::Cancelled,path});
+            PostMessageW(hwnd,TransferReady,job.number,0);
+            continue;
+        }
+        if (job.progress->paused) continue;
+        if (running>=3 || (running && transferLimit)) break;
+        if (&job!=&first && (!ordinary(first) || !ordinary(job))) break;
+        bool wait=false;
+        for (auto window:liveWindows) {
+            for (auto& other:window->jobs) {
+                if (&other==&job) break;
+                if (window!=this && (!other.started || !ordinary(other) || !ordinary(job))) continue;
+                if (!ordinary(other)) return;
+                const bool prepared=ready(other);
+                if (!ready(job) || !prepared) return;
+                if (job.plan->waitsFor(*other.plan)) wait=true;
+            }
+        }
+        if (wait) continue;
+        job.started=true;
+        job.progress->limit=transferLimit;
+        ++running;
+        std::thread(runTransfer,hwnd,job,job.progress).detach();
+        InvalidateRect(hwnd,nullptr,FALSE);
+        if (!ordinary(job)) break;
+    }
+    if (!first.started && running) {
+        const auto activeJob=std::ranges::find(jobs,true,&Job::started);
+        std::rotate(jobs.begin(),activeJob,activeJob+1);
+        runNext();
+    }
 }
 
 static Path chooseArchiveTarget(HWND owner,const Job& job) {
@@ -1430,19 +1547,22 @@ void Window::transferNotice(bool show) {
     SetTimer(hwnd,101,14000,nullptr);
 }
 
-void Window::finishJob() {
+void Window::finishJob(unsigned number) {
+    auto& job=*std::ranges::find(jobs,number,&Job::number);
+    const auto completedJob=job.progress;
     spaceHistory.clear();
     {
-        std::unique_lock guard(transfer->lock);
-        auto& job=jobs.front();
+        std::unique_lock guard(completedJob->lock);
         if (job.action==CompressZip || job.action==Extract) {
-            auto& result=transfer->results.front();
+            auto& result=completedJob->results.front();
             if (result.createError==ERROR_ACCESS_DENIED || result.createError==ERROR_WRITE_PROTECT) {
                 guard.unlock();
                 job.target=chooseArchiveTarget(hwnd,job);
                 if (!job.target.empty() && !job.disconnected) {
                     if (!conflicts(job,this)) {
-                        transfer->reservation.reset();
+                        completedJob->reservation.reset();
+                        job.started=false;
+                        job.progress=std::make_shared<Transfer>();
                         return runNext();
                     }
                     showError(hwnd,tr(Text::PathBusy));
@@ -1451,16 +1571,16 @@ void Window::finishJob() {
                 result.detail.clear();
             }
         }
-        const auto completed=std::count_if(transfer->results.begin(),transfer->results.end(),
+        const auto completed=std::count_if(completedJob->results.begin(),completedJob->results.end(),
             [](const Result& row){return row.state==Text::Completed;});
-        if (size_t(completed)!=transfer->results.size()) queueErrors=true;
+        if (size_t(completed)!=completedJob->results.size()) queueErrors=true;
         if (completed) {
-            FileEdit inverse{Recycle,std::move(transfer->created)};
-            if (job.action==Cut) inverse={Cut,std::move(transfer->moves)};
+            FileEdit inverse{Recycle,std::move(completedJob->created)};
+            if (job.action==Cut) inverse={Cut,std::move(completedJob->moves)};
             if (job.action==Recycle) inverse.action=Restore;
             if (job.action==Cut || job.action==Recycle || job.action==PermanentDelete) {
                 Changes moved;
-                for (auto& row:transfer->results) {
+                for (auto& row:completedJob->results) {
                     if (row.state!=Text::Completed) continue;
                     if (job.action==Recycle && row.recycled) {
                         Change deleted{row.source};
@@ -1480,7 +1600,7 @@ void Window::finishJob() {
             }
             if (job.action==Restore && !job.savedTags.empty()) {
                 std::unordered_set<wstring> restoredPaths;
-                for (const auto& row:transfer->results)
+                for (const auto& row:completedJob->results)
                     if (row.state==Text::Completed) restoredPaths.insert(lower(row.source.native()));
                 saveSettings(L"tags",{},[&] {
                     std::erase_if(job.savedTags,[&](const auto& pair) {
@@ -1517,7 +1637,7 @@ void Window::finishJob() {
         if (job.playback && size_t(completed)!=job.sources.size()) {
             FileEdit remaining{job.action,{},std::move(job.savedTags)};
             for (size_t i=0;i<job.expected.size();++i) {
-                const auto state=transfer->results[i].state;
+                const auto state=completedJob->results[i].state;
                 if (state==Text::Completed) continue;
                 remaining.changes.push_back(std::move(job.expected[i]));
                 if (state==Text::Failed || state==Text::NameTaken || state==Text::SourceChanged || state==Text::RecycleFailed)
@@ -1536,7 +1656,7 @@ void Window::finishJob() {
                 for (const auto& path:cutPaths)
                     if (_wcsicmp(path.c_str(),job.sources.front().c_str())) remainingCut.push_back(path);
             }
-            for (const auto& row:transfer->results)
+            for (const auto& row:completedJob->results)
                 if (row.state!=Text::Completed) remainingCut.push_back(row.source);
             updateCutClipboard();
         }
@@ -1544,12 +1664,12 @@ void Window::finishJob() {
         std::shared_ptr<Result::Retry> retry;
         int failedRow=-1;
         constexpr size_t historyLimit=1000;
-        const auto incoming=transfer->results.size();
+        const auto incoming=completedJob->results.size();
         const auto discard=history.size()+incoming>historyLimit?history.size()+incoming-historyLimit:0;
         const auto old=std::min(discard,history.size());
         for (size_t i=0;i<old;++i) ListView_DeleteItem(log,0);
         history.erase(history.begin(),history.begin()+old);
-        for (auto it=transfer->results.begin()+(discard-old);it!=transfer->results.end();++it) {
+        for (auto it=completedJob->results.begin()+(discard-old);it!=completedJob->results.end();++it) {
             auto& row=*it;
             const bool remoteCopy=job.action==Copy && !job.sync && (isRemote(job.target) || isRemote(row.source));
             if ((row.id || remoteCopy) && (job.action==Copy || job.action==Cut) && !job.playback && !job.disconnected &&
@@ -1575,16 +1695,29 @@ void Window::finishJob() {
         SendMessageW(log,WM_SETREDRAW,TRUE,0);
         ListView_EnsureVisible(log,failedRow>=0?failedRow:int(history.size())-1,FALSE);
     }
-    KillTimer(hwnd,68);
-    transfer.reset();
-    transferProgress();
-    jobs.pop_front();
+    completedJob->reservation.reset();
+    const bool primary=transfer==completedJob;
+    jobs.erase(std::ranges::find(jobs,number,&Job::number));
+    if (primary) {
+        KillTimer(hwnd,68);
+        transfer.reset();
+        transferProgress();
+        const auto activeJob=std::ranges::find(jobs,true,&Job::started);
+        if (activeJob!=jobs.end()) std::rotate(jobs.begin(),activeJob,activeJob+1);
+    }
     if (jobs.empty()) {
         folderSizes.transfer(false);
         if (notifyTransfers) transferNotice(true);
         queueErrors=false;
     }
-    if (!jobs.empty()) runNext();
+    for (auto window:liveWindows) window->runNext();
     layout();
-    if (tool==Tool::Browse) for (int i=0;i<=int(dual);++i) refresh(i);
+    if (tool!=Tool::Browse) return;
+    for (int i=0;i<=int(dual);++i) {
+        if (editing || !jobs.empty()) {
+            SetTimer(hwnd,10+i,240,nullptr);
+            continue;
+        }
+        refresh(i);
+    }
 }

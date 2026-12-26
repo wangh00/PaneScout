@@ -12,6 +12,7 @@ struct SizeScan {
     HANDLE volume;
     Analysis& job;
     const std::function<void()> yieldToTransfer;
+    std::mutex* gate=nullptr;
     vector<BYTE> buffer;
     ULONGLONG last=GetTickCount64();
 
@@ -30,6 +31,8 @@ struct SizeScan {
 
 bool SizeScan::read(Bytes id,Bytes& direct,vector<Bytes>& children) {
     if (buffer.empty()) buffer.resize(64*1024);
+    std::unique_lock<std::mutex> turn;
+    if (gate) turn=std::unique_lock(*gate);
     FILE_ID_DESCRIPTOR descriptor{};
     descriptor.dwSize=sizeof(descriptor);
     descriptor.Type=FileIdType;
@@ -44,7 +47,12 @@ bool SizeScan::read(Bytes id,Bytes& direct,vector<Bytes>& children) {
     }
     Bytes bytes=0;
     bool partial=false;
-    while (proceed() && GetFileInformationByHandleEx(dir,FileIdBothDirectoryInfo,buffer.data(),DWORD(buffer.size()))) {
+    DWORD error=ERROR_CANCELLED;
+    while (!job.cancelled) {
+        if (!GetFileInformationByHandleEx(dir,FileIdBothDirectoryInfo,buffer.data(),DWORD(buffer.size()))) {
+            error=GetLastError();
+            break;
+        }
         DWORD offset=0;
         DWORD next;
         do {
@@ -65,8 +73,11 @@ bool SizeScan::read(Bytes id,Bytes& direct,vector<Bytes>& children) {
             if (!(flags&FILE_ATTRIBUTE_DIRECTORY)) bytes+=entry.EndOfFile.QuadPart;
             if (flags&FILE_ATTRIBUTE_DIRECTORY) children.push_back(entry.FileId.QuadPart);
         } while (next);
+        if (GetTickCount64()-last<100) continue;
+        if (gate) turn.unlock();
+        if (!proceed()) break;
+        if (gate) turn.lock();
     }
-    const auto error=GetLastError();
     CloseHandle(dir);
     direct=partial?incomplete:bytes;
     return !job.cancelled && (error==ERROR_NO_MORE_FILES || error==ERROR_FILE_NOT_FOUND);
@@ -142,6 +153,26 @@ Policy policy(const SizeRequest& request) {
     if (request.mode==SizeMode::Automatic || request.allowHdd) return Policy::Visible;
     return lowSeekCost(root)?Policy::Visible:Policy::Hover;
 }
+}
+
+std::mutex* diskReadGate(const Path& path) {
+    const int drive=PathGetDriveNumberW(path.c_str());
+    if (drive<0) return nullptr;
+    struct Drive {
+        std::mutex gate;
+        std::atomic<ULONGLONG> checked{};
+        std::atomic_bool slow{};
+    };
+    static Drive drives[26];
+    auto& state=drives[drive];
+    const auto now=GetTickCount64();
+    if (now>=state.checked) {
+        const auto root=path.root_path();
+        const auto type=GetDriveTypeW(root.c_str());
+        state.slow=(type==DRIVE_FIXED && !lowSeekCost(root)) || type==DRIVE_REMOVABLE;
+        state.checked=now+30000;
+    }
+    return state.slow?&state.gate:nullptr;
 }
 
 bool lowSeekCost(const Path& root) {
@@ -271,7 +302,7 @@ void FolderSizes::process(SizeTree* tree,HANDLE volume,DWORD serial) {
         const auto plan=policy(request);
         const bool check=request.work==SizeWork::CheckCache;
         const bool manual=request.work==SizeWork::Manual;
-        SizeScan scan{volume,job,pause};
+        SizeScan scan{volume,job,pause,diskReadGate(job.root)};
         for (size_t i=0;i<job.rows.size() && !job.cancelled;++i) {
             if (plan==Policy::Manual || (check && !tree)) break;
             if (plan==Policy::Hover && request.hovered!=int(i)) continue;

@@ -82,16 +82,17 @@ void Scan::changed(HWND window,int side,ChangedPaths paths,bool lost,const Path&
     if (WaitForSingleObject(cancelled,0)==WAIT_OBJECT_0) return;
     const bool notified=overflow || !changes.empty();
     changes.merge(paths);
-    if (!lost && changes.size()>32 && !root.empty()) {
+    const size_t limit=localSizes?2048:32;
+    if (!lost && changes.size()>limit && !root.empty()) {
         ChangedPaths branches;
         const auto first=root.native().size()+(root.native().back()!=L'\\');
         for (const auto& path:changes) {
             branches.insert(path.substr(0,path.find(L'\\',first)));
-            if (branches.size()>32) break;
+            if (branches.size()>limit) break;
         }
         changes.swap(branches);
     }
-    overflow|=lost || changes.size()>32;
+    overflow|=lost || changes.size()>limit;
     if (overflow) changes.clear();
     if (!notified) PostMessageW(window,FolderChanged,side,0);
 }
@@ -156,6 +157,11 @@ bool networkSnapshot(const Path& root,unsigned hidden,DWORD error,Batch* listing
     for (const auto row:listing->order) snapshot.entries.push_back(*row);
     if (recent.size()>8) recent.pop_back();
     return false;
+}
+
+bool matchesName(const wstring& name,const wstring& filter) {
+    if (wcspbrk(filter.c_str(),L"*?")) return PathMatchSpecW(name.c_str(),filter.c_str());
+    return StrStrIW(name.c_str(),filter.c_str())!=nullptr;
 }
 
 void readDirectory(HWND window, int side, std::shared_ptr<Scan> scan, Path root,
@@ -288,12 +294,19 @@ void readDirectory(HWND window, int side, std::shared_ptr<Scan> scan, Path root,
                 if (entry.directory() && !(entry.attributes & FILE_ATTRIBUTE_REPARSE_POINT))
                     directories.push_back(entry.path());
                 if (query.flat && entry.directory()) continue;
-                if (!query.name.empty() && !StrStrIW(entry.name.c_str(), query.name.c_str())) continue;
+                if (!query.name.empty() && !matchesName(entry.name,query.name)) continue;
+                if (scan->contentFilter && !scan->contentFilter(entry)) continue;
                 if (!extensions.empty() && (entry.directory() || !extensions.contains(lower(entry.extension())))) continue;
                 if (entry.size < query.minimum || (query.maximum && entry.size > query.maximum)) continue;
                 if (ticks(entry.modified) < earliest) continue;
                 if (!query.content.empty() && !containsText(entry,query.content,*scan,skipped)) continue;
-                if (!page.accepts(entry)) continue;
+                if (!page.accepts(entry)) {
+                    if (!query.content.empty()) {
+                        std::lock_guard guard(scan->lock);
+                        scan->excerpts.erase(entry.path());
+                    }
+                    continue;
+                }
                 if (rows.size()+batch.items.size()==capacity) {
                     if (!batch.items.empty() && !flush()) return;
                     page.consider(entry);
@@ -344,6 +357,9 @@ void readDirectory(HWND window, int side, std::shared_ptr<Scan> scan, Path root,
         return;
     }
     if (!watch.active) return;
+    // A few hundred updates are cheap compared with listing and sorting a large folder again.
+    const auto patchLimit=std::clamp<size_t>(scanned/16,64,2048);
+    const auto storageLimit=std::clamp<size_t>(scanned/2,1024,16384);
     size_t patched=0;
     const HANDLE events[]{scan->cancelled,watch.operation.hEvent,timestamps.operation.hEvent};
     for (;;) {
@@ -368,16 +384,17 @@ void readDirectory(HWND window, int side, std::shared_ptr<Scan> scan, Path root,
             return Path(path).parent_path()==root;
         });
         if (collected && direct && local && timestampsOk && !error && !page.filterProperties && !scan->mediaFilter &&
-            column<7 && column!=3 && !paths.empty() && paths.size()<=32 && patched+paths.size()<=512) {
+            column<7 && column!=3 && !paths.empty() && paths.size()<=patchLimit && patched+paths.size()<=storageLimit) {
             watch.arm();
             if (WaitForSingleObject(scan->cancelled,65)!=WAIT_TIMEOUT) return;
             if (watch.active && WaitForSingleObject(watch.operation.hEvent,0)==WAIT_OBJECT_0)
                 collected=watch.collect(root,scan->sizeCache,paths);
             Batch update;
             const auto folder=std::make_shared<const Path>(root);
-            bool complete=collected && watch.active && paths.size()<=32;
+            bool complete=collected && watch.active && paths.size()<=patchLimit;
             for (const auto& path:paths) {
                 if (!complete) break;
+                if (scan->stopSearch) return;
                 const auto name=Path(path).filename().native();
                 if (Path(path).parent_path()!=root) continue;
                 if (name.find_first_of(L"~*?")!=wstring::npos) {
@@ -521,6 +538,12 @@ void SearchPage::consider(Entry& entry) {
     const bool replace=compare(&entry,heap.front());
     const auto& excluded=replace?*heap.front():entry;
     if (!excluded.directory()) noteType(excluded.name);
+    if (!scan.excerpts.empty() && (!batch.remainder || batch.remainder->items.size()==8*searchPage)) {
+        std::lock_guard guard(scan.lock);
+        if (batch.remainder)
+            for (const auto& item:batch.remainder->items) scan.excerpts.erase(item.path());
+        scan.excerpts.erase(excluded.path());
+    }
     if (!replace) {
         retain(entry,&entry);
         if (hasValues) batch.media.erase(&entry);

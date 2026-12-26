@@ -5,6 +5,7 @@
 #include "filesystem/remote.h"
 
 constexpr int savedSearchBase=1000000;
+constexpr int runningBase=0x30000000;
 constexpr int speedBase=0x60000000;
 constexpr Bytes speedOptions[]{0,1,2,5,10,20,50,100};
 
@@ -549,7 +550,7 @@ void Window::chooseMenu(Command source,int result,POINT point) {
         }
         if (result>=speedBase) {
             transferLimit=speedOptions[result-speedBase]*1024*1024;
-            if (transfer) transfer->limit=transferLimit;
+            runNext();
             return;
         }
         if (result==1) {
@@ -558,13 +559,24 @@ void Window::chooseMenu(Command source,int result,POINT point) {
         }
         if (result==2) command(CancelPending);
         if (result>=3 && jobs.size()>1) {
+            const bool running=result>=runningBase;
+            if (running) result-=runningBase;
             const auto it=std::find_if(jobs.begin()+1,jobs.end(),[&](const Job& job) {
                 return job.number==unsigned(result/3);
             });
-            if (it==jobs.end()) return;
+            if (it==jobs.end() || running!=it->started) return;
+            if (it->started) {
+                auto& task=*it->progress;
+                if (result%3==2) task.cancelled=true;
+                task.paused=!task.cancelled && !task.paused;
+                task.paused.notify_all();
+                InvalidateRect(hwnd,nullptr,FALSE);
+                return;
+            }
             if (result%3==0) std::rotate(jobs.begin()+1,it,it+1);
             if (result%3==1) std::rotate(it,it+1,jobs.end());
             if (result%3==2) jobs.erase(it);
+            runNext();
         }
         InvalidateRect(hwnd,nullptr,FALSE);
         return;
@@ -711,12 +723,19 @@ void Window::command(Command action,int index) {
             const auto label=job.sources.front().filename().native()+
                 (job.sources.size()>1?L"  +"+to_wstring(job.sources.size()-1):L"")+
                 (job.target.empty()?L"":L"  →  "+job.target.native());
-            auto& row=menu.group(label.c_str(),L"");
-            if (i>1) row.add(job.number*3,tr(Text::RunNext),L"");
-            if (i+1<jobs.size()) row.add(job.number*3+1,tr(Text::RunLater),L"");
+            const bool paused=job.progress->paused;
+            auto& row=menu.group(label.c_str(),!job.started?L"\uE8FD":paused?L"\uE769":L"\uE768");
+            if (job.started) {
+                row.add(runningBase+job.number*3,tr(paused?Text::ResumeJob:Text::PauseJob),paused?L"\uE768":L"\uE769");
+                row.add(runningBase+job.number*3+2,tr(Text::Cancel),L"\uE711");
+                continue;
+            }
+            const auto waiting=[](const Job& other){return !other.started;};
+            if (std::any_of(jobs.begin()+1,jobs.begin()+i,waiting)) row.add(job.number*3,tr(Text::RunNext),L"");
+            if (std::any_of(jobs.begin()+i+1,jobs.end(),waiting)) row.add(job.number*3+1,tr(Text::RunLater),L"");
             row.add(job.number*3+2,tr(Text::Cancel),L"");
         }
-        if (jobs.size()>1) {
+        if (jobs.size()>1 && std::any_of(jobs.begin()+1,jobs.end(),[](const Job& job){return !job.started;})) {
             menu.divider();
             menu.add(2,tr(Text::CancelQueue),L"");
         }
@@ -834,7 +853,7 @@ void Window::command(Command action,int index) {
         if (current.fast) searchPane.scan->requestedLimit=current.resultLimit;
         InvalidateRect(hwnd,nullptr,FALSE);
         if (!searchPane.nextPage.empty()) return searchPane.appendPage();
-        if (!searchPane.remainder && !current.fast) return refresh(active);
+        if (!searchPane.remainder && (!current.fast || searchPane.scan->textQuery)) return refresh(active);
         searchPane.loading=true;
         if (!searchPane.remainder)
             return searchPane.engine->submit(&searchPane,hwnd,active,
@@ -1148,11 +1167,13 @@ void Window::command(Command action,int index) {
     case PauseJob:
     case CancelJob:
         if (!transfer) return;
+        if (action==PauseJob && !jobs.front().started) return;
         if (action==PauseJob && jobs.front().action!=Copy && jobs.front().action!=Cut &&
             jobs.front().action!=PermanentDelete && jobs.front().action!=Recycle) return;
         if (action==CancelJob) transfer->cancelled=true;
         transfer->paused=!transfer->cancelled && !transfer->paused;
         transfer->paused.notify_all();
+        if (!jobs.front().started) runNext();
         sampleTime=GetTickCount64();
         transferProgress();
         sampledBytes=transfer->bytes;
@@ -1160,7 +1181,7 @@ void Window::command(Command action,int index) {
         InvalidateRect(hwnd,nullptr,FALSE);
         return;
     case CancelPending:
-        if (!jobs.empty()) jobs.erase(jobs.begin()+1,jobs.end());
+        if (!jobs.empty()) jobs.erase(std::remove_if(jobs.begin()+1,jobs.end(),[](const Job& job){return !job.started;}),jobs.end());
         break;
     case More: {
         POINT pt;

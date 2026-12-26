@@ -9,9 +9,11 @@ struct SearchRequest {
     int column;
     bool descending;
     unsigned hidden;
+    bool searchesContent() const;
 };
 
 struct Pane;
+void searchContent(HWND window,int side,Path root,SearchRequest request);
 
 struct FastSearch : std::enable_shared_from_this<FastSearch> {
     struct Client {
@@ -22,6 +24,7 @@ struct FastSearch : std::enable_shared_from_this<FastSearch> {
         bool pending;
     };
     Path cache;
+    wstring exclusions;
     vector<Path> roots;
     HANDLE wake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     std::atomic_bool stopping = false;
@@ -30,7 +33,7 @@ struct FastSearch : std::enable_shared_from_this<FastSearch> {
     bool rebuildRequested=false;
 
     ~FastSearch() { CloseHandle(wake); }
-    static std::shared_ptr<FastSearch> acquire(const Path& cache,vector<Path> roots);
+    static std::shared_ptr<FastSearch> acquire(const Path& cache,vector<Path> roots,const wstring& exclusions={});
     bool matches(const vector<Path>& paths) const;
     void submit(const Pane* pane,HWND window,int side,SearchRequest next,bool rebuild);
     void detach(const Pane* pane);
@@ -74,6 +77,8 @@ struct Catalog {
     unsigned skipped = 0;
     wstring issue;
     bool mft = false;
+    vector<Path> exclusions;
+    bool skips(const Path& folder) const;
 };
 
 struct IndexMatches {

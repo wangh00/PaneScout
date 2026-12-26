@@ -9,6 +9,7 @@
 #include <array>
 #include <atomic>
 #include <condition_variable>
+#include <functional>
 #include <deque>
 #include <filesystem>
 #include <memory>
@@ -135,6 +136,11 @@ struct Scan {
     std::atomic_size_t requestedLimit=0;
     std::shared_ptr<struct IndexMatches> matches;
     RowFilters criteria;
+    struct Excerpt { wstring text; size_t start,length; };
+    mutable std::map<Path,Excerpt> excerpts;
+    std::function<bool(const Entry&)> contentFilter;
+    bool textQuery=false;
+    std::atomic_bool unreachable=false;
     unsigned hidden=0;
     Bytes folderBytes(const Entry& entry) const;
     std::unordered_map<wstring,std::unordered_map<wstring,unsigned>> tagged;
@@ -149,7 +155,7 @@ struct Scan {
     bool network=false, mediaFilter=false;
     HANDLE cancelled = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     std::atomic_bool stopSearch = false;
-    std::mutex lock;
+    mutable std::mutex lock;
     std::condition_variable space;
     std::deque<Batch> pending;
     vector<vector<Entry>> storage;
@@ -183,11 +189,13 @@ struct SearchPage {
     void consider(Entry& entry);
 };
 
-bool containsText(const Entry& entry,const wstring& content,const Scan& scan,unsigned& skipped);
+bool containsText(const Entry& entry,const wstring& content,Scan& scan,unsigned& skipped);
 void mergeChanges(vector<const Entry*>& rows,Batch& changes,int column,bool descending,bool mixed);
 bool sortRows(vector<const Entry*>& rows, int column, bool descending, HANDLE cancelled, bool mixFolders=false,
               const MediaValues* media=nullptr);
+bool matchesName(const wstring& name,const wstring& filter);
 wstring attributeText(DWORD flags);
+bool smbUnreachable(const Path& path);
 bool networkSnapshot(const Path& root,unsigned hidden,DWORD error,Batch* listing=nullptr);
 void readDirectory(HWND window, int side, std::shared_ptr<Scan> scan, Path root,
                    unsigned hidden, int column, bool descending, bool recursive, Query query, bool downloads);

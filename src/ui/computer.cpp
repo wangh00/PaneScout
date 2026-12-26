@@ -26,10 +26,9 @@ void Window::disconnectTasks(const Path& root) {
     for (auto& job:jobs) {
         if (job.disconnected || !job.uses(root)) continue;
         job.disconnected=true;
-        if (&job!=&jobs.front()) continue;
-        transfer->cancelled=true;
-        transfer->paused=false;
-        transfer->paused.notify_all();
+        job.progress->cancelled=true;
+        job.progress->paused=false;
+        job.progress->paused.notify_all();
     }
 }
 

@@ -1357,6 +1357,44 @@ LRESULT Window::styleRows(NMLVCUSTOMDRAW& drawing) {
                     }
                 }
             }
+            if (files && cell.right-cell.left>px(150)) {
+                auto& p=panes[list==panes[1].list];
+                if (p.scan->textQuery || !p.current().query.content.empty()) {
+                    Scan::Excerpt snippet;
+                    {
+                        std::lock_guard guard(p.scan->lock);
+                        const auto it=p.scan->excerpts.find(p.visible[index]->path());
+                        if (it!=p.scan->excerpts.end()) snippet=it->second;
+                    }
+                    if (!snippet.text.empty()) {
+                        SelectObject(dc,font);
+                        SIZE extent;
+                        GetTextExtentPoint32W(dc,text,lstrlenW(text),&extent);
+                        RECT excerptBox=cell;
+                        cell.right=cell.left+std::min(extent.cx,(cell.right-cell.left)/2);
+                        excerptBox.left=cell.right+px(12);
+                        SelectObject(dc,captionFont);
+                        auto hit=snippet.text.substr(snippet.start,snippet.length);
+                        auto before=snippet.text.substr(0,snippet.start);
+                        GetTextExtentPoint32W(dc,before.c_str(),int(before.size()),&extent);
+                        if (extent.cx>(excerptBox.right-excerptBox.left)/3) {
+                            before.clear();
+                            extent.cx=0;
+                        }
+                        label(dc,excerptBox,before,captionFont,muted);
+                        excerptBox.left+=extent.cx;
+                        GetTextExtentPoint32W(dc,hit.c_str(),int(hit.size()),&extent);
+                        RECT mark=excerptBox;
+                        mark.right=std::min(excerptBox.right,excerptBox.left+extent.cx);
+                        mark.top=center-extent.cy/2;
+                        mark.bottom=mark.top+extent.cy;
+                        fill(dc,mark,night?RGB(116,84,24):RGB(255,226,139));
+                        label(dc,excerptBox,hit,captionFont,ink);
+                        excerptBox.left+=extent.cx;
+                        if (excerptBox.left<excerptBox.right) label(dc,excerptBox,snippet.text.substr(snippet.start+hit.size()),captionFont,muted);
+                    }
+                }
+            }
             if (cell.right>cell.left) label(dc,cell,text,font,ink);
             RestoreDC(dc,saved);
         }

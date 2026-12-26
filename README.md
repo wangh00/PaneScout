@@ -99,13 +99,18 @@ Indexed search matches **names**, including full pinyin and initials for simplif
 
 Indexed and recursive searches apply column filters to all matches before showing the first 10,000 in the selected sort order. **Load more** shows another 10,000 and reuses cached matches when available. Saving the workspace also saves how many results you loaded.
 
-**Search file contents.** Press **Ctrl+Shift+F** and enter a phrase in **Contents**. Try `connection timeout` with extensions `log,txt`. Wclar reads plain text in chunks, ignores case and skips links and online-only files. It does not index file contents. Press **Esc** to stop.
+In **Settings → Search**, exclude folder names or full paths from the index, such as `node_modules;.git;D:\Cache`. A simple name query can show similar names if there are no direct matches. Start with `'` to disable that fallback.
+
+**Search file contents.** In the current folder, press **Ctrl+K** and type `content:"connection timeout" ext:log,txt`. Details view highlights the matching phrase beside each filename. For the search form, press **Ctrl+Shift+F** and enter a phrase in **Contents**. Try `connection timeout` with extensions `log,txt`. Wclar reads plain text in chunks, ignores case and skips links and online-only files. It does not index file contents. Press **Esc** to stop.
 
 **Save a search.** Press **Ctrl+S** after searching or filtering. Choose **More actions → Saved searches** to rerun it in a new tab with the original scope and filters. Save under the same name to update it. Removing a search keeps your files.
 
 | Query | Matches |
 | --- | --- |
 | `design !draft ext:pdf,docx` | PDF or Word files containing “design” and excluding “draft” |
+| `IMG_????.jpg` | JPG names with four characters after IMG_ |
+| `type:image;video size:1mb..10mb dm:7d` | Images or videos from the last seven days, between 1 and 10 MiB |
+| `~rprt` | Names with the letters r, p, r and t in that order |
 | `size:>100mb ext:zip,7z` | ZIP and 7z archives larger than 100 MB |
 | `dm:today folder:` | Folders modified today |
 | `dm:yesterday`, `dm:week`, `dm:month` | Items modified yesterday, this week or this month |
@@ -132,7 +137,7 @@ Use **Ctrl+Shift+F** to combine fields. Choose the last 1, 7 or 30 days, or ente
 - **Review files.** Press **Space** to preview images, text and PDFs or play supported audio and video. Find text or change its encoding, rotate images or view them at actual size. Press **F2** to rename one item in place or review a batch rename. Save regular expressions, case and extension changes as a preset.
 - **Keep your place.** Open a folder from indexed search and press **Alt+Left** to return to the same query, selection and scroll position. Middle-click a folder to open it in a new tab instead.
 - **Undo and redo.** Windows in the same process share up to 32 reversible actions. Wclar asks before replaying an action from another window. If an overwrite, merge or permanent deletion cannot be undone, Wclar asks before undoing an earlier action. Retrying a partial undo only affects unfinished items.
-- **Control transfers.** Drag to a folder, tab or pinned location. Open **Tasks** to pause, resume or cancel a copy or move. Use **…** to set a speed limit, enable completion notifications, reorder waiting jobs, cancel one or all pending jobs, or clear the last 1,000 records. Retrying a copy or move checks the source identity to avoid acting on a replacement file with the same name.
+- **Control transfers.** Drag to a folder, tab or pinned location. Open **Tasks** to pause, resume or cancel a copy or move. Independent jobs can run together. Under **…**, select a running job to pause, resume or cancel it. Use the same menu to set a speed limit, enable completion notifications, reorder waiting jobs, cancel one or all pending jobs, or clear the last 1,000 records. Retrying a copy or move checks the source identity to avoid acting on a replacement file with the same name.
 - **Choose where to paste.** Right-click a folder to paste inside it. **Ctrl+V** pastes into the current directory and **Ctrl+Shift+V** creates shortcuts. Paste clipboard text or images as files, or paste attachments from apps that provide file streams. Windows handles device items.
 - **Inspect disk usage.** One scan shows folder sizes, the 200 largest files, file types and items to review. Switch views without rescanning. Select the skipped count to see paths and reasons or retry unreadable folders. Totals cover measured logical sizes and count hard links once per path.
 - **Create archives.** Right-click one or more files or folders and choose **Compress to ZIP**. When Wclar detects WinRAR, 7-Zip or Bandizip, its submenu offers the app’s compression options and quick archive commands. Quick compression adds a number if the filename is taken. On systems without `tar.exe`, Windows handles naming and progress through **Send to → Compressed (zipped) folder**.

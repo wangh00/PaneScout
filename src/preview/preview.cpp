@@ -211,13 +211,16 @@ Text TextComparison::read(int side,const Path& path,const std::atomic_bool& canc
     return Text::Completed;
 }
 
-bool containsText(const Entry& entry,const wstring& content,const Scan& scan,unsigned& skipped) {
+bool containsText(const Entry& entry,const wstring& content,Scan& scan,unsigned& skipped) {
     if (entry.directory() || !entry.size) return false;
     if (entry.attributes&(FILE_ATTRIBUTE_OFFLINE|FILE_ATTRIBUTE_REPARSE_POINT|
                          FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS|FILE_ATTRIBUTE_RECALL_ON_OPEN)) {
         ++skipped;
         return false;
     }
+    if (PathMatchSpecW(entry.name.c_str(),
+        L"*.exe;*.dll;*.sys;*.obj;*.pdb;*.zip;*.rar;*.7z;*.gz;*.xz;*.cab;*.iso;*.pdf;*.docx;*.xlsx;*.pptx;"
+        L"*.jpg;*.jpeg;*.png;*.bmp;*.gif;*.webp;*.heic;*.mp3;*.wav;*.flac;*.mp4;*.mkv;*.avi;*.mov;*.webm")) return false;
     TextReader reader(entry);
     wstring overlap;
     while (reader.remaining && !scan.stopSearch && WaitForSingleObject(scan.cancelled,0)==WAIT_TIMEOUT) {
@@ -225,7 +228,19 @@ bool containsText(const Entry& entry,const wstring& content,const Scan& scan,uns
         if (status==Text::ReadError) ++skipped;
         if (status!=Text::Completed) return false;
         reader.text.insert(0,overlap);
-        if (StrStrIW(reader.text.c_str(),content.c_str())) return true;
+        const auto hit=StrStrIW(reader.text.c_str(),content.c_str());
+        if (hit) {
+            const size_t at=hit-reader.text.c_str();
+            size_t start=at;
+            while (start && at-start<16 && reader.text[start-1]!=L'\n' && reader.text[start-1]!=L'\r') --start;
+            if (IS_LOW_SURROGATE(reader.text[start])) ++start;
+            const auto end=reader.text.find_first_of(L"\r\n",at+content.size());
+            auto text=reader.text.substr(start,std::min<size_t>(end-start,112));
+            std::replace(text.begin(),text.end(),L'\t',L' ');
+            std::lock_guard guard(scan.lock);
+            scan.excerpts.emplace(entry.path(),Scan::Excerpt{std::move(text),at-start,content.size()});
+            return true;
+        }
         if (reader.remaining)
             overlap=reader.text.substr(reader.text.size()-std::min(reader.text.size(),content.size()-1));
     }

@@ -379,6 +379,8 @@ struct DialogPanel {
                 const int y=80+((id-ID_FIND_FAST)%3)*52;
                 button(id,box(22,y,410,y+44));
             }
+            button(ID_INDEX_SKIP,box(22,236,410,280));
+            button(ID_INDEX_RESET,box(22,288,410,332));
             button(ID_HISTORY_PAGE,box(102,269,330,311));
             button(ID_MOTION,box(22,370,212,408));
             button(ID_TINT,box(220,370,410,408));
@@ -625,6 +627,10 @@ struct DialogPanel {
             ShowWindow(GetDlgItem(dialog,id),page==section?SW_SHOWNA:SW_HIDE);
         }
         for (int id:{ID_FIND_FAST,ID_FIND_QUERY}) EnableWindow(GetDlgItem(dialog,id),owner.tool==Tool::Browse);
+        SetDlgItemTextW(dialog,ID_INDEX_SKIP,tr(Text::IndexSkip));
+        SetDlgItemTextW(dialog,ID_INDEX_RESET,tr(Text::IndexReset));
+        ShowWindow(GetDlgItem(dialog,ID_INDEX_SKIP),page==ID_SEARCH_PAGE?SW_SHOWNA:SW_HIDE);
+        ShowWindow(GetDlgItem(dialog,ID_INDEX_RESET),page==ID_SEARCH_PAGE && !owner.indexExclusions.empty()?SW_SHOWNA:SW_HIDE);
         const Text levels[]{Text::OffSizes,Text::MotionLow,Text::MotionNormal};
         const Text tints[]{Text::TintSlate,Text::TintBlue,Text::TintGreen,Text::TintPurple};
         SetDlgItemTextW(dialog,ID_MOTION,(wstring(tr(Text::MotionLabel))+L"   "+tr(levels[owner.motionLevel])).c_str());
@@ -695,6 +701,15 @@ struct DialogPanel {
         if (std::ranges::find(sections,id)!=std::end(sections)) page=id;
         if (id==ID_SIZE_PAGE) EnableWindow(GetDlgItem(dialog,ID_CLEAR_SIZE),TRUE);
         if (id==ID_HISTORY_PAGE) return updateAction(ID_UPDATE_HISTORY);
+        if (id==ID_INDEX_SKIP || id==ID_INDEX_RESET) {
+            const auto rules=id==ID_INDEX_SKIP?prompt(dialog,tr(Text::IndexRuleHint),owner.indexExclusions):wstring{};
+            if (id==ID_INDEX_SKIP && rules.empty()) return;
+            if (rules==owner.indexExclusions) return;
+            owner.indexExclusions=rules;
+            owner.saveSettings(L"indexExclusions");
+            if (owner.tool==Tool::Browse)
+                for (int side=0;side<=int(owner.dual);++side) if (owner.panes[side].current().fast) owner.refresh(side);
+        }
         if (id==ID_FIND_HELP) {
             MessageBoxW(dialog,tr(Text::SyntaxHelp),tr(Text::QuickSearch),MB_OK);
             return;
@@ -937,7 +952,7 @@ struct DialogPanel {
                 label(dc,r,controlText(draw.hwndItem),id==page?owner.strong:owner.font,id==page?ink:muted);
                 return;
             }
-            if ((id>=ID_MOTION && id<=ID_HISTORY_PAGE) || id==ID_TAB_DEFAULT || id==ID_START_SPACE) {
+            if ((id>=ID_MOTION && id<=ID_HISTORY_PAGE) || id==ID_TAB_DEFAULT || id==ID_START_SPACE || id==ID_INDEX_SKIP || id==ID_INDEX_RESET) {
                 owner.glass(dc,r,Material::Input);
                 if (id==ID_TINT) {
                     const int x=r.right-px(19),y=r.bottom/2;
@@ -1133,6 +1148,8 @@ INT_PTR CALLBACK panelProc(HWND dialog,UINT msg,WPARAM w,LPARAM l) {
                     tr(mode==SizeMode::Manual?Text::ManualInfo:hint),sheet.owner.captionFont,muted);
             }
         }
+        if (sheet.page==ID_SEARCH_PAGE && !sheet.owner.indexExclusions.empty())
+            label(dc,sheet.box(29,337,403,369),sheet.owner.indexExclusions,sheet.owner.captionFont,muted,DT_PATH_ELLIPSIS);
         if (sheet.page==ID_APPEARANCE) {
             const auto& window=sheet.owner;
             label(dc,sheet.box(28,51,394,74),tr(Text::Wallpaper),window.captionFont,muted);

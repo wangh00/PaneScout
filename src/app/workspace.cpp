@@ -410,6 +410,8 @@ void Window::loadSettings(bool refreshSettings) {
         presets(L"compareRules",compareRules,4);
         notifyTransfers=config.GetNamedBoolean(L"notifyTransfers",false);
         startSpace=config.GetNamedString(L"startupSpace",L"").c_str();
+        const auto previousExclusions=indexExclusions;
+        indexExclusions=config.GetNamedString(L"indexExclusions",L"").c_str();
         newTabPath=config.GetNamedString(L"newTabPath",L"").c_str();
         reopenWindows=config.GetNamedBoolean(L"reopenWindows",false);
         checkItems=config.GetNamedBoolean(L"checkItems",false);
@@ -424,6 +426,8 @@ void Window::loadSettings(bool refreshSettings) {
             if (option.key && !shortcuts.insert(option.key).second) option.key=0;
         }
         if (!refreshSettings) return;
+        if (previousExclusions!=indexExclusions && tool==Tool::Browse)
+            for (int side=0;side<=int(dual);++side) if (panes[side].current().fast) refresh(side);
         if (oldTheme!=theme) applyTheme(theme);
         if (oldLanguage!=preference()) updateWindowsLanguage();
         if (oldCompact!=compact) {
@@ -513,6 +517,7 @@ void Window::saveSettings(std::wstring_view key,const wstring& name,const std::f
             flag(L"reopenWindows",reopenWindows);
             flag(L"notifyTransfers",notifyTransfers);
             if (key==L"startupSpace") config.SetNamedValue(key,JsonValue::CreateStringValue(startSpace));
+            if (key==L"indexExclusions") config.SetNamedValue(key,JsonValue::CreateStringValue(indexExclusions));
             if (key==L"newTabPath") config.SetNamedValue(key,JsonValue::CreateStringValue(newTabPath.c_str()));
             if (key==L"renameRules" || key==L"compareRules") {
                 auto items=config.GetNamedObject(key,JsonObject());

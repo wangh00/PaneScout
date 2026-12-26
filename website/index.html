@@ -136,6 +136,7 @@
         </details>
         <details>
           <summary data-en="How do I find a phrase and save the search?">怎么查找文件正文并保存搜索？</summary>
+          <p data-en="Press Ctrl+K in the current folder and type content:&quot;connection timeout&quot; ext:log,txt. Wclar searches plain text in this folder and its subfolders. Details view highlights the matching phrase next to each filename.">按 Ctrl+K，在当前目录输入 content:&quot;连接超时&quot; ext:log,txt，即可查找本目录和子目录中的日志与文本文件。详细信息视图会在文件名旁高亮命中片段。</p>
           <p data-en="Press Ctrl+Shift+F and enter a phrase in Contents. To search plain text logs, try connection timeout and set the extensions to log,txt. Remove individual conditions above the results, then press Ctrl+S to save the search. Reopen it from Saved searches to see current matches in a new tab.">按 Ctrl+Shift+F，在「文件内容」输入一段文字。比如排查日志时，输入「连接超时」，扩展名填 log,txt。在结果上方可以逐项移除条件。按 Ctrl+S 保存搜索，下次从「已保存的搜索」打开，在新标签页查看最新结果。</p>
         </details>
         <details>
@@ -149,6 +150,7 @@
         </details>
         <details>
           <summary data-en="How do I search by date, path or tag?">怎么按日期、路径或标签搜索？</summary>
+          <p data-en="Use IMG_????.jpg to match four characters after IMG_. Try type:image;video size:1mb..10mb dm:7d for images and videos between 1 and 10 MiB modified in the last seven days.">输入 IMG_????.jpg，查找 IMG_ 后有四个字符的 JPG 图片。输入 type:image;video size:1mb..10mb dm:7d，筛选最近七天修改、大小在 1 至 10 MiB 之间的图片和视频。</p>
           <p data-en="Press Ctrl+K and try path:&quot;Project A&quot; tag:blue. Add dm:month or a date range such as dm:2026-01-01..2026-01-31. Both dates are included.">按 Ctrl+K，输入 path:&quot;Project A&quot; tag:蓝色，查找所在路径含 Project A 的蓝色标签项目。加上 dm:month 限定本月，或用 dm:2026-01-01..2026-01-31 指定日期范围，包含首尾两天。</p>
           <p data-en="Column filters apply to all matches, even when only the first 10,000 are visible. Load more shows another 10,000 and reuses cached results when available. Save your workspace to keep your place.">即使只显示前 10,000 项，列筛选也会查找全部匹配项。点击「加载更多」每次再显示 10,000 项，程序会尽量复用已有结果。保存工作区可保留加载进度。</p>
         </details>
@@ -164,6 +166,7 @@
         </details>
         <details>
           <summary data-en="Can I search in two windows at once?">怎么同时开两个窗口搜索？</summary>
+          <p data-en="Open Settings → Search to exclude folders from the index. Separate names or full paths with a semicolon, for example node_modules;.git;D:\Cache.">在「设置 → 搜索」中可以排除不需要索引的目录。目录名或完整路径用分号分隔，例如 node_modules;.git;D:\Cache。</p>
           <p data-en="Press Ctrl+N or run the same EXE again. Each window keeps its own tabs and search terms. Searches in the same scope share an index. Both windows can follow one disk usage scan. Stopping it in one window lets the other keep going.">按 Ctrl+N 或再次双击同一个 EXE。两个窗口可以分别打开标签页、输入不同的搜索词，搜索范围相同时共用一份索引。两个窗口同时分析同一目录时也只扫描一次，在其中一个窗口停止，另一个仍可继续。</p>
           <p data-en="For a separate process, run {{asset_name}} --new-process. It keeps its own index in memory and shares your saved settings and tags.">需要独立进程时，运行 {{asset_name}} --new-process。它使用独立的内存索引，仍共用已保存的设置和标签。</p>
         </details>
@@ -201,6 +204,7 @@
         </details>
         <details>
           <summary data-en="How do I control a file transfer?">复制到一半，能暂停或取消吗？</summary>
+          <p data-en="A small transfer can finish while a larger one is still running. Wclar checks paths, disks and network shares before starting another job. Select … in Tasks to control other running jobs individually.">复制大文件时，独立的小任务可以先完成。Wclar 会检查路径、磁盘和网络共享是否冲突。在任务面板点击「…」，可单独管理其他运行中的任务。</p>
           <p data-en="Open Tasks to pause, resume or cancel a copy or move. Choose … to limit transfer speed or turn on completion notifications. When copying large regular files to a destination without name conflicts, Wclar shows speed and estimated time left. To retry a single failed item, select it, check the destination and choose Retry selected.">在「任务」面板中可以暂停、继续或取消复制和移动。点击「…」可设置传输限速和任务完成通知。复制普通大文件且目标没有同名文件时，面板会显示传输速度和预计剩余时间。遇到传输失败，选中失败记录、核对目标，点击「重试所选」即可单独重试。</p>
         </details>
         <details>

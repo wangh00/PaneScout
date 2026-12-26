@@ -415,6 +415,7 @@ void compareTrees(Analysis& job,vector<BYTE>& buffers) {
 
 void Analysis::measure(const Path& startFolder,SpaceUpdate& update,const std::function<void()>& send,SpaceCollector* collector) {
     struct PendingFolder { Path path; size_t branch; };
+    auto gate=diskReadGate(startFolder);
     vector<PendingFolder> stack{{startFolder,SIZE_MAX}};
     auto last=GetTickCount64();
     const auto progress=[&] {
@@ -430,6 +431,8 @@ void Analysis::measure(const Path& startFolder,SpaceUpdate& update,const std::fu
         const bool first=current.branch==SIZE_MAX;
         const auto before=update.bytes, skippedBefore=update.skipped;
         if (collector) collector->enter(folder);
+        std::unique_lock<std::mutex> turn;
+        if (gate) turn=std::unique_lock(*gate);
         const auto code=readFolder(*this,folder,update.skipped,[&](LPCWSTR name,Bytes bytes,DWORD flags,FILETIME modified) {
             size_t branch=first?0:current.branch;
             if (first && collector && collector->child) {
@@ -447,6 +450,7 @@ void Analysis::measure(const Path& startFolder,SpaceUpdate& update,const std::fu
             ++update.files;
             if (update.files%1024==0) progress();
         },collector);
+        if (gate) turn.unlock();
         const auto linkCount=update.skipped-skippedBefore;
         update.links+=linkCount;
         if (code) ++update.skipped;

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(Wclar VERSION 1.0.5 LANGUAGES C CXX RC)
+project(Wclar VERSION 1.0.6 LANGUAGES C CXX RC)
 include(resources/locales/catalog.cmake)
 include(FetchContent)
 function(remote_libraries)

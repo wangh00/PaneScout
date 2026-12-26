@@ -81,8 +81,19 @@ bool enumerateMft(HANDLE volume,Catalog& index,const Path& excluded,const Pulse&
             item.size=ULLONG_MAX;
             if (!(item.attributes&FILE_ATTRIBUTE_DIRECTORY) || (item.attributes&FILE_ATTRIBUTE_REPARSE_POINT)) continue;
             const auto path=folder.path/folder.name(item);
-            if (!_wcsicmp(path.c_str(),excluded.c_str())) continue;
+            if (!_wcsicmp(path.c_str(),excluded.c_str()) || index.skips(path)) continue;
             queue.push_back({path,id,folder.hidden | visibilityOf(item.attributes)});
+        }
+        if (!index.exclusions.empty() && std::ranges::any_of(folder.items,[&](const auto& item) {
+                return (item.attributes&FILE_ATTRIBUTE_DIRECTORY) && index.skips(folder.path/folder.name(item));
+            })) {
+            FolderIndex filtered{folder.path,folder.id,folder.hidden};
+            for (const auto& item:folder.items) {
+                const auto name=folder.name(item);
+                if ((item.attributes&FILE_ATTRIBUTE_DIRECTORY) && index.skips(folder.path/name)) continue;
+                filtered.add(name,item.attributes,item.size,item.modified);
+            }
+            folder=std::move(filtered);
         }
         folder.items.shrink_to_fit();
         folder.names.shrink_to_fit();

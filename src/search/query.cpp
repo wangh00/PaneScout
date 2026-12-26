@@ -98,14 +98,61 @@ struct Term {
     wstring word;
     bool exclude;
     bool initials;
+    bool wildcard=false;
+    bool fuzzy=false;
 };
+
+bool wildcardMatch(std::wstring_view name,std::wstring_view pattern,const Characters& table) {
+    size_t pos=0,next=0,star=wstring::npos,retry=0;
+    while (pos<name.size()) {
+        if (next<pattern.size() && pattern[next]==L'*') {
+            star=++next;
+            retry=pos;
+            continue;
+        }
+        if (next<pattern.size() && (pattern[next]==L'?' || pattern[next]==table.folded[name[pos]])) {
+            ++pos;
+            ++next;
+            continue;
+        }
+        if (star==wstring::npos) return false;
+        next=star;
+        pos=++retry;
+    }
+    return pattern.find_first_not_of(L'*',next)==wstring::npos;
+}
+
+size_t drivePrefix(const wstring& token) {
+    if (token.size()<2 || token[1]!=L':' || token[0]>127 || !iswalpha(token[0])) return 0;
+    return token.size()>2 && token[2]==L'\\'?3:2;
+}
+
+void forSearchTokens(const wstring& query,const auto& visit) {
+    bool quoted=false;
+    wstring token;
+    for (const auto c:std::wstring_view(query).substr(query.starts_with(L"'")?1:0)) {
+        if (c==L'"') {
+            quoted=!quoted;
+            continue;
+        }
+        if (!quoted && iswspace(c)) {
+            visit(std::move(token));
+            token.clear();
+            continue;
+        }
+        token+=c;
+    }
+    visit(std::move(token));
+}
 
 struct Expression {
     vector<Term> terms;
     vector<wstring> extensions;
-    wstring drive;
+    wstring drive,content;
+    vector<std::wstring_view> kinds;
+    bool exact=false;
     uint32_t mask=0;
-    bool folders=false, files=false;
+    bool folders=false, files=false, includeFolders=false;
     Bytes minimum=0, maximum=ULLONG_MAX;
     FILETIME since{},until{};
     wstring parentText;
@@ -117,10 +164,16 @@ struct Expression {
         GetLocalTime(&local);
         const sys_days today=year{local.wYear}/month{local.wMonth}/day{local.wDay};
         auto first=today,through=today;
+        if (value.ends_with(L"d")) {
+            if (value.size()<2 || value.size()>6 || value.find_first_not_of(L"0123456789")!=value.size()-1) return false;
+            const auto count=wcstoul(value.c_str(),nullptr,10);
+            if (!count) return false;
+            first=today-days{int(count)-1};
+        }
         if (value==L"yesterday") first=through=today-days{1};
         if (value==L"week") first=today-days{weekday{today}.iso_encoding()-1};
         if (value==L"month") first=sys_days{year{local.wYear}/month{local.wMonth}/1};
-        if (value!=L"today" && value!=L"yesterday" && value!=L"week" && value!=L"month") {
+        if (!value.ends_with(L"d") && value!=L"today" && value!=L"yesterday" && value!=L"week" && value!=L"month") {
             const auto parseDay=[](std::wstring_view text,sys_days& result) {
                 if (text.size()!=10 || text[4]!=L'-' || text[7]!=L'-') return false;
                 unsigned fields[3]{};
@@ -156,6 +209,15 @@ struct Expression {
     wstring error;
 
     void term(wstring text, bool exclude) {
+        if (text.find_first_of(L"*?")!=wstring::npos) {
+            if (text==L"*.*") text=L"*";
+            terms.push_back({std::move(text),exclude,false,true});
+            return;
+        }
+        if (!exclude && text.size()>1 && text.front()==L'~') {
+            terms.push_back({text.substr(1),false,false,false,true});
+            return;
+        }
         const bool initials=text.size()>=2 && text.find_first_of(L"abcdefghijklmnopqrstuvwxyz")!=wstring::npos;
         if (!exclude) mask|=signature(text);
         terms.push_back({std::move(text),exclude,initials});
@@ -207,11 +269,43 @@ struct Expression {
             return;
         }
         token=lower(std::move(token));
-        if (token.size()>=2 && token[1]==L':' && token[0]>=L'a' && token[0]<=L'z') {
+        if (const auto prefix=drivePrefix(token)) {
             drive=token.substr(0,2);
-            token.erase(0,2);
-            if (token.starts_with(L"\\")) token.erase(0,1);
+            token.erase(0,prefix);
             if (token.empty()) return;
+        }
+        if (token.starts_with(L"content:")) {
+            content=token.substr(8);
+            if (content.empty()) error=tr(Text::ContentHint);
+            files=true;
+            return;
+        }
+        if (token.starts_with(L"type:")) {
+            static constexpr std::pair<std::wstring_view,std::wstring_view> groups[]{
+                {L"image",L".jpg.jpeg.png.gif.webp.bmp.ico.heic.heif.avif.jxl.tif.tiff.svg.dng.raw.cr2.cr3.nef.arw."},
+                {L"video",L".mp4.mkv.mov.avi.webm.wmv.m4v.ts.mpg.mpeg.flv."},
+                {L"audio",L".mp3.wav.ogg.flac.aac.m4a.wma.opus.mid."},
+                {L"document",L".pdf.doc.docx.xls.xlsx.ppt.pptx.odt.ods.odp.txt.rtf.md.csv.epub."},
+                {L"archive",L".zip.7z.rar.tar.gz.bz2.xz.zst.tgz.cab.iso."},
+                {L"code",L".c.cpp.cc.h.hpp.cs.rs.go.py.java.kt.swift.js.ts.jsx.tsx.vue.php.html.css.json.xml.sql.sh.cmd.ps1."},
+                {L"app",L".exe.msi.msix.appx.com.bat.cmd."}
+            };
+            for (size_t i=5;i<=token.size();) {
+                const auto end=token.find_first_of(L",;，；",i);
+                const auto value=token.substr(i,end-i);
+                if (value==L"folder") includeFolders=true;
+                if (value!=L"folder") {
+                    const auto kind=std::ranges::find_if(groups,[&](auto group){return group.first==value;});
+                    if (kind==std::end(groups)) {
+                        error=tr(Text::TypeHint);
+                        return;
+                    }
+                    kinds.push_back(kind->second);
+                }
+                if (end==wstring::npos) break;
+                i=end+1;
+            }
+            return;
         }
         if (token.starts_with(L"ext:")) {
             files=true;
@@ -227,7 +321,14 @@ struct Expression {
             if (extensions.empty()) error=tr(Text::EnterExtension);
             return;
         }
-        if (token.starts_with(L"size:")) return sizeFilter(token.substr(5));
+        if (token.starts_with(L"size:")) {
+            const auto split=token.find(L"..",5);
+            if (split==wstring::npos) return sizeFilter(token.substr(5));
+            sizeFilter(L">="+token.substr(5,split-5));
+            sizeFilter(L"<="+token.substr(split+2));
+            if (minimum>maximum) error=tr(Text::SizeInvalid);
+            return;
+        }
         if (token.starts_with(L"dm:")) {
             if (!dateRange(token.substr(3))) error=tr(Text::ModifiedHint);
             return;
@@ -266,28 +367,17 @@ struct Expression {
     }
 
     explicit Expression(const wstring& query) {
-        bool quoted=false;
-        wstring token;
-        for (const auto c:query) {
-            if (c==L'"') {
-                quoted=!quoted;
-                continue;
-            }
-            if (!quoted && iswspace(c)) {
-                parse(std::move(token));
-                token.clear();
-                continue;
-            }
-            token+=c;
-        }
-        parse(std::move(token));
+        exact=query.starts_with(L"'") || query.find(L'"')!=wstring::npos;
+        forSearchTokens(query,[&](wstring token){parse(std::move(token));});
+        if (includeFolders && kinds.empty()) folders=true;
+        if (!includeFolders && !kinds.empty()) files=true;
         if (extensions.size()==1) mask|=signature(L"."+extensions.front());
         std::sort(terms.begin(),terms.end(),[](const Term& a,const Term& b) {
             return a.word.size()>b.word.size();
         });
     }
 
-    bool matches(std::wstring_view name,const Characters& table) const {
+    bool matches(std::wstring_view name,const Characters& table,bool directory=false) const {
         if (!extensions.empty()) {
             const auto dot=extensions.size()==1?name.size()-extensions.front().size()-1:name.rfind(L'.');
             if (dot>=name.size() || name[dot]!=L'.') return false;
@@ -300,8 +390,30 @@ struct Expression {
             };
             if (std::none_of(extensions.begin(),extensions.end(),same)) return false;
         }
+        if (!directory && !kinds.empty()) {
+            const auto dot=name.rfind(L'.');
+            if (dot==name.npos || dot+1==name.size()) return false;
+            const auto length=name.size()-dot;
+            if (length>8) return false;
+            wchar_t suffix[9];
+            for (size_t i=0;i<length;++i) suffix[i]=table.folded[name[dot+i]];
+            suffix[length]=L'.';
+            const std::wstring_view ext(suffix,length+1);
+            if (std::ranges::none_of(kinds,[&](auto group){return group.find(ext)!=group.npos;})) return false;
+        }
         for (const auto& term:terms) {
             const auto& word=term.word;
+            if (term.wildcard) {
+                if (wildcardMatch(name,word,table)==term.exclude) return false;
+                continue;
+            }
+            if (term.fuzzy) {
+                size_t matched=0;
+                for (const auto c:name)
+                    if (table.folded[c]==word[matched] && ++matched==word.size()) break;
+                if (matched!=word.size()) return false;
+                continue;
+            }
             if (name.starts_with(word)) {
                 if (term.exclude) return false;
                 continue;
@@ -403,6 +515,52 @@ Batch IndexMatches::page(const SearchRequest& request,const std::atomic_bool& st
     return result;
 }
 
+bool SearchRequest::searchesContent() const {
+    if (!StrStrIW(text.c_str(),L"content:")) return false;
+    bool found=false;
+    forSearchTokens(text,[&](const wstring& token) {
+        if (!_wcsnicmp(token.c_str()+drivePrefix(token),L"content:",8)) found=true;
+    });
+    return found;
+}
+
+void searchContent(HWND window,int side,Path root,SearchRequest request) {
+    auto& scan=*request.scan;
+    if (WaitForSingleObject(scan.cancelled,300)!=WAIT_TIMEOUT) return;
+    Batch invalid;
+    invalid.finished=true;
+    try {
+        const Expression query(request.text);
+        if (!query.error.empty() || query.content.empty()) {
+            invalid.hint=query.error.empty()?tr(Text::ContentHint):query.error;
+            scan.send(window,side,std::move(invalid));
+            return;
+        }
+        const auto& table=characters();
+        scan.contentFilter=[&](const Entry& entry) {
+            if (entry.directory() || query.folders || entry.size<query.minimum || entry.size>query.maximum) return false;
+            if (query.since.dwHighDateTime && (CompareFileTime(&entry.modified,&query.since)<0 ||
+                CompareFileTime(&entry.modified,&query.until)>=0)) return false;
+            if (!query.drive.empty() && lower(root.root_name().native())!=query.drive) return false;
+            if (!query.parentText.empty() && !StrStrIW(entry.folder->c_str(),query.parentText.c_str())) return false;
+            if (query.colors) {
+                const auto group=scan.tagged.find(lower(entry.folder->native()));
+                if (group==scan.tagged.end()) return false;
+                const auto color=group->second.find(lower(entry.name));
+                if (color==group->second.end() || (color->second&query.colors)!=query.colors) return false;
+            }
+            return query.matches(entry.name,table);
+        };
+        Query recursive;
+        recursive.content=query.content;
+        readDirectory(window,side,request.scan,root,request.hidden,request.column,request.descending,true,recursive,false);
+        scan.contentFilter={};
+    } catch (const std::regex_error&) {
+        invalid.hint=tr(Text::InvalidRegex);
+        scan.send(window,side,std::move(invalid));
+    }
+}
+
 Batch findNames(const vector<Catalog>& indexes,const SearchRequest& request,const std::atomic_bool& stopping,
                 const FastSearch::Client* initial,NarrowSearch* previous) {
     request.scan->matches.reset();
@@ -432,7 +590,7 @@ Batch findNames(const vector<Catalog>& indexes,const SearchRequest& request,cons
         const auto& criteria=request.scan->criteria;
         const bool filtered=!criteria.filters.empty() || !criteria.filter.empty();
         const bool simple=previous && request.text.size()>=2 && query.terms.size()==1 &&
-            !query.terms.front().exclude && query.terms.front().word==lower(request.text);
+            !query.terms.front().exclude && !query.terms.front().wildcard && query.terms.front().word==lower(request.text);
         const bool narrow=simple && !previous->text.empty() && request.hidden==previous->hidden &&
             request.text.starts_with(previous->text);
         NarrowSearch found;
@@ -474,7 +632,7 @@ Batch findNames(const vector<Catalog>& indexes,const SearchRequest& request,cons
                         const bool directory=(item.attributes&FILE_ATTRIBUTE_DIRECTORY)!=0;
                         if ((query.files && directory) || (query.folders && !directory)) continue;
                         const auto name=folder.name(item);
-                        if (!query.matches(name,table)) continue;
+                        if (!query.matches(name,table,directory)) continue;
                         if (simple && found.positions.size()<=65536) {
                             if (found.groups.empty() || found.groups.back().folder!=&folder) found.groups.push_back({&folder});
                             found.positions.push_back(uint32_t(&item-folder.items.data()));
@@ -547,6 +705,15 @@ Batch findNames(const vector<Catalog>& indexes,const SearchRequest& request,cons
             }
         }
         if (!page.finish()) return {};
+        if (result.order.empty() && !stopping && !request.scan->stopSearch && !query.exact &&
+            query.terms.size()==1 && !query.terms.front().wildcard && !query.terms.front().exclude &&
+            request.text.size()>=3 && query.terms.front().word==lower(request.text)) {
+            auto similar=request;
+            similar.text=L"~"+request.text;
+            auto fallback=findNames(indexes,similar,stopping,initial);
+            if (!fallback.order.empty()) fallback.status=tr(Text::Similar)+wstring(L"    ")+fallback.status;
+            return fallback;
+        }
         if (simple && found.positions.size()<=65536) {
             found.text=request.text;
             found.hidden=request.hidden;
